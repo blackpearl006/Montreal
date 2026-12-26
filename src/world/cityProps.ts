@@ -1,0 +1,1087 @@
+import * as THREE from 'three';
+import type { LiveBixiDock, MetroEntrance } from './types';
+import type { TerrainSampler } from './terrain';
+import type { RoadSegmentIndex } from './chunkBuilder';
+import type { VehicleCollider } from './collision';
+import {
+  RoadGraph,
+  computeLaneOffset,
+  computeTurnSetback,
+  type NextEdgeChoice,
+  type RoadEdge,
+  type RoadSegmentLike,
+  type TurnArc,
+} from './traffic/RoadGraph';
+import {
+  VehicleModelLibrary,
+  type VehicleInstance,
+  type VehicleKind,
+} from './traffic/VehicleModels';
+
+const LINE_HEX: Record<string, number> = {
+  green: 0x009e49,
+  orange: 0xf08122,
+  yellow: 0xf5cc00,
+  blue: 0x0088d6,
+};
+
+export interface TrafficEnvState {
+  snowFactor: number;
+  isSnowing?: boolean;
+  isNight?: boolean;
+}
+
+interface TrafficAgent extends VehicleCollider {
+  id: number;
+  vehicle: VehicleInstance;
+  edge: RoadEdge;
+  /** Parametric edge position t in [0, 1] */
+  t: number;
+  dir: 1 | -1;
+  laneOffset: number;
+  prevLaneOffset: number;
+  laneBlendDist: number;
+  plannedNext: NextEdgeChoice | null;
+  turn: TurnArc | null;
+  arcS: number;
+  vCruise: number;
+  curSpeedMs: number;
+  accelMs2: number;
+  isBraking: boolean;
+  brakeHoldSec: number;
+  beaconPhaseOffset: number;
+  vx: number;
+  vz: number;
+}
+
+const TARGET_TRAFFIC_COUNT = 22;
+const EVICT_RADIUS_M = 260;
+const PLOW_SPAWN_THRESHOLD = 0.4;
+const PLOW_DESPAWN_THRESHOLD = 0.3;
+const PLOW_HYSTERESIS_DESPAWN_DIST_M = 140;
+const STRAIGHT_DOT_THRESHOLD = 0.985;
+const LANE_BLEND_SPAN_M = 8.0;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function normalizeEnv(
+  snowOrEnv: number | TrafficEnvState | undefined,
+  fallbackSnow: number,
+  fallbackIsSnowing: boolean,
+  fallbackIsNight: boolean,
+): TrafficEnvState {
+  if (snowOrEnv === undefined) {
+    return {
+      snowFactor: fallbackSnow,
+      isSnowing: fallbackIsSnowing,
+      isNight: fallbackIsNight,
+    };
+  }
+  if (typeof snowOrEnv === 'number') {
+    const sf = clamp(Number.isFinite(snowOrEnv) ? snowOrEnv : 0, 0, 1);
+    return {
+      snowFactor: sf,
+      isSnowing: sf > 0.25,
+      isNight: fallbackIsNight,
+    };
+  }
+  const sf = clamp(Number.isFinite(snowOrEnv.snowFactor) ? snowOrEnv.snowFactor : 0, 0, 1);
+  return {
+    snowFactor: sf,
+    isSnowing: snowOrEnv.isSnowing ?? sf > 0.25,
+    isNight: snowOrEnv.isNight ?? fallbackIsNight,
+  };
+}
+
+function computeRoadsFingerprint(roads: readonly RoadSegmentLike[]): string {
+  const n = roads.length;
+  if (n === 0) return '0';
+  const a = roads[0];
+  const m = roads[n >> 1];
+  const z = roads[n - 1];
+  return `${n}|${a.x1.toFixed(1)},${a.z1.toFixed(1)}|${m.x1.toFixed(1)},${m.z1.toFixed(1)}|${z.x2.toFixed(1)},${z.z2.toFixed(1)}`;
+}
+
+/**
+ * Physical 3D street-level Montreal landmarks & lively connected-road traffic around the rider:
+ *  - Live BIXI docks with red classic & sky-blue e-bikes parked in slots
+ *  - Iconic Montreal STM Metro modernist glass édicules with blue globe totems
+ *  - Connected RoadGraph street traffic with sculpted 4-wheel Montreal vehicles (STM Nova Bus LFS,
+ *    BONJOUR taxis, delivery vans, sedans/SUVs, and winter snowplows), IDM-lite car following,
+ *    smooth Bézier intersection turns, axle-sampled terrain pitch, and crimson brake lights.
+ */
+export class CityPropsManager {
+  readonly bixiGroup = new THREE.Group();
+  readonly metroGroup = new THREE.Group();
+  readonly trafficGroup = new THREE.Group();
+
+  private readonly terrain: TerrainSampler;
+  private readonly roadGraph = new RoadGraph();
+  private readonly vehicleLibrary = new VehicleModelLibrary();
+
+  private metroDisposables: { dispose: () => void }[] = [];
+  private trafficAgents: TrafficAgent[] = [];
+  private nextAgentId = 1;
+  private variantCounter = 0;
+
+  private roadsFingerprint = '';
+  private currentSnowFactor = 0;
+  private currentIsSnowing = false;
+  private currentIsNight = false;
+  private beaconClock = 0;
+
+  private lastRiderX: number | undefined;
+  private lastRiderZ: number | undefined;
+  private riderVx = 0;
+  private riderVz = 0;
+
+  constructor(terrain: TerrainSampler) {
+    this.terrain = terrain;
+  }
+
+  private disposeMetroResources(): void {
+    for (let i = 0; i < this.metroDisposables.length; i++) {
+      this.metroDisposables[i].dispose();
+    }
+    this.metroDisposables = [];
+    this.metroGroup.clear();
+  }
+
+  private disposeBixiResources(): void {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    for (const child of this.bixiGroup.children) {
+      if (child instanceof THREE.InstancedMesh) {
+        child.dispose();
+      }
+      if (child instanceof THREE.Mesh) {
+        if (child.geometry && !disposedGeos.has(child.geometry)) {
+          disposedGeos.add(child.geometry);
+          child.geometry.dispose();
+        }
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const m of mats) {
+          if (m && !disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
+      }
+    }
+    this.bixiGroup.clear();
+  }
+
+  buildMetroEntrances(entrances: MetroEntrance[]): void {
+    this.disposeMetroResources();
+    if (entrances.length === 0) return;
+
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0xdbeafe,
+      roughness: 0.15,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.68,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: 0x2c333d,
+      roughness: 0.65,
+      metalness: 0.2,
+    });
+    const stmBlueMat = new THREE.MeshStandardMaterial({
+      color: 0x009ee0,
+      roughness: 0.28,
+      metalness: 0.1,
+    });
+    const postMat = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.4,
+      metalness: 0.6,
+    });
+
+    const roofGeo = new THREE.BoxGeometry(8.5, 0.45, 5.2);
+    const glassGeo = new THREE.BoxGeometry(7.2, 3.4, 4.0);
+    const postGeo = new THREE.CylinderGeometry(0.14, 0.14, 5.6, 8);
+    const globeGeo = new THREE.SphereGeometry(0.52, 12, 10);
+    const dotGeo = new THREE.SphereGeometry(0.24, 8, 8);
+
+    const lineDotMats = new Map<string, THREE.MeshBasicMaterial>();
+    const getLineDotMat = (line: string): THREE.MeshBasicMaterial => {
+      let mat = lineDotMats.get(line);
+      if (!mat) {
+        mat = new THREE.MeshBasicMaterial({ color: LINE_HEX[line] ?? 0x009ee0 });
+        lineDotMats.set(line, mat);
+        this.metroDisposables.push(mat);
+      }
+      return mat;
+    };
+
+    this.metroDisposables.push(
+      glassMat,
+      roofMat,
+      stmBlueMat,
+      postMat,
+      roofGeo,
+      glassGeo,
+      postGeo,
+      globeGeo,
+      dotGeo,
+    );
+
+    for (const ent of entrances) {
+      const y = this.terrain.getHeight(ent.x, ent.z);
+      const grp = new THREE.Group();
+      grp.position.set(ent.x, y, ent.z);
+
+      const glass = new THREE.Mesh(glassGeo, glassMat);
+      glass.position.y = 1.7;
+      glass.castShadow = true;
+      grp.add(glass);
+
+      const roof = new THREE.Mesh(roofGeo, roofMat);
+      roof.position.y = 3.55;
+      roof.castShadow = true;
+      grp.add(roof);
+
+      const post = new THREE.Mesh(postGeo, postMat);
+      post.position.set(4.8, 2.8, 2.2);
+      grp.add(post);
+
+      const globe = new THREE.Mesh(globeGeo, stmBlueMat);
+      globe.position.set(4.8, 5.85, 2.2);
+      grp.add(globe);
+
+      ent.lines.forEach((l, idx) => {
+        const dot = new THREE.Mesh(dotGeo, getLineDotMat(l));
+        dot.position.set(4.8 + (idx - (ent.lines.length - 1) * 0.5) * 0.6, 4.9, 2.2);
+        grp.add(dot);
+      });
+
+      this.metroGroup.add(grp);
+    }
+  }
+
+  updateLiveBixiDocks(docks: LiveBixiDock[]): void {
+    this.disposeBixiResources();
+    if (docks.length === 0) return;
+
+    const kioskGeo = new THREE.BoxGeometry(0.65, 2.25, 0.45);
+    const capGeo = new THREE.BoxGeometry(0.7, 0.34, 0.5);
+    const railGeo = new THREE.BoxGeometry(10.5, 0.16, 0.55);
+    const bikeGeo = new THREE.BoxGeometry(0.22, 0.92, 1.45);
+
+    const kioskMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45 });
+    const capMat = new THREE.MeshStandardMaterial({ color: 0xd92d38, roughness: 0.35 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5, metalness: 0.5 });
+    const classicMat = new THREE.MeshStandardMaterial({ color: 0xd92d38, roughness: 0.35 });
+    const ebikeMat = new THREE.MeshStandardMaterial({ color: 0x0071e3, roughness: 0.3 });
+
+    const kiosks = new THREE.InstancedMesh(kioskGeo, kioskMat, docks.length);
+    const caps = new THREE.InstancedMesh(capGeo, capMat, docks.length);
+    const rails = new THREE.InstancedMesh(railGeo, railMat, docks.length);
+    kiosks.castShadow = true;
+
+    let classicTotal = 0;
+    let ebikeTotal = 0;
+    for (const d of docks) {
+      classicTotal += Math.min(8, d.classicBikesAvailable);
+      ebikeTotal += Math.min(6, d.ebikesAvailable);
+    }
+
+    const classicBikes = new THREE.InstancedMesh(bikeGeo, classicMat, Math.max(1, classicTotal));
+    const ebikes = new THREE.InstancedMesh(bikeGeo, ebikeMat, Math.max(1, ebikeTotal));
+    classicBikes.count = classicTotal;
+    ebikes.count = ebikeTotal;
+
+    const dummy = new THREE.Object3D();
+    let ci = 0;
+    let ei = 0;
+
+    docks.forEach((d, i) => {
+      const y = this.terrain.getHeight(d.x, d.z);
+
+      dummy.position.set(d.x - 5.6, y + 1.12, d.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      kiosks.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(d.x - 5.6, y + 2.38, d.z);
+      dummy.updateMatrix();
+      caps.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(d.x, y + 0.14, d.z);
+      dummy.updateMatrix();
+      rails.setMatrixAt(i, dummy.matrix);
+
+      const cCount = Math.min(8, d.classicBikesAvailable);
+      const eCount = Math.min(6, d.ebikesAvailable);
+      let slot = 0;
+      for (let k = 0; k < cCount; k++) {
+        dummy.position.set(d.x - 4.4 + slot * 0.88, y + 0.54, d.z + 0.35);
+        dummy.updateMatrix();
+        classicBikes.setMatrixAt(ci++, dummy.matrix);
+        slot++;
+      }
+      for (let k = 0; k < eCount; k++) {
+        dummy.position.set(d.x - 4.4 + slot * 0.88, y + 0.54, d.z + 0.35);
+        dummy.updateMatrix();
+        ebikes.setMatrixAt(ei++, dummy.matrix);
+        slot++;
+      }
+    });
+
+    kiosks.instanceMatrix.needsUpdate = true;
+    caps.instanceMatrix.needsUpdate = true;
+    rails.instanceMatrix.needsUpdate = true;
+    classicBikes.instanceMatrix.needsUpdate = true;
+    ebikes.instanceMatrix.needsUpdate = true;
+
+    this.bixiGroup.add(kiosks, caps, rails);
+    if (classicTotal > 0) {
+      this.bixiGroup.add(classicBikes);
+    } else {
+      classicBikes.dispose();
+      classicMat.dispose();
+    }
+    if (ebikeTotal > 0) {
+      this.bixiGroup.add(ebikes);
+    } else {
+      ebikes.dispose();
+      ebikeMat.dispose();
+    }
+    if (classicTotal === 0 && ebikeTotal === 0) {
+      bikeGeo.dispose();
+    }
+  }
+
+  private removeAgentAt(index: number): void {
+    const a = this.trafficAgents[index];
+    this.trafficGroup.remove(a.vehicle.group);
+    this.trafficAgents.splice(index, 1);
+  }
+
+  private computeTargetSnowplows(snowFactor: number): number | null {
+    if (snowFactor > PLOW_SPAWN_THRESHOLD) {
+      return clamp(Math.round((snowFactor - PLOW_SPAWN_THRESHOLD) * 5), 1, 3);
+    }
+    if (snowFactor < PLOW_DESPAWN_THRESHOLD) {
+      return 0;
+    }
+    // Inside [0.3, 0.4] hysteresis band: maintain existing snowplow count
+    return null;
+  }
+
+  private countKind(kind: VehicleKind): number {
+    let n = 0;
+    for (let i = 0; i < this.trafficAgents.length; i++) {
+      if (this.trafficAgents[i].kind === kind) n++;
+    }
+    return n;
+  }
+
+  private pickCruiseSpeed(kind: VehicleKind): number {
+    switch (kind) {
+      case 'bus':
+        return 7.2;
+      case 'snowplow':
+        return 6.2;
+      case 'van':
+        return 9.2;
+      case 'taxi':
+        return 9.6 + Math.random() * 2.2;
+      case 'car':
+      default:
+        return 8.8 + Math.random() * 3.4;
+    }
+  }
+
+  private isSpawnClear(
+    x: number,
+    z: number,
+    halfL: number,
+    halfW: number,
+    riderX: number,
+    riderZ: number,
+  ): boolean {
+    if (Math.hypot(x - riderX, z - riderZ) < 16) return false;
+    for (let i = 0; i < this.trafficAgents.length; i++) {
+      const other = this.trafficAgents[i];
+      const minClear = halfL + other.halfL + 4.0;
+      const dist = Math.hypot(x - other.x, z - other.z);
+      if (dist < minClear && dist < halfL + other.halfL + halfW + other.halfW + 3.0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private applyVehicleTransform(a: TrafficAgent): void {
+    const sampleOff = a.halfL * 0.65;
+    const yFront = this.terrain.getHeight(a.x + a.fwdX * sampleOff, a.z + a.fwdZ * sampleOff);
+    const yRear = this.terrain.getHeight(a.x - a.fwdX * sampleOff, a.z - a.fwdZ * sampleOff);
+    const py = 0.5 * (yFront + yRear) + 0.14;
+    const pitch = clamp(Math.atan2(yFront - yRear, 2 * sampleOff), -0.35, 0.35);
+    const yaw = Math.atan2(-a.fwdX, -a.fwdZ);
+    a.vehicle.group.position.set(a.x, py, a.z);
+    a.vehicle.group.rotation.set(pitch, yaw, 0);
+  }
+
+  private spawnVehicle(kind: VehicleKind, riderX: number, riderZ: number): boolean {
+    const isHeavy = kind === 'bus' || kind === 'snowplow';
+    const spawn = this.roadGraph.pickRandomSpawn(riderX, riderZ, 16, 210, {
+      preferArterial: isHeavy,
+      minWidthM: kind === 'snowplow' ? 7.5 : 0,
+    });
+    if (!spawn) return false;
+
+    const variant = this.variantCounter++;
+    const approxHalfW = kind === 'bus' ? 1.32 : kind === 'snowplow' ? 1.38 : kind === 'van' ? 1.08 : 1.0;
+    const approxHalfL = kind === 'bus' ? 5.65 : kind === 'snowplow' ? 3.85 : kind === 'van' ? 2.66 : 2.38;
+    const laneOffset = computeLaneOffset(spawn.edge.widthM, approxHalfW);
+    const pose = this.roadGraph.samplePosition(spawn.edge, spawn.t, spawn.dir, laneOffset);
+
+    if (!this.isSpawnClear(pose.x, pose.z, approxHalfL, approxHalfW, riderX, riderZ)) {
+      return false;
+    }
+
+    const vehicle = this.vehicleLibrary.createVehicle(kind, variant);
+    const exactLaneOffset = computeLaneOffset(spawn.edge.widthM, vehicle.halfW);
+    const exactPose = this.roadGraph.samplePosition(spawn.edge, spawn.t, spawn.dir, exactLaneOffset);
+    const vCruise = this.pickCruiseSpeed(kind);
+    const snowScale = kind === 'snowplow' ? 1 : 1 - 0.28 * this.currentSnowFactor;
+    const initialSpeed = vCruise * snowScale * 0.75;
+
+    const agent: TrafficAgent = {
+      id: this.nextAgentId++,
+      vehicle,
+      edge: spawn.edge,
+      t: spawn.t,
+      dir: spawn.dir,
+      laneOffset: exactLaneOffset,
+      prevLaneOffset: exactLaneOffset,
+      laneBlendDist: LANE_BLEND_SPAN_M,
+      plannedNext: null,
+      turn: null,
+      arcS: 0,
+      vCruise,
+      curSpeedMs: initialSpeed,
+      accelMs2: 0,
+      isBraking: false,
+      brakeHoldSec: 0,
+      beaconPhaseOffset: Math.random(),
+      kind,
+      halfW: vehicle.halfW,
+      halfL: vehicle.halfL,
+      x: exactPose.x,
+      z: exactPose.z,
+      fwdX: exactPose.fwdX,
+      fwdZ: exactPose.fwdZ,
+      vx: exactPose.fwdX * initialSpeed,
+      vz: exactPose.fwdZ * initialSpeed,
+    };
+
+    this.applyVehicleTransform(agent);
+    this.trafficGroup.add(vehicle.group);
+    this.trafficAgents.push(agent);
+    return true;
+  }
+
+  private pickNextStandardKind(): VehicleKind {
+    const slot = this.trafficAgents.length + this.variantCounter;
+    const busCount = this.countKind('bus');
+    if (busCount < 4 && slot % 5 === 0) return 'bus';
+    if (slot % 4 === 1) return 'taxi';
+    if (slot % 4 === 2) return 'van';
+    return 'car';
+  }
+
+  private rebalanceSnowplows(riderX: number, riderZ: number): void {
+    const targetPlows = this.computeTargetSnowplows(this.currentSnowFactor);
+    if (targetPlows === null) return;
+
+    if (targetPlows === 0) {
+      // Hysteresis despawn: only remove snowplows once out of immediate foreground view
+      for (let i = this.trafficAgents.length - 1; i >= 0; i--) {
+        const a = this.trafficAgents[i];
+        if (a.kind !== 'snowplow') continue;
+        if (Math.hypot(a.x - riderX, a.z - riderZ) > PLOW_HYSTERESIS_DESPAWN_DIST_M) {
+          this.removeAgentAt(i);
+        }
+      }
+      return;
+    }
+
+    let activePlows = this.countKind('snowplow');
+    let attempts = 0;
+    while (activePlows < targetPlows && attempts++ < 12) {
+      // If fleet is full, evict the farthest regular car so snowplows backfill promptly
+      if (this.trafficAgents.length >= TARGET_TRAFFIC_COUNT) {
+        let farthestCarIdx = -1;
+        let farthestDist = -1;
+        for (let i = 0; i < this.trafficAgents.length; i++) {
+          const a = this.trafficAgents[i];
+          if (a.kind !== 'car') continue;
+          const d = Math.hypot(a.x - riderX, a.z - riderZ);
+          if (d > farthestDist) {
+            farthestDist = d;
+            farthestCarIdx = i;
+          }
+        }
+        if (farthestCarIdx >= 0) {
+          this.removeAgentAt(farthestCarIdx);
+        }
+      }
+      if (this.spawnVehicle('snowplow', riderX, riderZ)) {
+        activePlows++;
+      }
+    }
+  }
+
+  /**
+   * Keep ~22 sculpted Montreal vehicles (STM buses, Montreal BONJOUR taxis, vans, sedans/SUVs,
+   * and winter snowplows when `snowFactor > 0.4`) circulating on the connected RoadGraph around the rider.
+   */
+  syncTraffic(
+    allRoads: RoadSegmentIndex[],
+    riderX: number,
+    riderZ: number,
+    snowFactor?: number | TrafficEnvState,
+  ): void {
+    const env = normalizeEnv(
+      snowFactor,
+      this.currentSnowFactor,
+      this.currentIsSnowing,
+      this.currentIsNight,
+    );
+    this.currentSnowFactor = env.snowFactor;
+    this.currentIsSnowing = env.isSnowing ?? false;
+    this.currentIsNight = env.isNight ?? false;
+    this.vehicleLibrary.setEnvLighting(this.currentIsNight, this.currentIsSnowing);
+
+    if (allRoads.length === 0) return;
+
+    // Rebuild RoadGraph only when loaded chunks/roads actually change
+    const fp = computeRoadsFingerprint(allRoads);
+    if (fp !== this.roadsFingerprint) {
+      this.roadsFingerprint = fp;
+      this.roadGraph.build(allRoads);
+
+      // Remap surviving agents smoothly onto the rebuilt graph by geometric projection
+      // (never reuse stale edge/t after T-junction splits or chunk-boundary snaps!)
+      for (let i = this.trafficAgents.length - 1; i >= 0; i--) {
+        const a = this.trafficAgents[i];
+        a.plannedNext = null;
+        if (Math.hypot(a.x - riderX, a.z - riderZ) > EVICT_RADIUS_M) {
+          this.removeAgentAt(i);
+          continue;
+        }
+
+        // Preserve active Bézier turns when their exit point still lands on a matching rebuilt edge
+        if (a.turn) {
+          const nearestNext = this.roadGraph.findNearestEdge(
+            a.turn.p2x,
+            a.turn.p2z,
+            a.turn.outDirX,
+            a.turn.outDirZ,
+            12,
+          );
+          if (nearestNext) {
+            const nextLane = computeLaneOffset(nearestNext.edge.widthM, a.halfW);
+            const exitPose = this.roadGraph.samplePosition(
+              nearestNext.edge,
+              nearestNext.t,
+              nearestNext.dir,
+              nextLane,
+            );
+            if (Math.hypot(exitPose.x - a.turn.p2x, exitPose.z - a.turn.p2z) <= 3.0) {
+              const nearestCur = this.roadGraph.findNearestEdge(a.x, a.z, a.fwdX, a.fwdZ, 12);
+              a.edge = nearestCur ? nearestCur.edge : nearestNext.edge;
+              a.turn.nextEdge = nearestNext.edge;
+              a.turn.nextDir = nearestNext.dir;
+              a.turn.nextStartS =
+                nearestNext.dir === 1
+                  ? nearestNext.t * nearestNext.edge.length
+                  : (1 - nearestNext.t) * nearestNext.edge.length;
+              a.turn.nextLaneOffset = nextLane;
+              continue;
+            }
+          }
+          a.turn = null;
+          a.arcS = 0;
+        }
+
+        const nearest = this.roadGraph.findNearestEdge(a.x, a.z, a.fwdX, a.fwdZ, 12);
+        if (nearest) {
+          const newEdge = nearest.edge;
+          const newDir = nearest.dir;
+          const newT = nearest.t;
+          const targetLane = computeLaneOffset(newEdge.widthM, a.halfW);
+
+          // Blend smoothly from the vehicle's actual lateral offset on the rebuilt centerline
+          // so minor chunk-boundary snaps never cause a single-frame sideways jump
+          const cx = newEdge.x1 + (newEdge.x2 - newEdge.x1) * newT;
+          const cz = newEdge.z1 + (newEdge.z2 - newEdge.z1) * newT;
+          const fwdX = newEdge.dx * newDir;
+          const fwdZ = newEdge.dz * newDir;
+          const rightX = -fwdZ;
+          const rightZ = fwdX;
+          const curLateral = (a.x - cx) * rightX + (a.z - cz) * rightZ;
+
+          a.edge = newEdge;
+          a.t = newT;
+          a.dir = newDir;
+          a.laneOffset = targetLane;
+          if (Math.abs(curLateral - targetLane) > 0.05) {
+            a.prevLaneOffset = curLateral;
+            a.laneBlendDist = 0;
+          } else {
+            a.prevLaneOffset = targetLane;
+            a.laneBlendDist = LANE_BLEND_SPAN_M;
+          }
+
+          // If a newly inserted T-junction split lands inside the turn setback ahead of the agent,
+          // lock onto the straight-through continuation so it glides across without snapping into a turn
+          const remaining = newDir === 1 ? (1 - newT) * newEdge.length : newT * newEdge.length;
+          if (remaining <= computeTurnSetback(newEdge, targetLane)) {
+            const nodeId = newDir === 1 ? newEdge.endNode : newEdge.startNode;
+            const node = this.roadGraph.nodes[nodeId];
+            if (node && node.edges.length > 1) {
+              let bestStraight: NextEdgeChoice | null = null;
+              for (let ei = 0; ei < node.edges.length; ei++) {
+                const eid = node.edges[ei];
+                if (eid === newEdge.id) continue;
+                const cand = this.roadGraph.edges[eid];
+                if (!cand) continue;
+                const candDir: 1 | -1 = cand.startNode === nodeId ? 1 : -1;
+                const dot = fwdX * (cand.dx * candDir) + fwdZ * (cand.dz * candDir);
+                if (dot > STRAIGHT_DOT_THRESHOLD && (!bestStraight || dot > bestStraight.dot)) {
+                  bestStraight = {
+                    edge: cand,
+                    dir: candDir,
+                    startT: candDir === 1 ? 0 : 1,
+                    dot,
+                    nodeId,
+                  };
+                }
+              }
+              a.plannedNext = bestStraight;
+            }
+          }
+        } else {
+          this.removeAgentAt(i);
+        }
+      }
+    }
+
+    if (this.roadGraph.edges.length === 0) return;
+
+    // Evict vehicles that have wandered beyond active horizon
+    for (let i = this.trafficAgents.length - 1; i >= 0; i--) {
+      const a = this.trafficAgents[i];
+      if (Math.hypot(a.x - riderX, a.z - riderZ) > EVICT_RADIUS_M) {
+        this.removeAgentAt(i);
+      }
+    }
+
+    // Enforce seasonal snowplow quota with hysteresis
+    this.rebalanceSnowplows(riderX, riderZ);
+
+    // Top up remaining Montreal fleet slots
+    let guard = 0;
+    while (this.trafficAgents.length < TARGET_TRAFFIC_COUNT && guard++ < 56) {
+      const kind = this.pickNextStandardKind();
+      this.spawnVehicle(kind, riderX, riderZ);
+    }
+  }
+
+  getVehicleColliders(): VehicleCollider[] {
+    return this.trafficAgents;
+  }
+
+  stepTraffic(
+    dt: number,
+    riderX?: number,
+    riderZ?: number,
+    snowFactor?: number | TrafficEnvState,
+  ): void {
+    const safeDt = clamp(dt, 0, 0.05);
+    if (safeDt <= 0) return;
+
+    // Track seasonal updates passed during simulation ticks
+    if (snowFactor !== undefined) {
+      const prevSnow = this.currentSnowFactor;
+      const env = normalizeEnv(
+        snowFactor,
+        this.currentSnowFactor,
+        this.currentIsSnowing,
+        this.currentIsNight,
+      );
+      this.currentSnowFactor = env.snowFactor;
+      this.currentIsSnowing = env.isSnowing ?? false;
+      this.currentIsNight = env.isNight ?? false;
+      this.vehicleLibrary.setEnvLighting(this.currentIsNight, this.currentIsSnowing);
+
+      const crossedUp = prevSnow <= PLOW_SPAWN_THRESHOLD && this.currentSnowFactor > PLOW_SPAWN_THRESHOLD;
+      const crossedDown =
+        prevSnow >= PLOW_DESPAWN_THRESHOLD && this.currentSnowFactor < PLOW_DESPAWN_THRESHOLD;
+      if (
+        (crossedUp || crossedDown) &&
+        this.roadGraph.edges.length > 0 &&
+        riderX !== undefined &&
+        riderZ !== undefined
+      ) {
+        this.rebalanceSnowplows(riderX, riderZ);
+      }
+    }
+
+    // Estimate cyclist velocity cleanly from consecutive frame positions
+    if (riderX !== undefined && riderZ !== undefined) {
+      if (this.lastRiderX !== undefined && this.lastRiderZ !== undefined) {
+        const dxR = riderX - this.lastRiderX;
+        const dzR = riderZ - this.lastRiderZ;
+        const stepDist = Math.hypot(dxR, dzR);
+        if (stepDist < 25) {
+          this.riderVx = dxR / safeDt;
+          this.riderVz = dzR / safeDt;
+        } else {
+          this.riderVx = 0;
+          this.riderVz = 0;
+        }
+      }
+      this.lastRiderX = riderX;
+      this.lastRiderZ = riderZ;
+    }
+
+    this.beaconClock += safeDt;
+    const agents = this.trafficAgents;
+    const count = agents.length;
+    const snowSpeedScale = 1 - 0.28 * this.currentSnowFactor;
+    const winterHeadwayScale = this.currentSnowFactor > PLOW_SPAWN_THRESHOLD ? 1.25 : 1.0;
+
+    // 1. Pre-plan upcoming turns & compute IDM-lite acceleration per agent
+    const toRemove: number[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const a = agents[i];
+      const isHeavy = a.kind === 'bus' || a.kind === 'snowplow';
+      const aMax = isHeavy ? 1.4 : 2.2;
+      const bComf = isHeavy ? 2.8 : 3.4;
+      const bEmerg = 7.5;
+      const headwayT = (isHeavy ? 1.6 : 1.3) * winterHeadwayScale;
+
+      // Determine distance remaining to approaching intersection node
+      const sAlongEdge = a.dir === 1 ? a.t * a.edge.length : (1 - a.t) * a.edge.length;
+      const distToEnd = Math.max(0, a.edge.length - sAlongEdge);
+      const setbackIn = computeTurnSetback(a.edge, a.laneOffset);
+      const approachingNodeId = a.dir === 1 ? a.edge.endNode : a.edge.startNode;
+
+      // Look ahead ~16m before intersection so vehicles ease smoothly into corners
+      if (!a.turn && !a.plannedNext && distToEnd <= setbackIn + 16) {
+        a.plannedNext = this.roadGraph.chooseNextEdge(a.edge, a.dir, a.dir === 1, {
+          vehicleKind: a.kind,
+        });
+      }
+
+      // Compute effective target speed (cruise + snow scale + cornering limit)
+      let vTarget = a.vCruise * (a.kind === 'snowplow' ? 1 : snowSpeedScale);
+      if (a.turn) {
+        const turnCap = a.turn.isUTurn
+          ? 3.0
+          : a.vCruise *
+            clamp(0.45 + 0.55 * Math.max(0, a.turn.dot), 0.42, 0.92) *
+            (isHeavy ? 0.85 : 1.0);
+        vTarget = Math.min(vTarget, turnCap);
+      } else if (a.plannedNext && a.plannedNext.dot < 0.95 && distToEnd <= setbackIn + 14) {
+        const turnCap =
+          a.vCruise *
+          clamp(0.45 + 0.55 * Math.max(0, a.plannedNext.dot), 0.42, 0.92) *
+          (isHeavy ? 0.85 : 1.0);
+        vTarget = Math.min(vTarget, turnCap);
+      } else if (!a.plannedNext && distToEnd <= setbackIn + 12) {
+        // Approaching a dead end: slow smoothly for U-turn
+        vTarget = Math.min(vTarget, 3.2);
+      }
+
+      // Free-road IDM acceleration
+      const speedRatio = a.curSpeedMs / Math.max(0.5, vTarget);
+      const aFree = Math.max(-bComf, aMax * (1 - speedRatio * speedRatio * speedRatio * speedRatio));
+
+      let strongestAInt = 0;
+      let minObsGap = Infinity;
+      let minObsVLead = Infinity;
+      let blockedByObstacle = false;
+
+      const evalObstacle = (gap: number, vLead: number, s0: number): void => {
+        if (gap >= 28) return;
+        const safeGap = Math.max(0.25, gap);
+        const dv = a.curSpeedMs - vLead;
+        const sStar =
+          s0 +
+          Math.max(
+            0,
+            a.curSpeedMs * headwayT + (a.curSpeedMs * dv) / (2 * Math.sqrt(aMax * bComf)),
+          );
+        const ratio = sStar / safeGap;
+        const aInt = -aMax * ratio * ratio;
+        if (aInt < strongestAInt) {
+          strongestAInt = aInt;
+        }
+        if (gap < minObsGap) {
+          minObsGap = gap;
+          minObsVLead = vLead;
+        }
+        if (gap < s0 + 2.5) {
+          blockedByObstacle = true;
+        }
+      };
+
+      const rightX = -a.fwdZ;
+      const rightZ = a.fwdX;
+
+      // 1A. Front-only cyclist yielding wedge (never freezes when rider is beside or behind!)
+      if (riderX !== undefined && riderZ !== undefined) {
+        const rdx = riderX - a.x;
+        const rdz = riderZ - a.z;
+        const localF = rdx * a.fwdX + rdz * a.fwdZ;
+        const localR = rdx * rightX + rdz * rightZ;
+        const dynamicStopDist = Math.max(7.5, (a.curSpeedMs * a.curSpeedMs) / (2 * bComf) + 5.3);
+        if (
+          localF > a.halfL - 0.35 &&
+          localF < a.halfL + dynamicStopDist &&
+          Math.abs(localR) < a.halfW + 1.15
+        ) {
+          const gap = Math.max(0.05, localF - a.halfL - 0.72);
+          const vLead = Math.max(0, this.riderVx * a.fwdX + this.riderVz * a.fwdZ);
+          evalObstacle(gap, vLead, 2.8);
+          if (localF < a.halfL + 7.5) {
+            blockedByObstacle = true;
+          }
+        }
+      }
+
+      // 1B. IDM-lite car-following + converging-intersection tie-breaker
+      for (let j = 0; j < count; j++) {
+        if (i === j) continue;
+        const b = agents[j];
+        const bdx = b.x - a.x;
+        const bdz = b.z - a.z;
+        if (Math.abs(bdx) > 36 || Math.abs(bdz) > 36) continue;
+
+        const localF = bdx * a.fwdX + bdz * a.fwdZ;
+        const localR = bdx * rightX + bdz * rightZ;
+        const fwdDot = a.fwdX * b.fwdX + a.fwdZ * b.fwdZ;
+
+        if (localF > 0 && Math.abs(localR) < a.halfW + b.halfW + 0.55 && fwdDot > -0.25) {
+          const gap = localF - (a.halfL + b.halfL);
+          if (gap > -1.0 && gap < 28) {
+            const vLead = Math.max(0, b.curSpeedMs * Math.max(0, fwdDot));
+            evalObstacle(Math.max(0.05, gap), vLead, 2.2);
+          }
+        } else if (!a.turn && distToEnd < 11 && fwdDot < 0.7) {
+          // Converging at the same intersection node: farther agent (tie: higher id) yields cleanly
+          const bNodeId = b.turn
+            ? -1
+            : b.dir === 1
+              ? b.edge.endNode
+              : b.edge.startNode;
+          if (bNodeId === approachingNodeId) {
+            const bS = b.dir === 1 ? b.t * b.edge.length : (1 - b.t) * b.edge.length;
+            const bDist = Math.max(0, b.edge.length - bS);
+            const bothStopped = a.curSpeedMs < 0.3 && b.curSpeedMs < 0.3;
+            const aMustYield =
+              bDist < 11 &&
+              (bothStopped
+                ? a.id > b.id
+                : distToEnd > bDist + 0.5 || (Math.abs(distToEnd - bDist) <= 0.5 && a.id > b.id));
+            if (aMustYield) {
+              const virtualGap = Math.max(0.15, distToEnd - setbackIn - a.halfL);
+              evalObstacle(virtualGap, 0, 1.8);
+            }
+          }
+        }
+      }
+
+      // Integrate finite acceleration and speed cleanly
+      a.accelMs2 = clamp(aFree + strongestAInt, -bEmerg, aMax);
+      a.curSpeedMs = Math.max(0, a.curSpeedMs + a.accelMs2 * safeDt);
+
+      // Hard anti-clip speed clamp
+      if (minObsGap <= 0.35 && a.curSpeedMs > minObsVLead) {
+        a.curSpeedMs = Math.max(0, minObsVLead);
+      }
+
+      // 0.25s-latched crimson brake lights (zero single-frame flicker)
+      a.brakeHoldSec = Math.max(0, a.brakeHoldSec - safeDt);
+      const wantBrake = a.accelMs2 < -1.0 || (a.curSpeedMs < 0.6 && blockedByObstacle);
+      if (wantBrake) {
+        a.isBraking = true;
+        a.brakeHoldSec = 0.25;
+      } else if (a.brakeHoldSec <= 0 && a.accelMs2 > -0.35 && a.curSpeedMs >= 0.8) {
+        a.isBraking = false;
+      }
+      a.vehicle.setBraking(a.isBraking);
+
+      // Winter snowplow 2.4 Hz double-flash amber roof beacon
+      if (a.kind === 'snowplow') {
+        const phase = ((this.beaconClock + a.beaconPhaseOffset) * 2.4) % 1;
+        const lit = phase < 0.16 || (phase >= 0.28 && phase < 0.44);
+        a.vehicle.setBeaconLit(lit);
+      }
+
+      // 2. Advance along current edge or quadratic Bézier TurnArc
+      const stepM = a.curSpeedMs * safeDt;
+      a.vehicle.spinWheels(stepM);
+
+      if (a.turn) {
+        a.arcS += stepM;
+        if (a.arcS >= a.turn.arcLength) {
+          const overshoot = a.arcS - a.turn.arcLength;
+          const completedTurn = a.turn;
+          a.turn = null;
+          a.arcS = 0;
+          a.edge = completedTurn.nextEdge;
+          a.dir = completedTurn.nextDir;
+          a.laneOffset = completedTurn.nextLaneOffset;
+          a.prevLaneOffset = completedTurn.nextLaneOffset;
+          a.laneBlendDist = LANE_BLEND_SPAN_M;
+          a.plannedNext = null;
+
+          const nextS = Math.min(a.edge.length, completedTurn.nextStartS + overshoot);
+          a.t = a.dir === 1 ? nextS / a.edge.length : (a.edge.length - nextS) / a.edge.length;
+        } else {
+          const u = a.arcS / a.turn.arcLength;
+          const pose = this.roadGraph.sampleTurn(a.turn, u);
+          a.x = pose.x;
+          a.z = pose.z;
+          a.fwdX = pose.fwdX;
+          a.fwdZ = pose.fwdZ;
+          a.vx = pose.fwdX * a.curSpeedMs;
+          a.vz = pose.fwdZ * a.curSpeedMs;
+          this.applyVehicleTransform(a);
+          continue;
+        }
+      } else {
+        const nextS = sAlongEdge + stepM;
+        a.laneBlendDist = Math.min(LANE_BLEND_SPAN_M, a.laneBlendDist + stepM);
+        const remaining = a.edge.length - nextS;
+
+        if (remaining <= setbackIn) {
+          const choice =
+            a.plannedNext ??
+            this.roadGraph.chooseNextEdge(a.edge, a.dir, a.dir === 1, {
+              vehicleKind: a.kind,
+            });
+          a.plannedNext = null;
+
+          if (choice) {
+            const nextLaneOffset = computeLaneOffset(choice.edge.widthM, a.halfW);
+
+            if (choice.dot > STRAIGHT_DOT_THRESHOLD) {
+              // Straight-through intersection: wait until reaching the actual node, then carry overshoot
+              if (nextS >= a.edge.length) {
+                const overshoot = nextS - a.edge.length;
+                const oldLaneOffset = a.laneOffset;
+                a.edge = choice.edge;
+                a.dir = choice.dir;
+                a.prevLaneOffset = oldLaneOffset;
+                a.laneOffset = nextLaneOffset;
+                a.laneBlendDist = 0;
+                const clampedS = Math.min(a.edge.length, overshoot);
+                a.t =
+                  a.dir === 1
+                    ? clampedS / a.edge.length
+                    : (a.edge.length - clampedS) / a.edge.length;
+              } else {
+                a.t =
+                  a.dir === 1
+                    ? nextS / a.edge.length
+                    : (a.edge.length - nextS) / a.edge.length;
+                a.plannedNext = choice;
+              }
+            } else {
+              // Smooth quadratic Bézier corner turn arc
+              const turn = this.roadGraph.buildTurnArc(
+                a.edge,
+                a.dir,
+                choice.edge,
+                choice.dir,
+                a.laneOffset,
+                nextLaneOffset,
+                choice.nodeId,
+              );
+              const entryOvershoot = Math.max(0, setbackIn - remaining);
+              a.turn = turn;
+              a.arcS = Math.min(turn.arcLength * 0.99, entryOvershoot);
+              const pose = this.roadGraph.sampleTurn(turn, a.arcS / turn.arcLength);
+              a.x = pose.x;
+              a.z = pose.z;
+              a.fwdX = pose.fwdX;
+              a.fwdZ = pose.fwdZ;
+              a.vx = pose.fwdX * a.curSpeedMs;
+              a.vz = pose.fwdZ * a.curSpeedMs;
+              this.applyVehicleTransform(a);
+              continue;
+            }
+          } else {
+            // True dead end: despawn cleanly if far from rider; else smooth slow U-turn Bézier arc
+            const distToRider =
+              riderX !== undefined && riderZ !== undefined
+                ? Math.hypot(a.x - riderX, a.z - riderZ)
+                : 0;
+            if (distToRider > 120) {
+              toRemove.push(i);
+              continue;
+            }
+            const uTurn = this.roadGraph.buildUTurnArc(a.edge, a.dir, a.laneOffset);
+            a.turn = uTurn;
+            a.arcS = Math.min(uTurn.arcLength * 0.99, Math.max(0, setbackIn - remaining));
+            const pose = this.roadGraph.sampleTurn(uTurn, a.arcS / uTurn.arcLength);
+            a.x = pose.x;
+            a.z = pose.z;
+            a.fwdX = pose.fwdX;
+            a.fwdZ = pose.fwdZ;
+            a.vx = pose.fwdX * a.curSpeedMs;
+            a.vz = pose.fwdZ * a.curSpeedMs;
+            this.applyVehicleTransform(a);
+            continue;
+          }
+        } else {
+          a.t = a.dir === 1 ? nextS / a.edge.length : (a.edge.length - nextS) / a.edge.length;
+        }
+      }
+
+      // Sample edge pose with smooth lateral lane-offset blending after straight transitions
+      const blendT = clamp(a.laneBlendDist / LANE_BLEND_SPAN_M, 0, 1);
+      const effectiveLane = a.prevLaneOffset + (a.laneOffset - a.prevLaneOffset) * blendT;
+      const pose = this.roadGraph.samplePosition(a.edge, a.t, a.dir, effectiveLane);
+      a.x = pose.x;
+      a.z = pose.z;
+      a.fwdX = pose.fwdX;
+      a.fwdZ = pose.fwdZ;
+      a.vx = pose.fwdX * a.curSpeedMs;
+      a.vz = pose.fwdZ * a.curSpeedMs;
+      this.applyVehicleTransform(a);
+    }
+
+    // Remove any out-of-view dead-end evictions in reverse index order
+    for (let k = toRemove.length - 1; k >= 0; k--) {
+      this.removeAgentAt(toRemove[k]);
+    }
+  }
+
+  /**
+   * Release all GPU geometries, materials, and textures owned by CityPropsManager.
+   */
+  dispose(): void {
+    this.disposeMetroResources();
+    this.disposeBixiResources();
+    for (let i = this.trafficAgents.length - 1; i >= 0; i--) {
+      this.trafficGroup.remove(this.trafficAgents[i].vehicle.group);
+    }
+    this.trafficAgents = [];
+    this.trafficGroup.clear();
+    this.vehicleLibrary.dispose();
+  }
+}

@@ -1,0 +1,618 @@
+import * as THREE from 'three';
+
+function createBixiBadgeTexture(isEbike: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = isEbike ? '#0077ed' : '#d92d38';
+  ctx.fillRect(0, 0, 256, 96);
+
+  // Subtle brushed sheen
+  const grad = ctx.createLinearGradient(0, 0, 0, 96);
+  grad.addColorStop(0, 'rgba(255,255,255,0.18)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.18)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 96);
+
+  // Clean white BIXI wordmark
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 50px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(isEbike ? 'BIXI ⚡' : 'BIXI', 128, 50);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createShifterWindowTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#181a1f';
+  ctx.fillRect(0, 0, 128, 64);
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 120, 56);
+  // Gear numbers 1 2 3 with red indicator needle on 2
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '700 22px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('1   2   3', 64, 34);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(61, 8, 6, 14);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createEbikeConsoleTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#14171d';
+  ctx.fillRect(0, 0, 160, 96);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 152, 88);
+
+  // Iconic BIXI E-Bike 4 green battery LED bars
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = '#34d399';
+    ctx.fillRect(22 + i * 30, 32, 22, 32);
+  }
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '700 13px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('E-BIXI', 80, 20);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Authentic sculpted 3D Montreal BIXI bicycle:
+ *  - Classic BIXI: Satin Midnight Grey hydroformed boomerang aluminum frame + crimson BIXI accents
+ *  - Electric BIXI (E): Vibrant Electric Blue frame + illuminated 4-LED battery cockpit display
+ *  - Authentic frame-mounted open tubular front cargo rack with crossed bungee cords & twin LED headlights
+ *  - Swept cruiser handlebars with ribbed grips, animated squeeze brake levers, rotary bell & 3-speed shifter
+ *  - Full rear skirt guard with BIXI branding, chainguard, spinning cranks, reflective tires & red LED taillight
+ */
+export class BixiBikeRig {
+  readonly root = new THREE.Group();
+  readonly bodyLeanGroup = new THREE.Group();
+  readonly frontAssembly = new THREE.Group();
+  readonly frontWheel = new THREE.Group();
+  readonly rearWheel = new THREE.Group();
+  readonly crankAssembly = new THREE.Group();
+  readonly leftBrakeLever = new THREE.Group();
+  readonly rightBrakeLever = new THREE.Group();
+  readonly bellRingMesh: THREE.Mesh;
+  readonly ebikeConsole: THREE.Mesh;
+
+  readonly frameMat: THREE.MeshStandardMaterial;
+  readonly accentMat: THREE.MeshStandardMaterial;
+  readonly bungeeMat: THREE.MeshStandardMaterial;
+  readonly badgeMat: THREE.MeshStandardMaterial;
+
+  private readonly classicBadgeTex: THREE.CanvasTexture;
+  private readonly ebikeBadgeTex: THREE.CanvasTexture;
+  private wheelAngle = 0;
+  private bellJiggle = 0;
+  private brakePull = 0;
+
+  constructor() {
+    this.root.add(this.bodyLeanGroup);
+
+    // 1. Soft elliptical ground contact shadow right under the tires
+    const shadowCanvas = document.createElement('canvas');
+    shadowCanvas.width = 128;
+    shadowCanvas.height = 128;
+    const sctx = shadowCanvas.getContext('2d')!;
+    const grad = sctx.createRadialGradient(64, 64, 6, 64, 64, 58);
+    grad.addColorStop(0, 'rgba(10, 15, 24, 0.46)');
+    grad.addColorStop(0.55, 'rgba(10, 15, 24, 0.2)');
+    grad.addColorStop(1, 'rgba(10, 15, 24, 0)');
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, 128, 128);
+    const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+    const shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.0, 2.15),
+      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
+    );
+    shadowPlane.rotation.x = -Math.PI / 2;
+    shadowPlane.position.set(0, 0.045, 0.04);
+    this.root.add(shadowPlane);
+
+    // 2. Authentic Montreal BIXI PBR Materials
+    // Classic = Midnight Grey satin anodized aluminum; E-Bike = Electric Blue (#0077ed)
+    this.frameMat = new THREE.MeshStandardMaterial({
+      color: 0x4b5563,
+      roughness: 0.34,
+      metalness: 0.62,
+    });
+    this.accentMat = new THREE.MeshStandardMaterial({
+      color: 0xd92d38, // BIXI signature red (switches to bright electric cyan-blue on E-Bike)
+      roughness: 0.32,
+      metalness: 0.25,
+    });
+    this.bungeeMat = new THREE.MeshStandardMaterial({
+      color: 0xd92d38,
+      roughness: 0.72,
+      metalness: 0.05,
+    });
+
+    const satinAlloyMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd2da,
+      roughness: 0.26,
+      metalness: 0.82,
+    });
+    const darkAnodizedMat = new THREE.MeshStandardMaterial({
+      color: 0x22262e,
+      roughness: 0.42,
+      metalness: 0.55,
+    });
+    const rubberMat = new THREE.MeshStandardMaterial({
+      color: 0x191c21,
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    const reflectiveMat = new THREE.MeshStandardMaterial({
+      color: 0xf1f5f9,
+      emissive: 0x475569,
+      emissiveIntensity: 0.25,
+      roughness: 0.3,
+      metalness: 0.4,
+    });
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfffbe6 });
+    const taillightMat = new THREE.MeshBasicMaterial({ color: 0xff2d2d });
+
+    this.classicBadgeTex = createBixiBadgeTexture(false);
+    this.ebikeBadgeTex = createBixiBadgeTexture(true);
+    this.badgeMat = new THREE.MeshStandardMaterial({
+      map: this.classicBadgeTex,
+      roughness: 0.35,
+      metalness: 0.2,
+    });
+
+    // 3. Detailed BIXI Wheels (deep urban tires + reflective sidewall rings + brushed rim + 10 spokes)
+    const makeWheel = () => {
+      const grp = new THREE.Group();
+      const tire = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.036, 12, 32), rubberMat);
+      tire.rotation.y = Math.PI / 2;
+      tire.castShadow = true;
+      grp.add(tire);
+
+      // Iconic Montreal BIXI white reflective sidewall rings on both sides of the tire!
+      for (const side of [-0.029, 0.029]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.315, 0.005, 6, 28), reflectiveMat);
+        ring.rotation.y = Math.PI / 2;
+        ring.position.x = side;
+        grp.add(ring);
+      }
+
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.014, 8, 28), satinAlloyMat);
+      rim.rotation.y = Math.PI / 2;
+      grp.add(rim);
+
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.1, 12), darkAnodizedMat);
+      hub.rotation.z = Math.PI / 2;
+      grp.add(hub);
+
+      const spokeGeo = new THREE.CylinderGeometry(0.0035, 0.0035, 0.58, 4);
+      for (let i = 0; i < 8; i++) {
+        const spoke = new THREE.Mesh(spokeGeo, satinAlloyMat);
+        spoke.rotation.x = (i * Math.PI) / 8;
+        grp.add(spoke);
+      }
+      return grp;
+    };
+
+    // Rear wheel
+    this.rearWheel = makeWheel();
+    this.rearWheel.position.set(0, 0.335, 0.57);
+    this.bodyLeanGroup.add(this.rearWheel);
+
+    // Sculpted wrap-around rear mudguard + integrated red LED taillight + iconic BIXI skirt guard!
+    const rearFender = new THREE.Mesh(
+      new THREE.TorusGeometry(0.382, 0.026, 8, 22, Math.PI * 1.08),
+      darkAnodizedMat,
+    );
+    rearFender.rotation.y = Math.PI / 2;
+    rearFender.rotation.z = -0.05;
+    rearFender.position.set(0, 0.335, 0.57);
+    this.bodyLeanGroup.add(rearFender);
+
+    // Integrated glowing red rear LED taillight on rear fender
+    const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.072, 0.026), taillightMat);
+    taillight.position.set(0, 0.5, 0.945);
+    taillight.rotation.x = -0.25;
+    this.bodyLeanGroup.add(taillight);
+
+    // Iconic BIXI rear wheel side skirt guard with BIXI livery panels!
+    const skirtGeo = new THREE.PlaneGeometry(0.42, 0.18);
+    for (const side of [-0.072, 0.072]) {
+      const skirt = new THREE.Mesh(skirtGeo, this.badgeMat);
+      skirt.position.set(side, 0.52, 0.65);
+      skirt.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      this.bodyLeanGroup.add(skirt);
+    }
+
+    // 4. Iconic Hydroformed Boomerang Step-Through BIXI Main Frame (smooth curved TubeGeometry!)
+    const mainBoomerang = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.79, -0.42), // Head tube junction
+      new THREE.Vector3(0, 0.56, -0.18), // Sweeping down-tube belly
+      new THREE.Vector3(0, 0.33, 0.14), // Bottom bracket shell
+      new THREE.Vector3(0, 0.68, 0.31), // Sweeping up seat tube
+    ]);
+    const mainFrameMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(mainBoomerang, 28, 0.044, 12, false),
+      this.frameMat,
+    );
+    mainFrameMesh.castShadow = true;
+    this.bodyLeanGroup.add(mainFrameMesh);
+
+    // Beefy angled head tube
+    const headTube = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.25, 12), this.frameMat);
+    headTube.position.set(0, 0.77, -0.43);
+    headTube.rotation.x = 0.22;
+    this.bodyLeanGroup.add(headTube);
+
+    // Twin rear seat stays + chain stays
+    for (const side of [-0.068, 0.068]) {
+      const seatStay = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.44, 8), this.frameMat);
+      seatStay.position.set(side, 0.5, 0.45);
+      seatStay.rotation.x = -0.68;
+      this.bodyLeanGroup.add(seatStay);
+
+      const chainStay = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.014, 0.44, 8), this.frameMat);
+      chainStay.position.set(side, 0.335, 0.36);
+      chainStay.rotation.x = Math.PI / 2;
+      this.bodyLeanGroup.add(chainStay);
+    }
+
+    // Enclosed brushed-aluminum BIXI chainguard (right side)
+    const chainGuard = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.42, 6, 10), darkAnodizedMat);
+    chainGuard.rotation.x = Math.PI / 2;
+    chainGuard.position.set(0.088, 0.335, 0.35);
+    this.bodyLeanGroup.add(chainGuard);
+
+    // Spinning bottom-bracket crankset + pedals
+    this.crankAssembly.position.set(0, 0.335, 0.14);
+    this.bodyLeanGroup.add(this.crankAssembly);
+    for (const side of [-1, 1]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.16, 0.026), satinAlloyMat);
+      arm.position.set(side * 0.095, side * 0.07, 0);
+      const pedal = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.022, 0.075), rubberMat);
+      pedal.position.set(side * 0.145, side * 0.145, 0);
+      this.crankAssembly.add(arm, pedal);
+    }
+
+    // Height-numbered aluminum seatpost + sculpted cushioned black BIXI cruiser saddle
+    const seatPost = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.36, 10), satinAlloyMat);
+    seatPost.position.set(0, 0.82, 0.355);
+    seatPost.rotation.x = -0.24;
+    this.bodyLeanGroup.add(seatPost);
+
+    const saddleGroup = new THREE.Group();
+    saddleGroup.position.set(0, 0.99, 0.395);
+    const saddleRear = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), rubberMat);
+    saddleRear.scale.set(1.05, 0.38, 0.85);
+    saddleRear.position.set(0, 0, 0.04);
+    const saddleNose = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.14, 6, 10), rubberMat);
+    saddleNose.rotation.x = Math.PI / 2;
+    saddleNose.scale.set(1.0, 0.72, 1.0);
+    saddleNose.position.set(0, -0.005, -0.055);
+    saddleGroup.add(saddleRear, saddleNose);
+    this.bodyLeanGroup.add(saddleGroup);
+
+    // =========================================================================
+    // 5. AUTHENTIC FRAME-MOUNTED OPEN TUBULAR BIXI FRONT CARGO RACK!
+    //    Mounted to bodyLeanGroup (stays steady on the frame when you steer,
+    //    just like a real Classic Montreal BIXI!) with crossed bungee straps,
+    //    crisp BIXI front badge & twin integrated white LED headlights!
+    // =========================================================================
+    const rackGroup = new THREE.Group();
+    rackGroup.position.set(0, 0.88, -0.58);
+    this.bodyLeanGroup.add(rackGroup);
+
+    // Heavy mounting bridge welding rack straight onto head tube
+    const rackMount = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.055, 0.18), darkAnodizedMat);
+    rackMount.position.set(0, -0.03, 0.12);
+    rackGroup.add(rackMount);
+
+    // Smooth continuous open aluminum outer guard rail (U-shaped rounded perimeter!)
+    const rackRimCurve = new THREE.CatmullRomCurve3(
+      [
+        new THREE.Vector3(-0.165, 0.095, 0.115),
+        new THREE.Vector3(-0.175, 0.095, -0.02),
+        new THREE.Vector3(-0.155, 0.095, -0.125),
+        new THREE.Vector3(0.0, 0.095, -0.14),
+        new THREE.Vector3(0.155, 0.095, -0.125),
+        new THREE.Vector3(0.175, 0.095, -0.02),
+        new THREE.Vector3(0.165, 0.095, 0.115),
+        new THREE.Vector3(0.0, 0.088, 0.128),
+      ],
+      true,
+    );
+    const rackUpperRail = new THREE.Mesh(
+      new THREE.TubeGeometry(rackRimCurve, 36, 0.011, 8, true),
+      darkAnodizedMat,
+    );
+    rackUpperRail.castShadow = true;
+    rackGroup.add(rackUpperRail);
+
+    // Lower deck frame tube
+    const rackLowerRail = new THREE.Mesh(
+      new THREE.TubeGeometry(rackRimCurve, 32, 0.009, 8, true),
+      satinAlloyMat,
+    );
+    rackLowerRail.position.y = -0.095;
+    rackLowerRail.scale.set(0.96, 1, 0.94);
+    rackGroup.add(rackLowerRail);
+
+    // 4 sleek vertical tubular corner struts connecting lower deck to upper guard rail
+    for (const [sx, sz] of [
+      [-0.158, -0.108],
+      [0.158, -0.108],
+      [-0.16, 0.105],
+      [0.16, 0.105],
+    ]) {
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.098, 8), darkAnodizedMat);
+      strut.position.set(sx, 0.048, sz);
+      rackGroup.add(strut);
+    }
+
+    // Slatted satin aluminum deck bars (open light design — never a boxy slab!)
+    for (let i = -2; i <= 2; i++) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.008, 0.23), satinAlloyMat);
+      slat.position.set(i * 0.062, -0.002, -0.005);
+      rackGroup.add(slat);
+    }
+
+    // Iconic crossed thick elastic BIXI bungee cords holding cargo neatly on the rack!
+    const bungee1 = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.155, 0.07, 0.115),
+      new THREE.Vector3(0, 0.025, -0.01),
+      new THREE.Vector3(0.155, 0.07, -0.12),
+    ]);
+    const bungee2 = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.155, 0.07, 0.115),
+      new THREE.Vector3(0, 0.028, -0.01),
+      new THREE.Vector3(-0.155, 0.07, -0.12),
+    ]);
+    rackGroup.add(
+      new THREE.Mesh(new THREE.TubeGeometry(bungee1, 16, 0.0075, 8, false), this.bungeeMat),
+      new THREE.Mesh(new THREE.TubeGeometry(bungee2, 16, 0.0075, 8, false), this.bungeeMat),
+    );
+
+    // Sleek front BIXI brand plate + twin integrated glowing white LED headlights!
+    const frontPlate = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.078, 0.016), this.badgeMat);
+    frontPlate.position.set(0, 0.048, -0.142);
+    rackGroup.add(frontPlate);
+
+    for (const lx of [-0.128, 0.128]) {
+      const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.036, 12), darkAnodizedMat);
+      housing.rotation.x = Math.PI / 2;
+      housing.position.set(lx, 0.045, -0.136);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.017, 12), headlightMat);
+      lens.position.set(lx, 0.045, -0.155);
+      lens.rotation.y = Math.PI;
+      rackGroup.add(housing, lens);
+    }
+
+    // =========================================================================
+    // 6. FRONT STEERING ASSEMBLY & AUTHENTIC BIXI COCKPIT!
+    // =========================================================================
+    this.frontAssembly.position.set(0, 0, -0.44);
+    this.bodyLeanGroup.add(this.frontAssembly);
+
+    this.frontWheel = makeWheel();
+    this.frontWheel.position.set(0, 0.335, -0.14);
+    this.frontAssembly.add(this.frontWheel);
+
+    // Curved front mudguard hugging the front tire
+    const frontFender = new THREE.Mesh(
+      new THREE.TorusGeometry(0.378, 0.024, 8, 18, Math.PI * 0.72),
+      darkAnodizedMat,
+    );
+    frontFender.rotation.y = Math.PI / 2;
+    frontFender.rotation.z = 0.25;
+    frontFender.position.set(0, 0.335, -0.14);
+    this.frontAssembly.add(frontFender);
+
+    // Twin front fork blades
+    for (const side of [-0.062, 0.062]) {
+      const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.013, 0.56, 8), this.frameMat);
+      fork.position.set(side, 0.57, -0.07);
+      fork.rotation.x = 0.23;
+      this.frontAssembly.add(fork);
+    }
+
+    // Sculpted riser stem + anodized faceplate clamp
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.027, 0.34, 12), darkAnodizedMat);
+    stem.position.set(0, 0.96, 0.032);
+    stem.rotation.x = 0.22;
+    this.frontAssembly.add(stem);
+
+    const stemClamp = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.064, 14), darkAnodizedMat);
+    stemClamp.rotation.z = Math.PI / 2;
+    stemClamp.position.set(0, 1.118, 0.072);
+    this.frontAssembly.add(stemClamp);
+
+    // Accent ring on stem cap
+    const stemCap = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.008, 16), this.accentMat);
+    stemCap.position.set(0, 1.148, 0.072);
+    this.frontAssembly.add(stemCap);
+
+    // E-BIXI 4-bar LED battery console (cleanly revealed when toggled to Electric Blue!)
+    const consoleTex = createEbikeConsoleTexture();
+    const consoleMat = new THREE.MeshStandardMaterial({
+      map: consoleTex,
+      emissive: 0x10b981,
+      emissiveMap: consoleTex,
+      emissiveIntensity: 0.6,
+      roughness: 0.25,
+    });
+    this.ebikeConsole = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.018, 0.055), consoleMat);
+    this.ebikeConsole.position.set(0, 1.158, 0.072);
+    this.ebikeConsole.rotation.x = 0.32;
+    this.ebikeConsole.visible = false;
+    this.frontAssembly.add(this.ebikeConsole);
+
+    // Swept-back satin aluminum BIXI cruiser handlebars (continuous curve, zero seams!)
+    const barCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.345, 1.092, 0.225),
+      new THREE.Vector3(-0.22, 1.12, 0.105),
+      new THREE.Vector3(-0.08, 1.122, 0.072),
+      new THREE.Vector3(0.0, 1.118, 0.072),
+      new THREE.Vector3(0.08, 1.122, 0.072),
+      new THREE.Vector3(0.22, 1.12, 0.105),
+      new THREE.Vector3(0.345, 1.092, 0.225),
+    ]);
+    const barMesh = new THREE.Mesh(new THREE.TubeGeometry(barCurve, 40, 0.013, 12, false), satinAlloyMat);
+    this.frontAssembly.add(barMesh);
+
+    // Ergonomic sculpted black rubber grips + subtle flange collars & end plugs
+    const leftGripCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.348, 1.091, 0.228),
+      new THREE.Vector3(-0.295, 1.104, 0.175),
+      new THREE.Vector3(-0.242, 1.115, 0.125),
+    ]);
+    const rightGripCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.242, 1.115, 0.125),
+      new THREE.Vector3(0.295, 1.104, 0.175),
+      new THREE.Vector3(0.348, 1.091, 0.228),
+    ]);
+    this.frontAssembly.add(
+      new THREE.Mesh(new THREE.TubeGeometry(leftGripCurve, 14, 0.0195, 12, false), rubberMat),
+      new THREE.Mesh(new THREE.TubeGeometry(rightGripCurve, 14, 0.0195, 12, false), rubberMat),
+    );
+
+    // Subtle metallic lock-on grip rings at inner & outer ends
+    const ringGeo = new THREE.TorusGeometry(0.0205, 0.0035, 8, 16);
+    for (const [rx, ry, rz, rotY] of [
+      [-0.245, 1.114, 0.128, -0.78],
+      [-0.344, 1.092, 0.224, -0.78],
+      [0.245, 1.114, 0.128, 0.78],
+      [0.344, 1.092, 0.224, 0.78],
+    ]) {
+      const r = new THREE.Mesh(ringGeo, darkAnodizedMat);
+      r.position.set(rx, ry, rz);
+      r.rotation.y = rotY;
+      this.frontAssembly.add(r);
+    }
+
+    // Authentic compact Montreal BIXI left-side rotary twist bell collar (replaces clunky ball!)
+    const bellBase = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.032, 16), darkAnodizedMat);
+    bellBase.position.set(-0.212, 1.119, 0.102);
+    bellBase.rotation.set(0.18, 0.65, Math.PI / 2);
+    this.frontAssembly.add(bellBase);
+
+    this.bellRingMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.027, 0.027, 0.018, 18),
+      satinAlloyMat,
+    );
+    this.bellRingMesh.position.set(-0.195, 1.12, 0.095);
+    this.bellRingMesh.rotation.set(0.18, 0.55, Math.PI / 2);
+    this.frontAssembly.add(this.bellRingMesh);
+
+    // Authentic right-side Shimano 3-speed twist shifter + gear window (`1 2 3`)!
+    const shifterCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.038, 14), rubberMat);
+    shifterCollar.position.set(0.215, 1.118, 0.104);
+    shifterCollar.rotation.set(0.18, -0.65, Math.PI / 2);
+    this.frontAssembly.add(shifterCollar);
+
+    const shifterTex = createShifterWindowTexture();
+    const shifterWindow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.044, 0.016, 0.028),
+      new THREE.MeshStandardMaterial({ map: shifterTex, roughness: 0.3 }),
+    );
+    shifterWindow.position.set(0.192, 1.136, 0.092);
+    shifterWindow.rotation.set(0.32, -0.35, 0);
+    this.frontAssembly.add(shifterWindow);
+
+    // Sculpted Left & Right Aluminum Brake Levers (visibly squeeze when braking!)
+    const makeBrakeLever = (side: -1 | 1, pivot: THREE.Group) => {
+      pivot.position.set(side * 0.21, 1.106, 0.096);
+      pivot.rotation.y = side * -0.58;
+      const perch = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.026, 0.036), darkAnodizedMat);
+      pivot.add(perch);
+      const bladeCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.004, -0.024),
+        new THREE.Vector3(side * 0.055, -0.008, -0.038),
+        new THREE.Vector3(side * 0.115, -0.012, -0.024),
+      ]);
+      const blade = new THREE.Mesh(new THREE.TubeGeometry(bladeCurve, 12, 0.0055, 8, false), satinAlloyMat);
+      pivot.add(blade);
+      this.frontAssembly.add(pivot);
+    };
+    makeBrakeLever(-1, this.leftBrakeLever);
+    makeBrakeLever(1, this.rightBrakeLever);
+  }
+
+  setEbike(isEbike: boolean): void {
+    // Classic Montreal BIXI = Satin Midnight Grey + Crimson Red accents
+    // Electric BIXI = Vibrant Electric Blue (#0077ed) + 4-LED green battery bar console!
+    this.frameMat.color.setHex(isEbike ? 0x0077ed : 0x4b5563);
+    this.accentMat.color.setHex(isEbike ? 0x0ea5e9 : 0xd92d38);
+    this.bungeeMat.color.setHex(isEbike ? 0x0077ed : 0xd92d38);
+    this.badgeMat.map = isEbike ? this.ebikeBadgeTex : this.classicBadgeTex;
+    this.badgeMat.needsUpdate = true;
+    this.ebikeConsole.visible = isEbike;
+  }
+
+  triggerBellAnimation(): void {
+    this.bellJiggle = 1.0;
+  }
+
+  update(params: {
+    dt: number;
+    speedMs: number;
+    steerAngle: number;
+    hopY: number;
+    pedaling: boolean;
+    braking?: boolean;
+  }): void {
+    const { dt, speedMs, steerAngle, hopY, pedaling, braking = false } = params;
+
+    this.wheelAngle -= (speedMs * dt) / 0.335;
+    this.frontWheel.rotation.x = this.wheelAngle;
+    this.rearWheel.rotation.x = this.wheelAngle;
+
+    // Spin crankset smoothly when pedaling!
+    if (pedaling && speedMs > 0.3) {
+      this.crankAssembly.rotation.x -= speedMs * dt * 1.45;
+    }
+
+    this.frontAssembly.rotation.y = steerAngle;
+
+    // Smooth squeeze animation on brake levers when braking
+    const targetBrake = braking ? 1 : 0;
+    this.brakePull += (targetBrake - this.brakePull) * Math.min(1, dt * 14);
+    this.leftBrakeLever.rotation.y = 0.58 - this.brakePull * 0.24;
+    this.rightBrakeLever.rotation.y = -0.58 + this.brakePull * 0.24;
+
+    // Positive rotation.z leans +Y toward -X (left), matching positive steerAngle (left turn)
+    const leanTarget = steerAngle * Math.min(1, speedMs / 7.5) * 0.42;
+    const cadenceSway = pedaling && speedMs > 0.6 ? Math.sin(this.wheelAngle * 0.45) * 0.022 : 0;
+    this.bodyLeanGroup.rotation.z +=
+      (leanTarget + cadenceSway - this.bodyLeanGroup.rotation.z) * Math.min(1, dt * 10);
+    this.bodyLeanGroup.position.y = hopY;
+
+    // Crisp twist-bell vibration when ringing!
+    if (this.bellJiggle > 0.01) {
+      this.bellJiggle = Math.max(0, this.bellJiggle - dt * 3.8);
+      this.bellRingMesh.rotation.y = 0.55 + Math.sin(this.bellJiggle * 38) * 0.35 * this.bellJiggle;
+    } else {
+      this.bellRingMesh.rotation.y = 0.55;
+    }
+  }
+}

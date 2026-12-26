@@ -1,0 +1,181 @@
+import type { QualityTier } from '../types';
+
+export interface QualityBudget {
+  tier: QualityTier;
+  maxDpr: number;
+  shadowsEnabled: boolean;
+  shadowIntervalMs: number;
+  shadowFrustumD: number;
+  shadowFar: number;
+  particleRatio: number;
+  trafficCap: number;
+  unloadDist: number;
+}
+
+export interface AdaptiveQualityOptions {
+  isMobile?: boolean;
+  devicePixelRatio?: number;
+  initialTier?: QualityTier;
+  warmupFrames?: number;
+}
+
+const EWMA_ALPHA = 0.08;
+const INITIAL_EWMA_MS = 16.67;
+const MAX_VALID_FRAME_MS = 250;
+const CLAMPED_SAMPLE_MS = 100;
+
+const DOWNGRADE_EWMA_MS = 24.0;
+const DOWNGRADE_SUSTAIN_MS = 1800;
+
+const UPGRADE_EWMA_MS = 15.5;
+const UPGRADE_SUSTAIN_MS = 4500;
+
+/**
+ * Pure, DOM-free and Three.js-free hysteretic 3-tier rolling frame-time EWMA controller.
+ * Steps down when EWMA > 24ms for 1.8s; steps back up when EWMA < 15.5ms for 4.5s.
+ */
+export class AdaptiveQuality {
+  private readonly isMobile: boolean;
+  private readonly devicePixelRatio: number;
+  private tier: QualityTier;
+  private ewmaMs = INITIAL_EWMA_MS;
+  private warmupRemaining: number;
+  private aboveHighSinceMs: number | null = null;
+  private belowLowSinceMs: number | null = null;
+  private syntheticClockMs = 0;
+
+  constructor(opts: AdaptiveQualityOptions = {}) {
+    this.isMobile = opts.isMobile ?? false;
+    this.devicePixelRatio =
+      opts.devicePixelRatio !== undefined && Number.isFinite(opts.devicePixelRatio)
+        ? Math.max(1, opts.devicePixelRatio)
+        : 1.5;
+    this.tier = opts.initialTier ?? (this.isMobile ? 'medium' : 'high');
+    this.warmupRemaining = Math.max(0, Math.floor(opts.warmupFrames ?? 0));
+  }
+
+  /**
+   * Ignores the next `frames` samples (useful after tab resume or teleport chunk bursts).
+   */
+  resetWarmup(frames = 4): void {
+    this.warmupRemaining = Math.max(0, Math.floor(frames));
+    this.aboveHighSinceMs = null;
+    this.belowLowSinceMs = null;
+  }
+
+  /**
+   * Records a rendered frame duration in ms and returns the updated QualityBudget
+   * only when a tier transition occurs (otherwise returns null).
+   */
+  recordFrame(frameMs: number, now?: number): QualityBudget | null {
+    if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs > MAX_VALID_FRAME_MS) {
+      return null;
+    }
+
+    const sample = Math.min(frameMs, CLAMPED_SAMPLE_MS);
+    const ts =
+      now !== undefined && Number.isFinite(now)
+        ? now
+        : (this.syntheticClockMs += sample);
+
+    if (this.warmupRemaining > 0) {
+      this.warmupRemaining--;
+      return null;
+    }
+
+    this.ewmaMs += EWMA_ALPHA * (sample - this.ewmaMs);
+
+    // Step down if sustained frame time exceeds 24ms for >= 1.8s
+    if (this.ewmaMs > DOWNGRADE_EWMA_MS) {
+      this.belowLowSinceMs = null;
+      if (this.tier !== 'low') {
+        if (this.aboveHighSinceMs === null) {
+          this.aboveHighSinceMs = ts;
+        } else if (ts - this.aboveHighSinceMs >= DOWNGRADE_SUSTAIN_MS) {
+          this.tier = this.tier === 'high' ? 'medium' : 'low';
+          this.aboveHighSinceMs = null;
+          this.belowLowSinceMs = null;
+          return this.getBudget();
+        }
+      }
+      return null;
+    }
+
+    this.aboveHighSinceMs = null;
+
+    // Step back up if sustained frame time stays below 15.5ms for >= 4.5s
+    if (this.ewmaMs < UPGRADE_EWMA_MS) {
+      if (this.tier !== 'high') {
+        if (this.belowLowSinceMs === null) {
+          this.belowLowSinceMs = ts;
+        } else if (ts - this.belowLowSinceMs >= UPGRADE_SUSTAIN_MS) {
+          this.tier = this.tier === 'low' ? 'medium' : 'high';
+          this.belowLowSinceMs = null;
+          this.aboveHighSinceMs = null;
+          return this.getBudget();
+        }
+      }
+      return null;
+    }
+
+    this.belowLowSinceMs = null;
+    return null;
+  }
+
+  getTier(): QualityTier {
+    return this.tier;
+  }
+
+  getEwmaMs(): number {
+    return this.ewmaMs;
+  }
+
+  setTier(tier: QualityTier): QualityBudget {
+    this.tier = tier;
+    this.aboveHighSinceMs = null;
+    this.belowLowSinceMs = null;
+    return this.getBudget();
+  }
+
+  getBudget(): Readonly<QualityBudget> {
+    if (this.tier === 'high') {
+      return {
+        tier: 'high',
+        maxDpr: Math.min(this.devicePixelRatio, 1.5),
+        shadowsEnabled: true,
+        shadowIntervalMs: 250,
+        shadowFrustumD: 130,
+        shadowFar: 420,
+        particleRatio: 1.0,
+        trafficCap: 22,
+        unloadDist: this.isMobile ? 1 : 2,
+      };
+    }
+
+    if (this.tier === 'medium') {
+      return {
+        tier: 'medium',
+        maxDpr: Math.min(this.devicePixelRatio, 1.25),
+        shadowsEnabled: true,
+        shadowIntervalMs: 500,
+        shadowFrustumD: 100,
+        shadowFar: 360,
+        particleRatio: 0.6,
+        trafficCap: 14,
+        unloadDist: 1,
+      };
+    }
+
+    return {
+      tier: 'low',
+      maxDpr: 1.0,
+      shadowsEnabled: false,
+      shadowIntervalMs: 1000,
+      shadowFrustumD: 80,
+      shadowFar: 280,
+      particleRatio: 0.3,
+      trafficCap: 8,
+      unloadDist: 1,
+    };
+  }
+}

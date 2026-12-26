@@ -1,0 +1,518 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  MOOD_OPTIONS,
+  type HudOverlay,
+  type HudViewportProfile,
+  type ManifestStatus,
+  type RideActions,
+} from '../components/hud/types';
+import type { ViewportProfile } from './useViewportProfile';
+import { fetchBixiLive } from '../services/bixiService';
+import { fetchMontrealWeather, getFallbackWeather } from '../services/weatherService';
+import type { BixiStation, LngLat, MontrealWeather, ZoneADataset } from '../types/montreal';
+import { extractIslandRings } from '../utils/geo';
+import type { MontrealWorldEngine } from '../world/MontrealWorldEngine';
+import type { RoadSegmentIndex } from '../world/chunkBuilder';
+import {
+  MONTREAL_SPOTS,
+  type CafeEntry,
+  type LiveBixiDock,
+  type Locale,
+  type RideHudSnapshot,
+  type WayfinderState,
+  type WaypointTarget,
+  type WorldManifest,
+  type WorldMood,
+} from '../world/types';
+
+export interface PostcardCaptureResult {
+  blob: Blob | null;
+  dataUrl: string;
+  filename: string;
+}
+
+type MontrealEngineCtor = typeof MontrealWorldEngine;
+
+const INITIAL_SPOT = MONTREAL_SPOTS[0];
+
+const INITIAL_HUD_SNAPSHOT: RideHudSnapshot = {
+  x: INITIAL_SPOT.x,
+  z: INITIAL_SPOT.z,
+  headingRad: (INITIAL_SPOT.headingDeg * Math.PI) / 180,
+  speedKmh: 0,
+  elevationM: 28,
+  gradePct: 0,
+  streetName: 'Avenue McGill College',
+  neighborhoodEn: 'Downtown · Ville-Marie',
+  neighborhoodFr: 'Centre-ville · Ville-Marie',
+  isEbike: false,
+  isCruising: false,
+  viewMode: 'handlebars',
+  loadedChunks: 0,
+  nearbyBixi: null,
+  nearbyMetro: null,
+  speechBubble: null,
+  driftPhaseEn: 'Sunny',
+  driftPhaseFr: 'Soleil',
+  unlockedMoments: [],
+  wayfinder: null,
+};
+
+export interface UseMontrealWorldResult {
+  mountRef: RefObject<HTMLDivElement | null>;
+  manifestStatus: ManifestStatus;
+  manifest: WorldManifest | null;
+  retryManifest: () => void;
+  weather: MontrealWeather;
+  liveDocks: LiveBixiDock[];
+  activeSpotId: string | null;
+  mood: WorldMood;
+  isDark: boolean;
+  locale: Locale;
+  muted: boolean;
+  hasMoved: boolean;
+  hud: RideHudSnapshot;
+  wayfinder: WayfinderState | null;
+  postcardFlash: boolean;
+  postcardToast: string | null;
+  activeOverlay: HudOverlay;
+  activeWaypoint: WaypointTarget | null;
+  actions: RideActions;
+  getLoadedRoads: () => RoadSegmentIndex[];
+  getLoadedCafes: () => CafeEntry[];
+  setInputPaused: (paused: boolean) => void;
+  savePostcard: () => Promise<void>;
+}
+
+export function buildHudViewport(
+  viewport: ViewportProfile,
+  showTouchControls: boolean,
+  requestTouchControls: () => void,
+): HudViewportProfile {
+  return {
+    screenClass: viewport.screenClass,
+    showTouchControls,
+    useTouchTargets: viewport.hasTouch || viewport.isPhone,
+    showTopPlacesStrip: viewport.showTopPlacesStrip,
+    constrainHudWidth: viewport.screenClass === 'ultrawide',
+    minimapSizePx: viewport.minimapPx,
+    width: viewport.width,
+    height: viewport.height,
+    aspect: viewport.aspect,
+    hasTouch: viewport.hasTouch,
+    hasAnyTouch: viewport.hasTouch,
+    activeInput: showTouchControls ? 'touch' : 'keyboard',
+    isPhone: viewport.isPhone,
+    requestTouchControls,
+  };
+}
+
+/**
+ * Coordinates manifest & lazy Three.js engine startup, live weather/BIXI feeds,
+ * HUD snapshot state, overlay routing, wayfinding, and postcard export.
+ */
+export function useMontrealWorld(): UseMontrealWorldResult {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<MontrealWorldEngine | null>(null);
+
+  const [manifestStatus, setManifestStatus] = useState<ManifestStatus>('loading');
+  const [manifest, setManifest] = useState<WorldManifest | null>(null);
+  const [engineCtor, setEngineCtor] = useState<MontrealEngineCtor | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+
+  const [weather, setWeather] = useState<MontrealWeather>(() => getFallbackWeather());
+  const [liveDocks, setLiveDocks] = useState<LiveBixiDock[]>([]);
+  const [activeSpotId, setActiveSpotId] = useState<string | null>(INITIAL_SPOT.id);
+  const [mood, setMoodState] = useState<WorldMood>('drift');
+  const [locale, setLocaleState] = useState<Locale>('en');
+  const [muted, setMutedState] = useState(false);
+  const [hasMoved, setHasMoved] = useState(false);
+  const [hud, setHud] = useState<RideHudSnapshot>(INITIAL_HUD_SNAPSHOT);
+  const [postcardFlash, setPostcardFlash] = useState(false);
+  const [postcardToast, setPostcardToast] = useState<string | null>(null);
+  const [activeOverlay, setActiveOverlay] = useState<HudOverlay>('none');
+  const [activeWaypoint, setActiveWaypoint] = useState<WaypointTarget | null>(null);
+
+  const moodRef = useRef(mood);
+  moodRef.current = mood;
+  const weatherRef = useRef(weather);
+  weatherRef.current = weather;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const liveDocksRef = useRef(liveDocks);
+  liveDocksRef.current = liveDocks;
+  const waypointRef = useRef(activeWaypoint);
+  waypointRef.current = activeWaypoint;
+  const driftPhaseRef = useRef({ en: hud.driftPhaseEn, fr: hud.driftPhaseFr });
+  driftPhaseRef.current = { en: hud.driftPhaseEn, fr: hud.driftPhaseFr };
+
+  const flashTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const inputPausedRef = useRef(false);
+
+  const isDark = useMemo(() => {
+    if (mood === 'night') return true;
+    if (mood === 'live' && !weather.isDay) return true;
+    return false;
+  }, [mood, weather.isDay]);
+
+  const retryManifest = useCallback(() => {
+    setManifestStatus('loading');
+    setLoadAttempt((n) => n + 1);
+  }, []);
+
+  // 1. Fetch manifest (~93 KB) in parallel with lazy-importing the Three.js engine bundle
+  useEffect(() => {
+    let cancelled = false;
+    setManifestStatus('loading');
+
+    const manifestPromise = fetch('./chunks/manifest.json').then(async (res) => {
+      if (!res.ok) throw new Error(`Manifest HTTP ${res.status}`);
+      return (await res.json()) as WorldManifest;
+    });
+    const enginePromise = import('../world/MontrealWorldEngine');
+
+    void Promise.all([manifestPromise, enginePromise])
+      .then(([loadedManifest, engineMod]) => {
+        if (cancelled) return;
+        setEngineCtor(() => engineMod.MontrealWorldEngine);
+        setManifest(loadedManifest);
+        setManifestStatus('ready');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Montreal world startup failed:', err);
+        setManifestStatus('error');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loadAttempt]);
+
+  // 2. Mount the Three.js MontrealWorldEngine once both manifest and module are ready
+  useEffect(() => {
+    if (!manifest || !engineCtor || !mountRef.current || engineRef.current) return;
+
+    const touchFirst =
+      typeof window !== 'undefined' &&
+      (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches);
+
+    const engine = new engineCtor({
+      container: mountRef.current,
+      manifest,
+      initialSpot: INITIAL_SPOT,
+      autoCruiseOnStart: touchFirst,
+      onHudUpdate: (snap) => {
+        setHud(snap);
+        if (snap.speedKmh >= 4) setHasMoved(true);
+      },
+    });
+
+    engineRef.current = engine;
+    engine.applyMood(moodRef.current, weatherRef.current);
+    engine.setMuted(mutedRef.current);
+    engine.setInputPaused(inputPausedRef.current);
+    if (liveDocksRef.current.length > 0) {
+      engine.setLiveBixiDocks(liveDocksRef.current);
+    }
+    if (waypointRef.current) {
+      engine.setWaypoint(waypointRef.current);
+    }
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [manifest, engineCtor]);
+
+  // 3. Background live Montreal Weather + Live BIXI Docks (60s interval + online auto-recovery)
+  useEffect(() => {
+    if (!manifest) return;
+    let active = true;
+    let zoneRings: LngLat[][] | null = null;
+    const prevStations = new Map<string, BixiStation>();
+
+    const loadWeather = () => {
+      void fetchMontrealWeather()
+        .then((w) => {
+          if (active) setWeather(w);
+        })
+        .catch(() => {});
+    };
+
+    const loadLiveBixi = async () => {
+      try {
+        if (!zoneRings) {
+          const zoneRes = await fetch('./data/zone_a.json');
+          if (!zoneRes.ok) return;
+          const zoneJson = (await zoneRes.json()) as ZoneADataset;
+          zoneRings = extractIslandRings(zoneJson.island);
+        }
+
+        const snap = await fetchBixiLive(zoneRings, prevStations);
+        if (!active) return;
+
+        prevStations.clear();
+        for (const st of snap.stations) {
+          prevStations.set(st.stationId, st);
+        }
+
+        const mapped: LiveBixiDock[] = [];
+        for (const st of snap.stations) {
+          const x = (st.lon - manifest.originLon) * manifest.metersPerDegLon;
+          const z = -(st.lat - manifest.originLat) * manifest.metersPerDegLat;
+          if (
+            x >= manifest.bounds.minX + 60 &&
+            x <= manifest.bounds.maxX - 60 &&
+            z >= manifest.bounds.minZ + 60 &&
+            z <= manifest.bounds.maxZ - 60
+          ) {
+            mapped.push({
+              stationId: st.stationId,
+              name: st.name,
+              x,
+              z,
+              lon: st.lon,
+              lat: st.lat,
+              capacity: st.capacity,
+              bikesAvailable: st.bikesAvailable,
+              ebikesAvailable: st.ebikesAvailable,
+              classicBikesAvailable: st.classicBikesAvailable,
+              docksAvailable: st.docksAvailable,
+            });
+          }
+        }
+        setLiveDocks(mapped);
+        engineRef.current?.setLiveBixiDocks(mapped);
+      } catch {
+        // Optional offline fallback
+      }
+    };
+
+    loadWeather();
+    void loadLiveBixi();
+
+    const timer = window.setInterval(() => void loadLiveBixi(), 60_000);
+    const onOnline = () => {
+      loadWeather();
+      void loadLiveBixi();
+    };
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [manifest]);
+
+  // 4. Sync mood and weather changes to engine
+  useEffect(() => {
+    engineRef.current?.applyMood(mood, weather);
+  }, [mood, weather]);
+
+  // Clear pending postcard UI timers on unmount
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const savePostcard = useCallback(async () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    const currentMood = moodRef.current;
+    const currentLocale = localeRef.current;
+    const weatherLabel =
+      currentMood === 'drift'
+        ? currentLocale === 'fr'
+          ? driftPhaseRef.current.fr
+          : driftPhaseRef.current.en
+        : (MOOD_OPTIONS.find((m) => m.id === currentMood)?.[currentLocale] ??
+          (currentLocale === 'fr' ? 'Soleil' : 'Sunny'));
+
+    const result: PostcardCaptureResult | null = await engine.capturePostcard(
+      currentLocale,
+      weatherLabel,
+    );
+    if (!result) return;
+
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    setPostcardFlash(true);
+    flashTimerRef.current = window.setTimeout(() => {
+      setPostcardFlash(false);
+      flashTimerRef.current = null;
+    }, 160);
+
+    let shared = false;
+    if (
+      result.blob &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof File === 'function'
+    ) {
+      try {
+        const file = new File([result.blob], result.filename, {
+          type: result.blob.type || 'image/png',
+        });
+        if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: 'Montreal BIXI 3D',
+          });
+          shared = true;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+      }
+    }
+
+    if (!shared) {
+      const downloadUrl =
+        result.dataUrl || (result.blob ? URL.createObjectURL(result.blob) : '');
+      if (!downloadUrl) return;
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = result.filename;
+      a.click();
+      if (!result.dataUrl && result.blob) {
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      }
+    }
+
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    setPostcardToast(
+      currentLocale === 'fr' ? 'Carte postale enregistrée' : 'Postcard saved',
+    );
+    toastTimerRef.current = window.setTimeout(() => {
+      setPostcardToast(null);
+      toastTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const setInputPaused = useCallback((paused: boolean) => {
+    inputPausedRef.current = paused;
+    engineRef.current?.setInputPaused(paused);
+  }, []);
+
+  const getLoadedRoads = useCallback(
+    () => engineRef.current?.getLoadedRoads() ?? [],
+    [],
+  );
+
+  const getLoadedCafes = useCallback(
+    () => engineRef.current?.getLoadedCafes() ?? [],
+    [],
+  );
+
+  const actions = useMemo<RideActions>(
+    () => ({
+      jumpSpot: (spot) => {
+        setActiveSpotId(spot.id);
+        setActiveOverlay('none');
+        engineRef.current?.jumpToSpot(spot, true);
+      },
+      jumpXZ: (x, z, headingDeg) => {
+        setActiveSpotId(null);
+        setActiveOverlay('none');
+        engineRef.current?.teleportToXZ(x, z, headingDeg);
+      },
+      toggleCruise: () => {
+        engineRef.current?.toggleCruise();
+      },
+      setViewMode: (mode) => {
+        engineRef.current?.setViewMode(mode);
+      },
+      cycleViewMode: () => {
+        engineRef.current?.cycleViewMode();
+      },
+      toggleEbike: () => {
+        engineRef.current?.toggleEbike();
+      },
+      ringBell: () => {
+        engineRef.current?.ringBell();
+      },
+      triggerHop: () => {
+        engineRef.current?.triggerHop();
+      },
+      setTouchInput: (partial) => {
+        engineRef.current?.setTouchInput(partial);
+      },
+      savePostcard: () => {
+        void savePostcard();
+      },
+      setMood: (nextMood) => {
+        setMoodState(nextMood);
+      },
+      setMuted: (nextMuted) => {
+        setMutedState(nextMuted);
+        engineRef.current?.setMuted(nextMuted);
+      },
+      setLocale: (nextLocale) => {
+        setLocaleState(nextLocale);
+      },
+      setWaypoint: (target) => {
+        setActiveWaypoint(target);
+        engineRef.current?.setWaypoint(target);
+      },
+      openOverlay: (overlay) => {
+        setActiveOverlay(overlay);
+      },
+      closeOverlay: () => {
+        setActiveOverlay('none');
+      },
+    }),
+    [savePostcard],
+  );
+
+  // Derive wayfinder fallback when engine hasn't populated hud.wayfinder yet
+  const wayfinder = useMemo<WayfinderState | null>(() => {
+    if (hud.wayfinder !== undefined) return hud.wayfinder;
+    if (!activeWaypoint) return null;
+    const dx = activeWaypoint.x - hud.x;
+    const dz = activeWaypoint.z - hud.z;
+    const distanceM = Math.hypot(dx, dz);
+    const bearingRad = Math.atan2(dx, -dz);
+    const relativeBearingRad =
+      ((bearingRad - hud.headingRad + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    return {
+      target: activeWaypoint,
+      distanceM,
+      relativeBearingRad,
+      arrived: distanceM <= 28,
+    };
+  }, [hud.wayfinder, hud.x, hud.z, hud.headingRad, activeWaypoint]);
+
+  return {
+    mountRef,
+    manifestStatus,
+    manifest,
+    retryManifest,
+    weather,
+    liveDocks,
+    activeSpotId,
+    mood,
+    isDark,
+    locale,
+    muted,
+    hasMoved,
+    hud,
+    wayfinder,
+    postcardFlash,
+    postcardToast,
+    activeOverlay,
+    activeWaypoint,
+    actions,
+    getLoadedRoads,
+    getLoadedCafes,
+    setInputPaused,
+    savePostcard,
+  };
+}

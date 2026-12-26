@@ -1,0 +1,372 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeLaneOffset,
+  computeTurnSetback,
+  DEFAULT_MAX_F1_X,
+  DEFAULT_SNAP_RADIUS_M,
+  RoadGraph,
+  type RoadSegmentLike,
+} from '../traffic/RoadGraph';
+
+describe('RoadGraph', () => {
+  describe('spatial-hash endpoint snapping & segment filtering', () => {
+    it('snaps endpoints within <= 4.5m into a shared intersection node and leaves > 4.5m disconnected', () => {
+      const roads: RoadSegmentLike[] = [
+        // Segment A ends at (50, 0); Segment B starts 3.81m away at (53.5, 1.5) -> snaps!
+        { x1: 0, z1: 0, x2: 50, z2: 0, name: 'Rue Sherbrooke', kind: 1, widthM: 12 },
+        { x1: 53.5, z1: 1.5, x2: 100, z2: 0, name: 'Rue Sherbrooke', kind: 1, widthM: 12 },
+        // Segment C starts 6.0m away from (100, 0) at (106, 0) -> does NOT snap!
+        { x1: 106, z1: 0, x2: 160, z2: 0, name: 'Rue Sherbrooke Est', kind: 1, widthM: 12 },
+      ];
+
+      const graph = RoadGraph.build(roads);
+      expect(DEFAULT_SNAP_RADIUS_M).toBe(4.5);
+      expect(graph.edges).toHaveLength(3);
+      // 4 unique nodes: (0,0), shared (50,0), (100,0), disconnected (106,0), (160,0) -> 5 nodes
+      expect(graph.nodes).toHaveLength(5);
+
+      const e0 = graph.edges[0];
+      const e1 = graph.edges[1];
+      const e2 = graph.edges[2];
+      expect(e1.startNode).toBe(e0.endNode);
+      expect(graph.nodes[e0.endNode].edges).toHaveLength(2);
+      expect(e2.startNode).not.toBe(e1.endNode);
+      expect(graph.nodes[e1.endNode].edges).toHaveLength(1);
+      expect(graph.nodes[e2.startNode].edges).toHaveLength(1);
+    });
+
+    it('excludes F1 circuit segments, non-drivable kinds (> 2), and short stubs (< 10m)', () => {
+      const roads: RoadSegmentLike[] = [
+        // Valid Montreal arterial
+        { x1: 0, z1: 0, x2: 80, z2: 0, name: 'Boulevard René-Lévesque', kind: 1, widthM: 14 },
+        // F1 Circuit Gilles-Villeneuve segment (midpoint x >= 2500)
+        { x1: 2550, z1: 100, x2: 2700, z2: 150, name: 'Circuit Gilles-Villeneuve', kind: 1, widthM: 14 },
+        // Exactly at maxF1X boundary
+        { x1: DEFAULT_MAX_F1_X, z1: 0, x2: DEFAULT_MAX_F1_X + 60, z2: 0, name: 'Île Notre-Dame', kind: 1, widthM: 12 },
+        // Bike path / footway (kind > 2)
+        { x1: 0, z1: 20, x2: 80, z2: 20, name: 'Piste cyclable', kind: 4, widthM: 3 },
+        // Too short (< 10m)
+        { x1: 0, z1: 40, x2: 7, z2: 40, name: 'Stub', kind: 2, widthM: 8 },
+      ];
+
+      const graph = RoadGraph.build(roads);
+      expect(graph.edges).toHaveLength(1);
+      expect(graph.edges[0].name).toBe('Boulevard René-Lévesque');
+    });
+  });
+
+  describe('T-junction interior edge splitting', () => {
+    it('splits a main arterial when a side street endpoint lands within <= 4.5m of its interior', () => {
+      const roads: RoadSegmentLike[] = [
+        { x1: 0, z1: 0, x2: 100, z2: 0, name: 'Rue Sainte-Catherine', kind: 1, widthM: 12 },
+        // Side street stops 3.0m shy of the arterial centerline at x = 50
+        { x1: 50, z1: 3.0, x2: 50, z2: 60, name: 'Rue Peel', kind: 2, widthM: 9 },
+      ];
+
+      const graph = RoadGraph.build(roads);
+      // Arterial split into 2 halves + side street = 3 edges
+      expect(graph.edges).toHaveLength(3);
+
+      // Find the degree-3 T-junction node
+      const tNode = graph.nodes.find((n) => n.edges.length === 3);
+      expect(tNode).toBeDefined();
+      expect(tNode!.x).toBeCloseTo(50, 4);
+      expect(tNode!.z).toBeCloseTo(0, 4);
+
+      // All three incident edges share the snapped T-junction coordinates
+      const peelEdge = graph.edges.find((e) => e.name === 'Rue Peel')!;
+      expect(peelEdge.startNode === tNode!.id || peelEdge.endNode === tNode!.id).toBe(true);
+      expect(peelEdge.length).toBeCloseTo(60, 4);
+
+      const stCathEdges = graph.edges.filter((e) => e.name === 'Rue Sainte-Catherine');
+      expect(stCathEdges).toHaveLength(2);
+      expect(stCathEdges[0].length + stCathEdges[1].length).toBeCloseTo(100, 4);
+    });
+
+    it('leaves edges unsplit when enableTJunctionSplit is false', () => {
+      const roads: RoadSegmentLike[] = [
+        { x1: 0, z1: 0, x2: 100, z2: 0, name: 'Rue Sainte-Catherine', kind: 1, widthM: 12 },
+        { x1: 50, z1: 3.0, x2: 50, z2: 60, name: 'Rue Peel', kind: 2, widthM: 9 },
+      ];
+
+      const graph = RoadGraph.build(roads, { enableTJunctionSplit: false });
+      expect(graph.edges).toHaveLength(2);
+      expect(graph.nodes.every((n) => n.edges.length === 1)).toBe(true);
+    });
+  });
+
+  describe('straight-through vs 90° Bézier turn continuity', () => {
+    function buildIntersectionGraph(): RoadGraph {
+      return RoadGraph.build([
+        { x1: 0, z1: 0, x2: 50, z2: 0, name: 'Rue Saint-Denis', kind: 1, widthM: 12 },
+        { x1: 50, z1: 0, x2: 100, z2: 0, name: 'Rue Saint-Denis', kind: 1, widthM: 12 },
+        { x1: 50, z1: 0, x2: 50, z2: 50, name: 'Rue Rachel', kind: 2, widthM: 9 },
+      ]);
+    }
+
+    it('strongly prefers straight-through same-street continuation over a 90° turn', () => {
+      const graph = buildIntersectionGraph();
+      const inEdge = graph.edges[0];
+      let straightCount = 0;
+      let turnCount = 0;
+
+      const samples = 100;
+      for (let i = 0; i < samples; i++) {
+        const u = (i + 0.5) / samples;
+        const choice = graph.chooseNextEdge(inEdge, 1, true, { rng: () => u });
+        expect(choice).not.toBeNull();
+        if (choice!.dot > 0.9) straightCount++;
+        else turnCount++;
+      }
+
+      // Weight is 4.0 + 2.0 (same name) = 6.0 for straight vs 1.5 for 90° turn -> 80% straight
+      expect(straightCount).toBeGreaterThan(turnCount * 3);
+      expect(turnCount).toBeGreaterThan(0);
+    });
+
+    it('builds a C1-continuous quadratic Bézier arc for a 90° right turn with exact endpoint matching', () => {
+      const graph = buildIntersectionGraph();
+      const inEdge = graph.edges[0]; // (0,0) -> (50,0), fwd = (1,0)
+      const turnEdge = graph.edges[2]; // (50,0) -> (50,50), fwd = (0,1)
+      const sharedNodeId = inEdge.endNode;
+      expect(turnEdge.startNode).toBe(sharedNodeId);
+
+      const inLane = computeLaneOffset(inEdge.widthM, 0.95);
+      const outLane = computeLaneOffset(turnEdge.widthM, 0.95);
+      const turn = graph.buildTurnArc(inEdge, 1, turnEdge, 1, inLane, outLane, sharedNodeId);
+
+      expect(turn.isUTurn).toBe(false);
+      expect(turn.dot).toBeCloseTo(0, 5);
+      expect(turn.arcLength).toBeGreaterThan(1.0);
+
+      // Start of Bézier arc (u=0) matches exact setback position and tangent on inEdge
+      const dIn = computeTurnSetback(inEdge, inLane);
+      const expectedStart = graph.samplePosition(inEdge, (inEdge.length - dIn) / inEdge.length, 1, inLane);
+      const arcStart = graph.sampleTurn(turn, 0);
+      expect(arcStart.x).toBeCloseTo(expectedStart.x, 5);
+      expect(arcStart.z).toBeCloseTo(expectedStart.z, 5);
+      expect(arcStart.fwdX).toBeCloseTo(1, 3);
+      expect(arcStart.fwdZ).toBeCloseTo(0, 3);
+
+      // End of Bézier arc (u=1) matches exact setback position and tangent on turnEdge
+      const dOut = computeTurnSetback(turnEdge, outLane);
+      const expectedEnd = graph.samplePosition(turnEdge, dOut / turnEdge.length, 1, outLane);
+      const arcEnd = graph.sampleTurn(turn, 1);
+      expect(arcEnd.x).toBeCloseTo(expectedEnd.x, 5);
+      expect(arcEnd.z).toBeCloseTo(expectedEnd.z, 5);
+      expect(arcEnd.fwdX).toBeCloseTo(0, 3);
+      expect(arcEnd.fwdZ).toBeCloseTo(1, 3);
+
+      // Verify smooth continuity (no jumps, unit-length tangents) across 20 samples
+      let prev = arcStart;
+      let totalStepDist = 0;
+      for (let i = 1; i <= 20; i++) {
+        const cur = graph.sampleTurn(turn, i / 20);
+        expect(Math.hypot(cur.fwdX, cur.fwdZ)).toBeCloseTo(1, 5);
+        const step = Math.hypot(cur.x - prev.x, cur.z - prev.z);
+        expect(step).toBeGreaterThan(0);
+        expect(step).toBeLessThan(turn.arcLength * 0.15);
+        totalStepDist += step;
+        prev = cur;
+      }
+      expect(totalStepDist).toBeCloseTo(turn.arcLength, 1);
+    });
+
+    it('builds a straight collinear transition arc across a straight-through node', () => {
+      const graph = buildIntersectionGraph();
+      const inEdge = graph.edges[0];
+      const straightEdge = graph.edges[1];
+      const lane = computeLaneOffset(inEdge.widthM, 0.95);
+      const arc = graph.buildTurnArc(inEdge, 1, straightEdge, 1, lane, lane, inEdge.endNode);
+
+      expect(arc.dot).toBeCloseTo(1, 5);
+      const mid = graph.sampleTurn(arc, 0.5);
+      expect(mid.x).toBeCloseTo(50, 4);
+      expect(mid.z).toBeCloseTo(lane, 4);
+      expect(mid.fwdX).toBeCloseTo(1, 5);
+      expect(mid.fwdZ).toBeCloseTo(0, 5);
+    });
+  });
+
+  describe('dead-end U-turn', () => {
+    it('returns null from chooseNextEdge at a dead end and constructs a smooth reversing Bézier U-turn', () => {
+      const graph = RoadGraph.build([
+        { x1: 0, z1: 0, x2: 60, z2: 0, name: 'Impasse du Port', kind: 2, widthM: 9 },
+      ]);
+      const edge = graph.edges[0];
+      expect(graph.chooseNextEdge(edge, 1, true)).toBeNull();
+
+      const lane = computeLaneOffset(edge.widthM, 0.95);
+      const uturn = graph.buildUTurnArc(edge, 1, lane);
+
+      expect(uturn.isUTurn).toBe(true);
+      expect(uturn.dot).toBe(-1);
+      expect(uturn.nextEdge).toBe(edge);
+      expect(uturn.nextDir).toBe(-1);
+      expect(uturn.arcLength).toBeGreaterThan(lane * 2);
+
+      // Starts on outbound right-hand lane (+lane) and finishes on return right-hand lane (-lane)
+      const p0 = graph.sampleTurn(uturn, 0);
+      const pMid = graph.sampleTurn(uturn, 0.5);
+      const p1 = graph.sampleTurn(uturn, 1);
+
+      expect(p0.z).toBeCloseTo(lane, 5);
+      expect(p1.z).toBeCloseTo(-lane, 5);
+      expect(p0.x).toBeCloseTo(p1.x, 5);
+      // Midpoint loops smoothly ahead of the setback rather than teleporting laterally
+      expect(pMid.x).toBeGreaterThan(p0.x + 1.0);
+      expect(pMid.z).toBeCloseTo(0, 4);
+      expect(Math.hypot(pMid.fwdX, pMid.fwdZ)).toBeCloseTo(1, 5);
+    });
+  });
+
+  describe('lane offsets & road sampling', () => {
+    it('clamps right-hand lane offset so wide STM buses and snowplows keep >= 0.15m curb margin', () => {
+      // Wide arterial (12m), car (halfW = 0.95) -> 25% of width = 3.0m (curb clearance = 6 - 3 - 0.95 = 2.05m)
+      expect(computeLaneOffset(12, 0.95)).toBeCloseTo(3.0, 5);
+
+      // Narrow Montreal street (5.2m), snowplow (halfW = 1.6) -> clamped to halfWidth - halfW - 0.15 = 0.85m
+      const plowOff = computeLaneOffset(5.2, 1.6);
+      expect(plowOff).toBeCloseTo(0.85, 5);
+      expect(plowOff + 1.6).toBeLessThanOrEqual(5.2 * 0.5 - 0.15 + 1e-9);
+
+      // STM bus (halfW = 1.32) on 5.6m street -> clamped to 2.8 - 1.32 - 0.15 = 1.33m
+      const busOff = computeLaneOffset(5.6, 1.32);
+      expect(busOff).toBeCloseTo(1.33, 5);
+      expect(busOff + 1.32).toBeLessThanOrEqual(5.6 * 0.5 - 0.15 + 1e-9);
+
+      // Extremely tight street floors at 0.35m; invalid widths fall back safely to 9m
+      expect(computeLaneOffset(2.0, 1.32)).toBe(0.35);
+      expect(computeLaneOffset(Number.NaN, 0.95)).toBeCloseTo(2.25, 5);
+    });
+
+    it('samples opposite right-hand lanes for dir = +1 vs dir = -1 along an edge', () => {
+      const graph = RoadGraph.build([
+        { x1: 0, z1: 0, x2: 100, z2: 0, name: 'Boulevard Saint-Laurent', kind: 1, widthM: 10 },
+      ]);
+      const edge = graph.edges[0];
+      const lane = computeLaneOffset(edge.widthM, 0.95);
+
+      const fwdPose = graph.samplePosition(edge, 0.5, 1, lane);
+      const revPose = graph.samplePosition(edge, 0.5, -1, lane);
+
+      expect(fwdPose.x).toBeCloseTo(50, 5);
+      expect(fwdPose.z).toBeCloseTo(lane, 5);
+      expect(revPose.x).toBeCloseTo(50, 5);
+      expect(revPose.z).toBeCloseTo(-lane, 5);
+      expect(fwdPose.fwdX).toBe(1);
+      expect(revPose.fwdX).toBe(-1);
+    });
+  });
+
+  describe('lookup helpers & deterministic spawn picking', () => {
+    function makeMulberry32(seed: number): () => number {
+      let a = seed >>> 0;
+      return () => {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    it('finds edges by explicit segKey and returns null for unknown keys', () => {
+      const graph = RoadGraph.build([
+        {
+          x1: 0,
+          z1: 0,
+          x2: 80,
+          z2: 0,
+          name: 'Rue Sherbrooke Ouest',
+          kind: 1,
+          widthM: 14,
+          segKey: 'sherbrooke-001',
+        },
+        {
+          x1: 80,
+          z1: 0,
+          x2: 140,
+          z2: 0,
+          name: 'Rue Sherbrooke Est',
+          kind: 1,
+          widthM: 14,
+        },
+      ]);
+
+      const found = graph.findEdgeByKey('sherbrooke-001');
+      expect(found).not.toBeNull();
+      expect(found!.name).toBe('Rue Sherbrooke Ouest');
+      expect(graph.findEdgeByKey('does-not-exist')).toBeNull();
+    });
+
+    it('finds the nearest directionally aligned edge and rejects perpendicular or distant queries', () => {
+      const graph = RoadGraph.build([
+        { x1: 0, z1: 0, x2: 100, z2: 0, name: 'Boulevard Maisonneuve', kind: 1, widthM: 12 },
+        { x1: 0, z1: 30, x2: 100, z2: 30, name: 'Rue Sainte-Catherine', kind: 1, widthM: 12 },
+      ]);
+
+      // Near Maisonneuve heading East (+X) -> dir = +1
+      const fwdMatch = graph.findNearestEdge(40, 2.0, 1, 0, 6.0);
+      expect(fwdMatch).not.toBeNull();
+      expect(fwdMatch!.edge.name).toBe('Boulevard Maisonneuve');
+      expect(fwdMatch!.dir).toBe(1);
+      expect(fwdMatch!.t).toBeCloseTo(0.4, 5);
+
+      // Near Sainte-Catherine heading West (-X) -> dir = -1
+      const revMatch = graph.findNearestEdge(75, 29.0, -1, 0, 6.0);
+      expect(revMatch).not.toBeNull();
+      expect(revMatch!.edge.name).toBe('Rue Sainte-Catherine');
+      expect(revMatch!.dir).toBe(-1);
+      expect(revMatch!.t).toBeCloseTo(0.75, 5);
+
+      // Perpendicular heading rejected (|dot| < 0.5)
+      expect(graph.findNearestEdge(40, 1.0, 0, 1, 6.0)).toBeNull();
+
+      // Beyond maxDistM rejected
+      expect(graph.findNearestEdge(40, 15.0, 1, 0, 6.0)).toBeNull();
+    });
+
+    it('picks deterministic spawns honoring preferArterial, minWidthM, and distance bounds', () => {
+      const graph = RoadGraph.build([
+        { x1: 20, z1: 0, x2: 80, z2: 0, name: 'Narrow Local', kind: 2, widthM: 6 },
+        { x1: 20, z1: 20, x2: 80, z2: 20, name: 'Wide Local', kind: 2, widthM: 11 },
+        { x1: 20, z1: 40, x2: 80, z2: 40, name: 'Wide Arterial', kind: 1, widthM: 14 },
+        { x1: 300, z1: 0, x2: 360, z2: 0, name: 'Far Arterial', kind: 1, widthM: 16 },
+      ]);
+
+      // Empty graph returns null
+      expect(RoadGraph.build([]).pickRandomSpawn(0, 0)).toBeNull();
+
+      // Deterministic across identical seeds
+      const p1 = graph.pickRandomSpawn(0, 0, 16, 120, { rng: makeMulberry32(1337) });
+      const p2 = graph.pickRandomSpawn(0, 0, 16, 120, { rng: makeMulberry32(1337) });
+      expect(p1).not.toBeNull();
+      expect(p2).toEqual(p1);
+
+      // preferArterial selects kind <= 1 within distance window (never Far Arterial)
+      for (let seed = 0; seed < 20; seed++) {
+        const pick = graph.pickRandomSpawn(0, 0, 16, 120, {
+          preferArterial: true,
+          rng: makeMulberry32(seed),
+        });
+        expect(pick).not.toBeNull();
+        expect(pick!.edge.name).toBe('Wide Arterial');
+      }
+
+      // minWidthM filters out narrow local streets
+      for (let seed = 0; seed < 20; seed++) {
+        const pick = graph.pickRandomSpawn(0, 0, 16, 120, {
+          minWidthM: 10,
+          rng: makeMulberry32(seed + 100),
+        });
+        expect(pick).not.toBeNull();
+        expect(pick!.edge.widthM).toBeGreaterThanOrEqual(10);
+        expect(pick!.edge.name).not.toBe('Narrow Local');
+      }
+
+      // Out-of-range minDist/maxDist returns null
+      expect(graph.pickRandomSpawn(0, 0, 150, 200, { rng: makeMulberry32(1) })).toBeNull();
+    });
+  });
+});

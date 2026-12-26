@@ -1,0 +1,3957 @@
+import * as THREE from 'three';
+import type { TerrainSampler } from './terrain';
+
+export interface PotholeSpot {
+  id: string;
+  x: number;
+  z: number;
+  radius: number;
+  cooldownUntil: number;
+}
+
+/**
+ * Merge multiple BufferGeometries into a single non-indexed geometry (pos + normal + optional uv).
+ * Disposes every input geometry after copying so callers never leak transient buffers.
+ */
+function mergeGeometries(parts: THREE.BufferGeometry[], includeUv = false): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const nonIndexed: THREE.BufferGeometry[] = [];
+  for (const raw of parts) {
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    totalVerts += g.attributes.position.count;
+    nonIndexed.push(g);
+    if (g !== raw) raw.dispose();
+  }
+
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const uv = includeUv ? new Float32Array(totalVerts * 2) : null;
+
+  let offset = 0;
+  for (const g of nonIndexed) {
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    pos.set(p.array as Float32Array, offset * 3);
+    norm.set(n.array as Float32Array, offset * 3);
+    if (uv) {
+      const u = g.attributes.uv as THREE.BufferAttribute | undefined;
+      if (u) {
+        uv.set(u.array as Float32Array, offset * 2);
+      }
+    }
+    offset += p.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  if (uv) merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * Merge multiple BufferGeometries with per-part solid vertex colors into a single draw call.
+ * Disposes every input geometry after copying so callers never leak transient buffers.
+ */
+function mergeColoredGeometries(
+  parts: Array<{ geo: THREE.BufferGeometry; color: number | THREE.Color }>,
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const prepared: Array<{ g: THREE.BufferGeometry; c: THREE.Color }> = [];
+  for (const part of parts) {
+    const g = part.geo.index ? part.geo.toNonIndexed() : part.geo;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    totalVerts += g.attributes.position.count;
+    prepared.push({
+      g,
+      c: part.color instanceof THREE.Color ? part.color : new THREE.Color(part.color),
+    });
+    if (g !== part.geo) part.geo.dispose();
+  }
+
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const col = new Float32Array(totalVerts * 3);
+
+  let offset = 0;
+  for (const { g, c } of prepared) {
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    pos.set(p.array as Float32Array, offset * 3);
+    norm.set(n.array as Float32Array, offset * 3);
+    for (let i = 0; i < p.count; i++) {
+      const idx = (offset + i) * 3;
+      col[idx] = c.r;
+      col[idx + 1] = c.g;
+      col[idx + 2] = c.b;
+    }
+    offset += p.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+interface BannerLine {
+  text: string;
+  font: string;
+  color: string;
+  glow?: string;
+  y: number;
+}
+
+/**
+ * Render a crisp high-contrast glowing marquee/neon banner CanvasTexture.
+ */
+function createBannerTexture(
+  lines: BannerLine[],
+  opts: {
+    width?: number;
+    height?: number;
+    bgTop: string;
+    bgBottom: string;
+    borderColor?: string;
+    accentStripe?: string;
+  },
+): THREE.CanvasTexture {
+  const w = opts.width ?? 512;
+  const h = opts.height ?? 144;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, opts.bgTop);
+  grad.addColorStop(1, opts.bgBottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  if (opts.accentStripe) {
+    ctx.fillStyle = opts.accentStripe;
+    ctx.fillRect(0, 0, w, 7);
+    ctx.fillRect(0, h - 7, w, 7);
+  }
+
+  if (opts.borderColor) {
+    ctx.strokeStyle = opts.borderColor;
+    ctx.lineWidth = 5;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+  }
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  for (const line of lines) {
+    ctx.font = line.font;
+    if (line.glow) {
+      ctx.shadowColor = line.glow;
+      ctx.shadowBlur = 18;
+    } else {
+      ctx.shadowBlur = 0;
+    }
+    ctx.fillStyle = line.color;
+    ctx.fillText(line.text, w * 0.5, line.y);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Render a glowing circular clock dial texture (for Atwater Market & St. Patrick's).
+ */
+function createClockFaceTexture(artDeco: boolean): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  const grad = ctx.createRadialGradient(c, c, 12, c, c, c - 6);
+  grad.addColorStop(0, '#fff9e6');
+  grad.addColorStop(0.78, '#f5e4bc');
+  grad.addColorStop(1, '#cbb384');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = artDeco ? '#2d6352' : '#2d3138';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 10, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 12 hour markers
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+    const isMajor = i % 3 === 0;
+    const r0 = isMajor ? c - 44 : c - 34;
+    const r1 = c - 18;
+    ctx.strokeStyle = artDeco ? '#1e3f35' : '#24272d';
+    ctx.lineWidth = isMajor ? 7 : 4;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * r0, c + Math.sin(a) * r0);
+    ctx.lineTo(c + Math.cos(a) * r1, c + Math.sin(a) * r1);
+    ctx.stroke();
+  }
+
+  // Classic 10:10 clock hands
+  ctx.strokeStyle = '#1b1f24';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.moveTo(c, c);
+  ctx.lineTo(c - 44, c - 26);
+  ctx.stroke();
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(c, c);
+  ctx.lineTo(c + 58, c - 36);
+  ctx.stroke();
+
+  ctx.fillStyle = '#c9973b';
+  ctx.beginPath();
+  ctx.arc(c, c, 8, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Render a glowing neo-Gothic stained-glass rose window CanvasTexture.
+ */
+function createRoseWindowTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  const bg = ctx.createRadialGradient(c, c, 6, c, c, c - 8);
+  bg.addColorStop(0, '#ffe899');
+  bg.addColorStop(0.35, '#e86f2c');
+  bg.addColorStop(0.68, '#2b55c7');
+  bg.addColorStop(1, '#1d2d6b');
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 12 stained-glass petals
+  const palette = ['#ffb732', '#e84158', '#3395ff', '#f5d469', '#8a4fff', '#2dc7a6'];
+  for (let i = 0; i < 12; i++) {
+    const a0 = (i / 12) * Math.PI * 2;
+    const a1 = ((i + 0.82) / 12) * Math.PI * 2;
+    ctx.fillStyle = palette[i % palette.length];
+    ctx.beginPath();
+    ctx.moveTo(c, c);
+    ctx.arc(c, c, c - 20, a0, a1);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Dark Gothic stone tracery spokes & concentric rings
+  ctx.strokeStyle = '#1f232b';
+  ctx.lineWidth = 6;
+  for (const r of [c - 10, c * 0.62, c * 0.28]) {
+    ctx.beginPath();
+    ctx.arc(c, c, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(c, c);
+    ctx.lineTo(c + Math.cos(a) * (c - 10), c + Math.sin(a) * (c - 10));
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Tileable procedural water ripple normal/bump texture for shimmering Lachine Canal water.
+ */
+function createWaterRippleTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle overlapping directional canal ripple bands
+  for (let y = 0; y < size; y += 6) {
+    const phase = (y / size) * Math.PI * 6;
+    const v = Math.round(128 + Math.sin(phase) * 34);
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(0, y, size, 4);
+  }
+  for (let i = 0; i < 90; i++) {
+    const rx = ((i * 73) % size);
+    const ry = ((i * 41) % size);
+    const rw = 18 + (i % 24);
+    const rh = 3 + (i % 4);
+    const bright = i % 2 === 0 ? 185 : 75;
+    ctx.fillStyle = `rgba(${bright},${bright},${bright},0.35)`;
+    ctx.fillRect(rx, ry, rw, rh);
+    if (rx + rw > size) ctx.fillRect(rx - size, ry, rw, rh);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 52);
+  return tex;
+}
+
+interface CanalBoatState {
+  mesh: THREE.InstancedMesh;
+  topMesh: THREE.InstancedMesh;
+  index: number;
+  x: number;
+  baseY: number;
+  z: number;
+  yaw: number;
+  phase: number;
+  bobAmp: number;
+}
+
+/**
+ * Build a rectangular beam connecting two 3D points (p0 -> p1) with specified cross-section.
+ */
+function makeBeam(
+  p0: THREE.Vector3,
+  p1: THREE.Vector3,
+  width: number,
+  depth: number,
+): THREE.BufferGeometry {
+  const dir = new THREE.Vector3().subVectors(p1, p0);
+  const len = dir.length();
+  const geo = new THREE.BoxGeometry(width, Math.max(0.01, len), depth);
+  const mid = new THREE.Vector3().addVectors(p0, p1).multiplyScalar(0.5);
+  const quat = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    dir.normalize(),
+  );
+  const mat = new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(1, 1, 1));
+  geo.applyMatrix4(mat);
+  return geo;
+}
+
+/**
+ * Build a sloped rectangular roadway segment from world/local point p0 to p1.
+ */
+function makeDeckSpan(
+  p0: THREE.Vector3,
+  p1: THREE.Vector3,
+  width: number,
+  thickness: number,
+): THREE.BufferGeometry {
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const dz = p1.z - p0.z;
+  const len = Math.hypot(dx, dy, dz);
+  const geo = new THREE.BoxGeometry(len, thickness, width);
+  const yaw = -Math.atan2(dz, dx);
+  const horiz = Math.hypot(dx, dz);
+  const pitch = Math.atan2(dy, Math.max(0.001, horiz));
+  const euler = new THREE.Euler(0, yaw, pitch, 'YXZ');
+  const mid = new THREE.Vector3(
+    (p0.x + p1.x) * 0.5,
+    (p0.y + p1.y) * 0.5 - thickness * 0.5,
+    (p0.z + p1.z) * 0.5,
+  );
+  const mat = new THREE.Matrix4().compose(
+    mid,
+    new THREE.Quaternion().setFromEuler(euler),
+    new THREE.Vector3(1, 1, 1),
+  );
+  geo.applyMatrix4(mat);
+  return geo;
+}
+
+/**
+ * Unmistakable sculpted Montreal skyline icons at their true GPS coordinates
+ * plus playful street-level Montreal potholes ("nids-de-poule") you can bunny-hop over!
+ */
+export class MontrealLandmarks {
+  readonly root = new THREE.Group();
+  private readonly terrain: TerrainSampler;
+  private readonly pvmBeaconGroup = new THREE.Group();
+  private readonly pvmBeamMat: THREE.MeshBasicMaterial;
+  private readonly crossMat: THREE.MeshStandardMaterial;
+  private readonly fiveRosesMat: THREE.MeshBasicMaterial;
+  private readonly oratoryLanternMat: THREE.MeshStandardMaterial;
+  private readonly oratoryHillMat: THREE.MeshStandardMaterial;
+  private readonly canalParkMat: THREE.MeshStandardMaterial;
+  private readonly bridgeLedMat: THREE.MeshStandardMaterial;
+  private readonly canalWaterMat: THREE.MeshPhysicalMaterial;
+  private readonly canalWaterRippleTex: THREE.CanvasTexture;
+  private readonly warmLanternMat: THREE.MeshStandardMaterial;
+  private readonly stainedGlassMat: THREE.MeshStandardMaterial;
+  private readonly notreDamePortalMat: THREE.MeshStandardMaterial;
+  private readonly clockGlowMat: THREE.MeshStandardMaterial;
+  private readonly palaisGlassMat: THREE.MeshStandardMaterial;
+  private readonly festivalAccentMatA: THREE.MeshStandardMaterial;
+  private readonly festivalAccentMatB: THREE.MeshStandardMaterial;
+  private readonly marqueeMats: THREE.MeshBasicMaterial[] = [];
+  private readonly twilightGlowMats: Array<{
+    mat: THREE.MeshStandardMaterial;
+    base: number;
+    boost: number;
+  }> = [];
+  private readonly canalBoats: CanalBoatState[] = [];
+  private readonly boatInstMeshes: THREE.InstancedMesh[] = [];
+  private readonly boatDummy = new THREE.Object3D();
+  private readonly potholes: PotholeSpot[] = [];
+  private readonly disposables: { dispose: () => void }[] = [];
+  private elapsed = 0;
+
+  private static readonly ORATORY_HILL_GREEN = new THREE.Color(0x7c9b6b);
+  private static readonly ORATORY_HILL_SNOW = new THREE.Color(0xeef3f7);
+  private static readonly CANAL_PARK_GREEN = new THREE.Color(0x66a35e);
+  private static readonly CANAL_PARK_SNOW = new THREE.Color(0xebf1f6);
+  private static readonly CANAL_WATER_DAY = new THREE.Color(0x14709e);
+  private static readonly CANAL_WATER_NIGHT = new THREE.Color(0x0d3049);
+  private static readonly CANAL_WATER_EMISSIVE_DAY = new THREE.Color(0x0d5478);
+  private static readonly CANAL_WATER_EMISSIVE_NIGHT = new THREE.Color(0x104062);
+  private static readonly TMP_COLOR = new THREE.Color();
+
+  constructor(terrain: TerrainSampler) {
+    this.terrain = terrain;
+
+    this.pvmBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xf8fbff,
+      transparent: true,
+      opacity: 0.16,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.crossMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xfff3cc,
+      emissiveIntensity: 0.95,
+      roughness: 0.25,
+    });
+
+    this.fiveRosesMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.FrontSide,
+      transparent: true,
+      alphaTest: 0.05,
+      toneMapped: false,
+    });
+
+    this.oratoryLanternMat = new THREE.MeshStandardMaterial({
+      color: 0xf6eedb,
+      emissive: 0xffdf9e,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+    });
+
+    this.oratoryHillMat = new THREE.MeshStandardMaterial({
+      color: 0x7c9b6b,
+      roughness: 0.94,
+      metalness: 0.0,
+    });
+
+    this.canalParkMat = new THREE.MeshStandardMaterial({
+      color: 0x66a35e,
+      roughness: 0.94,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    this.bridgeLedMat = new THREE.MeshStandardMaterial({
+      color: 0x99d9f2,
+      emissive: 0x5cc8ff,
+      emissiveIntensity: 0.12,
+      roughness: 0.3,
+      metalness: 0.2,
+    });
+
+    this.canalWaterRippleTex = createWaterRippleTexture();
+    this.canalWaterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x14709e,
+      emissive: 0x0d5478,
+      emissiveIntensity: 0.34,
+      roughness: 0.24,
+      metalness: 0.06,
+      clearcoat: 0.32,
+      clearcoatRoughness: 0.22,
+      ior: 1.333,
+      reflectivity: 0.55,
+      envMapIntensity: 0.65,
+      bumpMap: this.canalWaterRippleTex,
+      bumpScale: 0.1,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+
+    this.warmLanternMat = new THREE.MeshStandardMaterial({
+      color: 0xfff2cc,
+      emissive: 0xffbe55,
+      emissiveIntensity: 0.45,
+      roughness: 0.25,
+    });
+
+    this.stainedGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xf4c977,
+      emissive: 0xff9f38,
+      emissiveIntensity: 0.25,
+      roughness: 0.3,
+      metalness: 0.1,
+    });
+
+    this.notreDamePortalMat = new THREE.MeshStandardMaterial({
+      color: 0x2b5ce0,
+      emissive: 0x3b7bff,
+      emissiveIntensity: 0.32,
+      roughness: 0.28,
+    });
+
+    this.clockGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xfff6dc,
+      emissive: 0xffdf9a,
+      emissiveIntensity: 0.32,
+      roughness: 0.3,
+    });
+
+    this.palaisGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.22,
+      roughness: 0.14,
+      metalness: 0.18,
+      transparent: true,
+      opacity: 0.88,
+      envMapIntensity: 1.3,
+    });
+
+    this.festivalAccentMatA = new THREE.MeshStandardMaterial({
+      color: 0xff3ea5,
+      emissive: 0xff3ea5,
+      emissiveIntensity: 0.75,
+      roughness: 0.2,
+    });
+
+    this.festivalAccentMatB = new THREE.MeshStandardMaterial({
+      color: 0x24d8ff,
+      emissive: 0x24d8ff,
+      emissiveIntensity: 0.75,
+      roughness: 0.2,
+    });
+
+    this.buildMountRoyalCross();
+    this.buildPlaceVilleMarieBeacon();
+    this.buildBiosphere();
+    this.buildHabitat67();
+    this.buildFarineFiveRoses();
+    this.buildSaintJosephOratory();
+    this.buildJacquesCartierBridge();
+    this.buildLachineCanal();
+    this.buildMontrealChurches();
+    this.buildConferenceHubs();
+    this.buildNightlifeDistricts();
+    this.buildMontrealPotholes();
+  }
+
+  /**
+   * 1. Illuminated Mount Royal Cross at the real summit (45.5089, -73.5878 -> -1544.8, -433.4, 209.6m)
+   * Framed straight down Avenue McGill College!
+   */
+  private buildMountRoyalCross(): void {
+    const cx = -1544.8;
+    const cz = -433.4;
+    const cy = this.terrain.getHeight(cx, cz);
+
+    const grp = new THREE.Group();
+    grp.position.set(cx, cy, cz);
+    grp.rotation.y = 1.04;
+
+    const mastGeo = new THREE.BoxGeometry(2.8, 38, 2.8);
+    const armGeo = new THREE.BoxGeometry(15.5, 2.8, 2.8);
+    const mast = new THREE.Mesh(mastGeo, this.crossMat);
+    mast.position.y = 19;
+    const arm = new THREE.Mesh(armGeo, this.crossMat);
+    arm.position.y = 29;
+    grp.add(mast, arm);
+
+    // Subtle warm beacon halo sprite visible down Avenue McGill College
+    const haloCanvas = document.createElement('canvas');
+    haloCanvas.width = 64;
+    haloCanvas.height = 64;
+    const hctx = haloCanvas.getContext('2d')!;
+    const grad = hctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255, 248, 220, 0.85)');
+    grad.addColorStop(0.45, 'rgba(255, 238, 185, 0.28)');
+    grad.addColorStop(1, 'rgba(255, 238, 185, 0)');
+    hctx.fillStyle = grad;
+    hctx.fillRect(0, 0, 64, 64);
+    const haloTex = new THREE.CanvasTexture(haloCanvas);
+    const haloMat = new THREE.SpriteMaterial({
+      map: haloTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const halo = new THREE.Sprite(haloMat);
+    halo.position.set(0, 29, 0);
+    halo.scale.set(42, 42, 1);
+    grp.add(halo);
+
+    this.disposables.push(mastGeo, armGeo, haloTex, haloMat);
+    this.root.add(grp);
+  }
+
+  /**
+   * 2. Place Ville Marie's iconic 4-beam rotating rooftop searchlight beacon (45.5017, -73.5686)
+   */
+  private buildPlaceVilleMarieBeacon(): void {
+    const px = -46.8;
+    const pz = 366.7;
+    const py = this.terrain.getHeight(px, pz) + 190;
+
+    this.pvmBeaconGroup.position.set(px, py, pz);
+
+    const hubGeo = new THREE.CylinderGeometry(3.2, 3.6, 4.5, 12);
+    const hubMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xf8fbff,
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
+    });
+    this.pvmBeaconGroup.add(new THREE.Mesh(hubGeo, hubMat));
+
+    // 4 sweeping volumetric cones radiating horizontally at 90 deg intervals with baked upward pitch
+    const coneGeo = new THREE.ConeGeometry(18, 420, 12, 1, true);
+    coneGeo.translate(0, -210, 0);
+    coneGeo.rotateX(Math.PI / 2 + 0.04);
+
+    for (let i = 0; i < 4; i++) {
+      const beam = new THREE.Mesh(coneGeo, this.pvmBeamMat);
+      beam.rotation.y = (i * Math.PI) / 2;
+      this.pvmBeaconGroup.add(beam);
+    }
+
+    this.disposables.push(hubGeo, hubMat, coneGeo);
+    this.root.add(this.pvmBeaconGroup);
+  }
+
+  /**
+   * 3. Buckminster Fuller's Biosphère geodesic dome on Parc Jean-Drapeau (45.5142, -73.5314)
+   * Open metallic lattice (no opaque inner glass shell).
+   */
+  private buildBiosphere(): void {
+    const bx = 2855.5;
+    const bz = -1022.4;
+    const by = this.terrain.getHeight(bx, bz);
+
+    const grp = new THREE.Group();
+    grp.position.set(bx, by, bz);
+
+    const outerGeo = new THREE.IcosahedronGeometry(38, 2);
+    const wireMat = new THREE.MeshStandardMaterial({
+      color: 0xe2eef8,
+      metalness: 0.78,
+      roughness: 0.25,
+      wireframe: true,
+    });
+    const shell = new THREE.Mesh(outerGeo, wireMat);
+    shell.position.y = 24;
+    grp.add(shell);
+
+    // Interior concrete exhibition terraces inside the open dome
+    const coreGeo = new THREE.BoxGeometry(28, 22, 18);
+    const coreMat = new THREE.MeshStandardMaterial({ color: 0xd6d3cb, roughness: 0.85 });
+    const core = new THREE.Mesh(coreGeo, coreMat);
+    core.position.y = 11;
+    grp.add(core);
+
+    this.disposables.push(outerGeo, wireMat, coreGeo, coreMat);
+    this.root.add(grp);
+  }
+
+  /**
+   * 4. Moshe Safdie's iconic Habitat 67 stacked concrete modules (45.5001, -73.5436)
+   * NNE–SSW orientation, 11 levels, per-cluster terrain grounding.
+   */
+  private buildHabitat67(): void {
+    const hx = 1903.6;
+    const hz = 544.5;
+
+    const modGeo = new THREE.BoxGeometry(11.5, 3.8, 6.2);
+    const modMat = new THREE.MeshStandardMaterial({ color: 0xddd7cc, roughness: 0.88 });
+
+    const positions: [number, number, number, number][] = [];
+    for (let tower = -1; tower <= 1; tower++) {
+      const tx = tower * 20;
+      const tz = -tower * 28;
+      const clusterY = this.terrain.getHeight(hx + tx, hz + tz);
+      for (let level = 0; level < 11; level++) {
+        const span = Math.max(1, 4 - Math.floor(level / 3));
+        for (let i = 0; i < span; i++) {
+          const offset = (i - (span - 1) * 0.5) * 9.8;
+          const rot = (level + i + tower) % 2 === 0 ? 0.32 : -1.25;
+          positions.push([
+            hx + tx + offset,
+            clusterY + 2.2 + level * 3.7,
+            hz + tz + (level % 2) * 3.8 - i * 2.2,
+            rot,
+          ]);
+        }
+      }
+    }
+
+    const inst = new THREE.InstancedMesh(modGeo, modMat, positions.length);
+    const dummy = new THREE.Object3D();
+    positions.forEach(([x, y, z, rot], idx) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, rot, 0);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+
+    this.disposables.push(modGeo, modMat, inst);
+    this.root.add(inst);
+  }
+
+  /**
+   * 5. Iconic glowing red neon "FARINE FIVE ROSES" rooftop heritage sign
+   * Verified GPS (45.49391, -73.55341) -> (1138.3, 1232.4), elevated atop the 74 m silo
+   * on an open dark-steel roof truss facing NW toward Downtown & Old Montreal (rotY = -2.30 rad).
+   */
+  private buildFarineFiveRoses(): void {
+    const fx = 1138.3;
+    const fz = 1232.4;
+    const fy = this.terrain.getHeight(fx, fz);
+
+    const grp = new THREE.Group();
+    grp.position.set(fx, fy, fz);
+
+    // Concrete grain elevator massing inside Overture footprint (visible when chunk 1_2 unloads)
+    const siloGeo = new THREE.BoxGeometry(28, 73.6, 68);
+    const siloMat = new THREE.MeshStandardMaterial({ color: 0xbcb6aa, roughness: 0.92 });
+    const silo = new THREE.Mesh(siloGeo, siloMat);
+    silo.position.y = 36.8;
+    silo.rotation.y = -0.176;
+    grp.add(silo);
+
+    // Roof-mounted sign + open steel truss facing cleanly NW (-2.30 rad)
+    const signGroup = new THREE.Group();
+    signGroup.position.set(0, 74.5, 0);
+    signGroup.rotation.y = -2.30;
+
+    // Transparent red neon lettering canvas (no billboard slab or border!)
+    const signCanvas = document.createElement('canvas');
+    signCanvas.width = 512;
+    signCanvas.height = 240;
+    const sctx = signCanvas.getContext('2d')!;
+    sctx.clearRect(0, 0, 512, 240);
+
+    // Crisp dark neon tube backing rim so letters pop against bright daytime skies
+    sctx.textAlign = 'center';
+    sctx.textBaseline = 'middle';
+    sctx.lineJoin = 'round';
+    sctx.font = '800 84px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+    sctx.lineWidth = 10;
+    sctx.strokeStyle = 'rgba(42, 10, 10, 0.95)';
+    sctx.strokeText('FARINE', 256, 76);
+
+    sctx.font = '800 72px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+    sctx.lineWidth = 9;
+    sctx.strokeText('FIVE ROSES', 256, 168);
+
+    // Outer neon bloom + bright crimson tube core
+    sctx.shadowColor = '#ff1f1f';
+    sctx.shadowBlur = 22;
+    sctx.fillStyle = '#ff362e';
+    sctx.font = '800 84px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+    sctx.fillText('FARINE', 256, 76);
+    sctx.font = '800 72px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+    sctx.fillText('FIVE ROSES', 256, 168);
+
+    // Hot pink-white inner neon filament highlight
+    sctx.shadowBlur = 6;
+    sctx.fillStyle = '#ff6b5c';
+    sctx.font = '800 84px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+    sctx.fillText('FARINE', 256, 76);
+    sctx.font = '800 72px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+    sctx.fillText('FIVE ROSES', 256, 168);
+
+    const signTex = new THREE.CanvasTexture(signCanvas);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    signTex.anisotropy = 4;
+    this.fiveRosesMat.map = signTex;
+
+    const signGeo = new THREE.PlaneGeometry(32, 15);
+    const sign = new THREE.Mesh(signGeo, this.fiveRosesMat);
+    sign.position.set(0, 8.0, 0);
+    signGroup.add(sign);
+
+    // Open dark-steel rear truss frame directly behind neon plane (z = -0.6 m)
+    const trussParts: THREE.BufferGeometry[] = [];
+    const trussZ = -0.6;
+    const colsX = [-15.2, -7.6, 0, 7.6, 15.2];
+    const rowsY = [0.2, 5.2, 10.4, 15.4];
+
+    for (const x of colsX) {
+      // Vertical main truss mast
+      trussParts.push(
+        makeBeam(new THREE.Vector3(x, 0, trussZ), new THREE.Vector3(x, 15.6, trussZ), 0.42, 0.42),
+      );
+      // Angled rear A-frame brace anchored onto silo roof
+      trussParts.push(
+        makeBeam(
+          new THREE.Vector3(x, 13.0, trussZ),
+          new THREE.Vector3(x, 0, trussZ - 5.2),
+          0.32,
+          0.32,
+        ),
+      );
+      // Lower tie back
+      trussParts.push(
+        makeBeam(
+          new THREE.Vector3(x, 0.2, trussZ),
+          new THREE.Vector3(x, 0.2, trussZ - 5.2),
+          0.28,
+          0.28,
+        ),
+      );
+    }
+
+    for (const y of rowsY) {
+      trussParts.push(
+        makeBeam(
+          new THREE.Vector3(-15.4, y, trussZ),
+          new THREE.Vector3(15.4, y, trussZ),
+          0.36,
+          0.36,
+        ),
+      );
+    }
+
+    // Diagonal X-bracing between columns
+    for (let i = 0; i < colsX.length - 1; i++) {
+      const x0 = colsX[i];
+      const x1 = colsX[i + 1];
+      for (let j = 0; j < rowsY.length - 1; j++) {
+        const y0 = rowsY[j];
+        const y1 = rowsY[j + 1];
+        trussParts.push(
+          makeBeam(
+            new THREE.Vector3(x0, y0, trussZ),
+            new THREE.Vector3(x1, y1, trussZ),
+            0.2,
+            0.2,
+          ),
+        );
+        trussParts.push(
+          makeBeam(
+            new THREE.Vector3(x1, y0, trussZ),
+            new THREE.Vector3(x0, y1, trussZ),
+            0.2,
+            0.2,
+          ),
+        );
+      }
+    }
+
+    const trussGeo = mergeGeometries(trussParts);
+    const trussMat = new THREE.MeshStandardMaterial({
+      color: 0x262c34,
+      metalness: 0.72,
+      roughness: 0.52,
+    });
+    const trussMesh = new THREE.Mesh(trussGeo, trussMat);
+    signGroup.add(trussMesh);
+
+    grp.add(signGroup);
+    this.disposables.push(siloGeo, siloMat, signGeo, signTex, trussGeo, trussMat);
+    this.root.add(grp);
+  }
+
+  /**
+   * 6. Saint Joseph's Oratory of Mount Royal (Oratoire Saint-Joseph)
+   * Verified GPS (45.4919, -73.6168) -> (-3807.3, 1455.8), yBase = 165.0 m, rotY = -2.20 rad.
+   * ≤ 4 draw calls: hillside skirt, merged limestone basilica/drum/portico/steps,
+   * oxidized verdigris copper dome, lit lantern cupola + cross.
+   */
+  private buildSaintJosephOratory(): void {
+    const ox = -3807.3;
+    const oz = 1455.8;
+    const yBase = 165.0;
+
+    const grp = new THREE.Group();
+    grp.position.set(ox, yBase, oz);
+    grp.rotation.y = -2.20;
+
+    // DC 1: Sculpted hillside skirt overlapping east past manifest.bounds.minX (-3600)
+    const hillGeo = new THREE.CylinderGeometry(110, 380, 165, 16);
+    hillGeo.scale(1.05, 1, 1.15);
+    const hillMesh = new THREE.Mesh(hillGeo, this.oratoryHillMat);
+    hillMesh.position.y = -82.5; // Spans world y = 0..165 m
+    grp.add(hillMesh);
+
+    // DC 2: Merged limestone cruciform nave + transept + portico + pediment + steps + drum
+    const stoneParts: THREE.BufferGeometry[] = [];
+
+    const terrace = new THREE.BoxGeometry(86, 18, 122);
+    terrace.translate(0, -9, 6);
+    stoneParts.push(terrace);
+
+    const nave = new THREE.BoxGeometry(64, 38, 100);
+    nave.translate(0, 19, 0);
+    stoneParts.push(nave);
+
+    const transept = new THREE.BoxGeometry(88, 36, 40);
+    transept.translate(0, 18, -4);
+    stoneParts.push(transept);
+
+    // Classical front pediment & entablature facing local +Z (Chemin Queen-Mary)
+    const entablature = new THREE.BoxGeometry(56, 6, 14);
+    entablature.translate(0, 33, 54);
+    stoneParts.push(entablature);
+
+    const pedimentShape = new THREE.Shape();
+    pedimentShape.moveTo(-29, 0);
+    pedimentShape.lineTo(29, 0);
+    pedimentShape.lineTo(0, 12);
+    pedimentShape.closePath();
+    const pediment = new THREE.ExtrudeGeometry(pedimentShape, { depth: 10, bevelEnabled: false });
+    pediment.translate(0, 36, 51);
+    stoneParts.push(pediment);
+
+    // 6 iconic colonnade portico columns
+    for (let i = 0; i < 6; i++) {
+      const colX = -22 + i * 8.8;
+      const col = new THREE.CylinderGeometry(1.75, 2.0, 29, 10);
+      col.translate(colX, 15.5, 58);
+      stoneParts.push(col);
+    }
+
+    // Grand NW 283-step terraced approach staircase cascading toward Queen-Mary
+    for (let s = 0; s < 5; s++) {
+      const stepW = 46 + s * 6;
+      const step = new THREE.BoxGeometry(stepW, 7, 13);
+      step.translate(0, -3.5 - s * 6.5, 68 + s * 11);
+      stoneParts.push(step);
+    }
+
+    // Cylindrical tambour / drum supporting the massive copper dome (y = 38..64 m)
+    const drum = new THREE.CylinderGeometry(21, 22.5, 26, 24);
+    drum.translate(0, 51, -2);
+    stoneParts.push(drum);
+
+    const drumCornice = new THREE.CylinderGeometry(22.8, 22.2, 3.0, 24);
+    drumCornice.translate(0, 63.5, -2);
+    stoneParts.push(drumCornice);
+
+    // Subtle vertical buttress pilasters around the drum
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      const pil = new THREE.BoxGeometry(2.6, 24, 2.4);
+      pil.rotateY(-ang);
+      pil.translate(Math.cos(ang) * 21.4, 50.5, -2 + Math.sin(ang) * 21.4);
+      stoneParts.push(pil);
+    }
+
+    const stoneGeo = mergeGeometries(stoneParts);
+    const stoneMat = new THREE.MeshStandardMaterial({
+      color: 0xd8d3c8,
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    grp.add(new THREE.Mesh(stoneGeo, stoneMat));
+
+    // DC 3: Oxidized verdigris copper dome (r = 19.5 m, y = 64..92 m)
+    const domeGeo = new THREE.SphereGeometry(19.5, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.52);
+    domeGeo.scale(1, 28 / 19.5, 1);
+    const domeMat = new THREE.MeshStandardMaterial({
+      color: 0x4e8f7a,
+      roughness: 0.48,
+      metalness: 0.34,
+    });
+    const domeMesh = new THREE.Mesh(domeGeo, domeMat);
+    domeMesh.position.set(0, 64, -2);
+    grp.add(domeMesh);
+
+    // DC 4: Lit lantern cupola + rooftop cross (y = 92..104 m, apex ~269 m ASL)
+    const lanternParts: THREE.BufferGeometry[] = [];
+    const lanternBase = new THREE.CylinderGeometry(4.2, 4.6, 7.2, 12);
+    lanternBase.translate(0, 95.2, -2);
+    lanternParts.push(lanternBase);
+    const lanternCap = new THREE.ConeGeometry(4.4, 3.0, 12);
+    lanternCap.translate(0, 100.3, -2);
+    lanternParts.push(lanternCap);
+    const crossMast = new THREE.BoxGeometry(0.9, 5.2, 0.9);
+    crossMast.translate(0, 102.6, -2);
+    lanternParts.push(crossMast);
+    const crossArm = new THREE.BoxGeometry(3.2, 0.9, 0.9);
+    crossArm.translate(0, 103.4, -2);
+    lanternParts.push(crossArm);
+
+    const lanternGeo = mergeGeometries(lanternParts);
+    grp.add(new THREE.Mesh(lanternGeo, this.oratoryLanternMat));
+
+    this.disposables.push(hillGeo, stoneGeo, stoneMat, domeGeo, domeMat, lanternGeo);
+    this.root.add(grp);
+  }
+
+  /**
+   * 7. Jacques-Cartier Bridge (Pont Jacques-Cartier)
+   * Main steel cantilever arch span at (2050.7, -1867.5), rotY = -0.2474 rad,
+   * real 334.4 m main span + 2×128 m anchor arms (590.4 m cantilever), deck at y=50 m,
+   * towers peaking at y=104 m, twin granite/concrete piers & sloped approaches.
+   * ≤ 4 draw calls: masonry piers, steel truss superstructure, roadway deck, LED accents.
+   */
+  private buildJacquesCartierBridge(): void {
+    const midX = 2050.7;
+    const midZ = -1867.5;
+    const mainRotY = -0.2474;
+    const deckY = 50.0;
+    const deckW = 22.0;
+    const trussHalfZ = 11.4;
+
+    const bridgeRoot = new THREE.Group();
+    bridgeRoot.position.set(midX, 0, midZ);
+
+    // Local transform matching the main cantilever span axis
+    const mainMat = new THREE.Matrix4().makeRotationY(mainRotY);
+    const toWorldLocal = (x: number, y: number, z: number): THREE.Vector3 =>
+      new THREE.Vector3(x, y, z).applyMatrix4(mainMat);
+
+    // Real main span upper chord profile: anchor arms -> 104 m towers -> 66 m midspan curve
+    const getUpperY = (s: number): number => {
+      const a = Math.abs(s);
+      if (a <= 167.2) {
+        // Suspended main span parabolic sweep dipping to 66 m at s=0
+        const t = a / 167.2;
+        return 66.0 + 38.0 * (t * t);
+      }
+      // Anchor arm descending cleanly from tower peak (104 m) to anchor pier (62 m)
+      const t = Math.min(1, (a - 167.2) / 128.0);
+      return 104.0 - 42.0 * Math.pow(t, 0.85);
+    };
+
+    // Subtle under-deck cantilever arch silhouette beneath deckY
+    const getLowerY = (s: number): number => {
+      const a = Math.abs(s);
+      if (a <= 167.2) {
+        const t = a / 167.2;
+        return 46.5 - 15.5 * Math.pow(t, 2.2);
+      }
+      const t = Math.min(1, (a - 167.2) / 128.0);
+      return 31.0 + 16.0 * t;
+    };
+
+    // DC 1: Granite/concrete masonry piers (Piers 23, 24, 25, 26 + approach bents)
+    const pierParts: THREE.BufferGeometry[] = [];
+    const addTwinPier = (center: THREE.Vector3, topY: number, rotY: number, heavy: boolean): void => {
+      const pm = new THREE.Matrix4().makeRotationY(rotY);
+      const shaftW = heavy ? 11.5 : 5.5;
+      const shaftD = heavy ? 9.5 : 4.5;
+      const spacing = heavy ? 11.4 : 9.0;
+
+      for (const side of [-1, 1]) {
+        const off = new THREE.Vector3(0, topY * 0.5, side * spacing).applyMatrix4(pm);
+        const shaft = new THREE.BoxGeometry(shaftW, topY, shaftD);
+        shaft.rotateY(rotY);
+        shaft.translate(center.x + off.x, off.y, center.z + off.z);
+        pierParts.push(shaft);
+      }
+
+      // Solid masonry base plinth / cutwater in river water (y = 0..10 m)
+      const base = new THREE.BoxGeometry(shaftW + 3.0, Math.min(10, topY * 0.3), spacing * 2 + shaftD + 2.0);
+      base.rotateY(rotY);
+      base.translate(center.x, Math.min(5, topY * 0.15), center.z);
+      pierParts.push(base);
+
+      // Transverse cross-cap beam directly below deck
+      const cap = new THREE.BoxGeometry(shaftW * 0.82, 3.6, spacing * 2 + shaftD * 0.7);
+      cap.rotateY(rotY);
+      cap.translate(center.x, topY - 1.8, center.z);
+      pierParts.push(cap);
+    };
+
+    const mainStations = [-295.2, -167.2, 167.2, 295.2];
+    for (const s of mainStations) {
+      const p = toWorldLocal(s, 0, 0);
+      addTwinPier(p, deckY - 0.6, mainRotY, Math.abs(s) < 200);
+    }
+
+    // Approach coordinates relative to bridgeRoot (midX, 0, midZ)
+    const pWestEnd = new THREE.Vector3(1327.4 - midX, 16.0, -2181.5 - midZ);
+    const p23 = toWorldLocal(-295.2, deckY, 0);
+    const p26 = toWorldLocal(295.2, deckY, 0);
+    const pEastMid = new THREE.Vector3(2596.7 - midX, 38.0, -1743.7 - midZ);
+    const pEastEnd = new THREE.Vector3(3569.1 - midX, 14.0, -1859.8 - midZ);
+
+    const westRot = -Math.atan2(p23.z - pWestEnd.z, p23.x - pWestEnd.x);
+    for (let i = 1; i <= 4; i++) {
+      const t = i / 5;
+      const pt = new THREE.Vector3().lerpVectors(pWestEnd, p23, t);
+      addTwinPier(new THREE.Vector3(pt.x, 0, pt.z), pt.y - 0.6, westRot, false);
+    }
+
+    const east1Rot = -Math.atan2(pEastMid.z - p26.z, pEastMid.x - p26.x);
+    addTwinPier(
+      new THREE.Vector3(pEastMid.x, 0, pEastMid.z),
+      pEastMid.y - 0.6,
+      east1Rot,
+      false,
+    );
+
+    const east2Rot = 0.1188;
+    for (let i = 1; i <= 5; i++) {
+      const t = i / 6;
+      const pt = new THREE.Vector3().lerpVectors(pEastMid, pEastEnd, t);
+      addTwinPier(new THREE.Vector3(pt.x, 0, pt.z), pt.y - 0.6, east2Rot, false);
+    }
+
+    const pierGeo = mergeGeometries(pierParts);
+    const pierMat = new THREE.MeshStandardMaterial({
+      color: 0xa6a197,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+    bridgeRoot.add(new THREE.Mesh(pierGeo, pierMat));
+
+    // DC 2: Steel cantilever truss superstructure (towers, parabolic chords, diagonals, sway bracing)
+    const steelParts: THREE.BufferGeometry[] = [];
+    const ledParts: THREE.BufferGeometry[] = [];
+    const panelStations = [
+      -295.2, -263.2, -231.2, -199.2, -167.2, -133.8, -100.3, -66.9, -33.4, 0,
+      33.4, 66.9, 100.3, 133.8, 167.2, 199.2, 231.2, 263.2, 295.2,
+    ];
+
+    for (const side of [-1, 1]) {
+      const z = side * trussHalfZ;
+      for (let i = 0; i < panelStations.length; i++) {
+        const s = panelStations[i];
+        const yTop = getUpperY(s);
+        const yBot = getLowerY(s);
+        const isTower = Math.abs(Math.abs(s) - 167.2) < 1;
+
+        // Vertical post (beefed up for iconic main cantilever towers!)
+        const pTop = toWorldLocal(s, yTop, z);
+        const pBot = toWorldLocal(s, yBot, z);
+        steelParts.push(makeBeam(pBot, pTop, isTower ? 3.2 : 1.15, isTower ? 3.0 : 1.0));
+        if (isTower) {
+          ledParts.push(
+            makeBeam(
+              toWorldLocal(s, yBot + 18, z + side * 1.6),
+              toWorldLocal(s, yTop, z + side * 1.6),
+              0.7,
+              0.5,
+            ),
+          );
+        }
+
+        if (i < panelStations.length - 1) {
+          const sNext = panelStations[i + 1];
+          const yTopN = getUpperY(sNext);
+          const yBotN = getLowerY(sNext);
+          const pTopN = toWorldLocal(sNext, yTopN, z);
+          const pBotN = toWorldLocal(sNext, yBotN, z);
+          const pDeck = toWorldLocal(s, deckY, z);
+          const pDeckN = toWorldLocal(sNext, deckY, z);
+
+          // Upper parabolic chord + lower cantilever chord
+          steelParts.push(makeBeam(pTop, pTopN, 1.85, 1.7));
+          steelParts.push(makeBeam(pBot, pBotN, 1.45, 1.4));
+
+          // Living Connections LED accent strip tracing the iconic upper chord silhouette
+          ledParts.push(
+            makeBeam(
+              toWorldLocal(s, yTop + 0.3, z + side * 1.05),
+              toWorldLocal(sNext, yTopN + 0.3, z + side * 1.05),
+              0.48,
+              0.48,
+            ),
+          );
+
+          // Warren/Pratt diagonal steel bracing above and below deck
+          if (i % 2 === 0) {
+            steelParts.push(makeBeam(pDeck, pTopN, 0.9, 0.9));
+            steelParts.push(makeBeam(pBot, pDeckN, 0.85, 0.85));
+          } else {
+            steelParts.push(makeBeam(pTop, pDeckN, 0.9, 0.9));
+            steelParts.push(makeBeam(pDeck, pBotN, 0.85, 0.85));
+          }
+        }
+      }
+    }
+
+    // Overhead portal cross-bracing between left & right truss planes
+    for (let i = 0; i < panelStations.length; i++) {
+      const s = panelStations[i];
+      const yTop = getUpperY(s);
+      const isTower = Math.abs(Math.abs(s) - 167.2) < 1;
+      const pL = toWorldLocal(s, yTop, -trussHalfZ);
+      const pR = toWorldLocal(s, yTop, trussHalfZ);
+      steelParts.push(makeBeam(pL, pR, isTower ? 2.4 : 1.05, isTower ? 2.2 : 0.95));
+
+      if (isTower) {
+        // Double portal cross-beam and X-bracing at the two main river towers
+        const yMid = 78.0;
+        const mL = toWorldLocal(s, yMid, -trussHalfZ);
+        const mR = toWorldLocal(s, yMid, trussHalfZ);
+        steelParts.push(makeBeam(mL, mR, 1.9, 1.7));
+        steelParts.push(makeBeam(mL, pR, 1.1, 1.0));
+        steelParts.push(makeBeam(mR, pL, 1.1, 1.0));
+        ledParts.push(
+          makeBeam(
+            toWorldLocal(s, yTop + 0.4, -trussHalfZ),
+            toWorldLocal(s, yTop + 0.4, trussHalfZ),
+            0.55,
+            0.55,
+          ),
+        );
+      }
+    }
+
+    const steelGeo = mergeGeometries(steelParts);
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0x5d6975,
+      metalness: 0.64,
+      roughness: 0.46,
+    });
+    bridgeRoot.add(new THREE.Mesh(steelGeo, steelMat));
+
+    // DC 3: Roadway decks (main cantilever + west approach viaduct + east Craig's Curve viaduct)
+    const deckParts: THREE.BufferGeometry[] = [
+      makeDeckSpan(toWorldLocal(-295.2, deckY, 0), toWorldLocal(295.2, deckY, 0), deckW, 1.8),
+      makeDeckSpan(pWestEnd, p23, deckW * 0.92, 1.6),
+      makeDeckSpan(p26, pEastMid, deckW * 0.92, 1.6),
+      makeDeckSpan(pEastMid, pEastEnd, deckW * 0.9, 1.6),
+    ];
+    const deckGeo = mergeGeometries(deckParts);
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: 0x525962,
+      roughness: 0.86,
+      metalness: 0.08,
+    });
+    bridgeRoot.add(new THREE.Mesh(deckGeo, deckMat));
+
+    // DC 4: "Living Connections" LED truss accent strips
+    const ledGeo = mergeGeometries(ledParts);
+    bridgeRoot.add(new THREE.Mesh(ledGeo, this.bridgeLedMat));
+
+    this.disposables.push(pierGeo, pierMat, steelGeo, steelMat, deckGeo, deckMat, ledGeo);
+    this.root.add(bridgeRoot);
+  }
+
+  /**
+   * 8. Lachine Canal Waterfront Suite:
+   * - Continuous shimmering turquoise-blue Fresnel-reflective waterway ribbon + dressed Montreal greystone walls
+   * - Écluse Saint-Gabriel historic timber mitre lock gates & iron balance beams (250, 2095)
+   * - Passerelle des Seigneurs / Hall parabolic arch footbridge (305, 2048)
+   * - Passerelle Wellington red-oxide / charcoal steel arch footbridge (910, 1582)
+   * - 10 colorful bobbing kayaks & yellow/red pedal boats moored along (330..850, 2020..1620)
+   * - Marché Atwater Art-Deco 38m green-copper clock tower (-678, 2811)
+   * - Grassy bank picnic blankets + coolers & Griffintown north promenade bistro string lights
+   */
+  private buildLachineCanal(): void {
+    const canalCtrl: [number, number, number][] = [
+      [-340, 2760, 18],
+      [-160, 2575, 19],
+      [40, 2375, 20],
+      [185, 2180, 21],
+      [305, 2048, 22],
+      [450, 1938, 22],
+      [590, 1828, 22],
+      [735, 1718, 22],
+      [878, 1607, 23],
+      [985, 1525, 28],
+    ];
+
+    // Dense smooth station sampling (~32m spacing) hugging terrain cleanly into Peel Basin
+    interface CanalStation {
+      x: number;
+      z: number;
+      hw: number;
+      y: number;
+      tx: number;
+      tz: number;
+      nx: number; // +N points SE (south bank), -N points NW (Griffintown north bank)
+      nz: number;
+      dist: number;
+    }
+
+    const rawStations: Array<{ x: number; z: number; hw: number; dist: number }> = [];
+    let cumDist = 0;
+    for (let i = 0; i < canalCtrl.length - 1; i++) {
+      const [x0, z0, hw0] = canalCtrl[i];
+      const [x1, z1, hw1] = canalCtrl[i + 1];
+      const segLen = Math.hypot(x1 - x0, z1 - z0);
+      const subSteps = Math.max(2, Math.round(segLen / 34));
+      for (let s = 0; s < subSteps; s++) {
+        const t = s / subSteps;
+        rawStations.push({
+          x: x0 + (x1 - x0) * t,
+          z: z0 + (z1 - z0) * t,
+          hw: hw0 + (hw1 - hw0) * t,
+          dist: cumDist + segLen * t,
+        });
+      }
+      cumDist += segLen;
+    }
+    const lastCtrl = canalCtrl[canalCtrl.length - 1];
+    rawStations.push({ x: lastCtrl[0], z: lastCtrl[1], hw: lastCtrl[2], dist: cumDist });
+
+    const stations: CanalStation[] = rawStations.map((st, idx) => {
+      const prev = rawStations[Math.max(0, idx - 1)];
+      const next = rawStations[Math.min(rawStations.length - 1, idx + 1)];
+      let tx = next.x - prev.x;
+      let tz = next.z - prev.z;
+      const len = Math.hypot(tx, tz) || 1;
+      tx /= len;
+      tz /= len;
+      const nx = -tz;
+      const nz = tx;
+      // Sample centerline & mid-channel banks so water sits crisply above terrain without z-fighting
+      const yc = this.terrain.getHeight(st.x, st.z);
+      const yl = this.terrain.getHeight(st.x - nx * st.hw * 0.55, st.z - nz * st.hw * 0.55);
+      const yr = this.terrain.getHeight(st.x + nx * st.hw * 0.55, st.z + nz * st.hw * 0.55);
+      const y = Math.max(yc, (yl + yr) * 0.5) + 0.16;
+      return { ...st, y, tx, tz, nx, nz };
+    });
+
+    const sampleCanalAt = (x: number, z: number): CanalStation => {
+      let best = stations[0];
+      let bestD2 = Infinity;
+      for (const st of stations) {
+        const d2 = (st.x - x) * (st.x - x) + (st.z - z) * (st.z - z);
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = st;
+        }
+      }
+      return best;
+    };
+
+    // 1. Continuous shimmering turquoise-blue Fresnel-reflective Lachine Canal waterway ribbon
+    const segCount = stations.length - 1;
+    const waterPos = new Float32Array(segCount * 6 * 3);
+    const waterNorm = new Float32Array(segCount * 6 * 3);
+    const waterUv = new Float32Array(segCount * 6 * 2);
+    let wp = 0;
+    let wu = 0;
+    const pushWVert = (x: number, y: number, z: number, u: number, v: number): void => {
+      waterPos[wp] = x;
+      waterPos[wp + 1] = y;
+      waterPos[wp + 2] = z;
+      waterNorm[wp] = 0;
+      waterNorm[wp + 1] = 1;
+      waterNorm[wp + 2] = 0;
+      wp += 3;
+      waterUv[wu] = u;
+      waterUv[wu + 1] = v;
+      wu += 2;
+    };
+
+    for (let i = 0; i < segCount; i++) {
+      const a = stations[i];
+      const b = stations[i + 1];
+      const laX = a.x - a.nx * a.hw;
+      const laZ = a.z - a.nz * a.hw;
+      const raX = a.x + a.nx * a.hw;
+      const raZ = a.z + a.nz * a.hw;
+      const lbX = b.x - b.nx * b.hw;
+      const lbZ = b.z - b.nz * b.hw;
+      const rbX = b.x + b.nx * b.hw;
+      const rbZ = b.z + b.nz * b.hw;
+      const va = a.dist / 36;
+      const vb = b.dist / 36;
+
+      // CCW upward (+Y) facing ribbon quad
+      pushWVert(laX, a.y, laZ, 0, va);
+      pushWVert(raX, a.y, raZ, 1, va);
+      pushWVert(lbX, b.y, lbZ, 0, vb);
+
+      pushWVert(raX, a.y, raZ, 1, va);
+      pushWVert(rbX, b.y, rbZ, 1, vb);
+      pushWVert(lbX, b.y, lbZ, 0, vb);
+    }
+
+    const waterGeo = new THREE.BufferGeometry();
+    waterGeo.setAttribute('position', new THREE.BufferAttribute(waterPos, 3));
+    waterGeo.setAttribute('normal', new THREE.BufferAttribute(waterNorm, 3));
+    waterGeo.setAttribute('uv', new THREE.BufferAttribute(waterUv, 2));
+    waterGeo.computeBoundingSphere();
+    const waterMesh = new THREE.Mesh(waterGeo, this.canalWaterMat);
+    waterMesh.receiveShadow = true;
+    this.root.add(waterMesh);
+    this.disposables.push(waterGeo);
+
+    // 1b. Lush emerald-green grassy linear park strips flanking BOTH canal banks (under picnic blankets & bistro lights)
+    {
+      const bankStripW = 19;
+      const bankPos = new Float32Array(segCount * 2 * 6 * 3);
+      const bankNorm = new Float32Array(segCount * 2 * 6 * 3);
+      let bp = 0;
+      const pushBVert = (x: number, y: number, z: number): void => {
+        bankPos[bp] = x;
+        bankPos[bp + 1] = y;
+        bankPos[bp + 2] = z;
+        bankNorm[bp] = 0;
+        bankNorm[bp + 1] = 1;
+        bankNorm[bp + 2] = 0;
+        bp += 3;
+      };
+      for (let i = 0; i < segCount - 1; i++) {
+        const a = stations[i];
+        const b = stations[i + 1];
+        for (const side of [-1, 1]) {
+          const inOffA = side * (a.hw + 1.2);
+          const outOffA = side * (a.hw + 1.2 + bankStripW);
+          const inOffB = side * (b.hw + 1.2);
+          const outOffB = side * (b.hw + 1.2 + bankStripW);
+          const ax0 = a.x + a.nx * Math.min(inOffA, outOffA);
+          const az0 = a.z + a.nz * Math.min(inOffA, outOffA);
+          const ax1 = a.x + a.nx * Math.max(inOffA, outOffA);
+          const az1 = a.z + a.nz * Math.max(inOffA, outOffA);
+          const bx0 = b.x + b.nx * Math.min(inOffB, outOffB);
+          const bz0 = b.z + b.nz * Math.min(inOffB, outOffB);
+          const bx1 = b.x + b.nx * Math.max(inOffB, outOffB);
+          const bz1 = b.z + b.nz * Math.max(inOffB, outOffB);
+          const ya0 = this.terrain.getHeight(ax0, az0) + 0.055;
+          const ya1 = this.terrain.getHeight(ax1, az1) + 0.055;
+          const yb0 = this.terrain.getHeight(bx0, bz0) + 0.055;
+          const yb1 = this.terrain.getHeight(bx1, bz1) + 0.055;
+          pushBVert(ax0, ya0, az0);
+          pushBVert(ax1, ya1, az1);
+          pushBVert(bx0, yb0, bz0);
+          pushBVert(ax1, ya1, az1);
+          pushBVert(bx1, yb1, bz1);
+          pushBVert(bx0, yb0, bz0);
+        }
+      }
+      const bankGeo = new THREE.BufferGeometry();
+      bankGeo.setAttribute('position', new THREE.BufferAttribute(bankPos.subarray(0, bp), 3));
+      bankGeo.setAttribute('normal', new THREE.BufferAttribute(bankNorm.subarray(0, bp), 3));
+      bankGeo.computeBoundingSphere();
+      const bankMesh = new THREE.Mesh(bankGeo, this.canalParkMat);
+      bankMesh.receiveShadow = true;
+      this.root.add(bankMesh);
+      this.disposables.push(bankGeo);
+    }
+
+    // 2. Dressed Montreal greystone canal retaining walls (1.1m tall along ±(hw + 0.6)) + coping & iron mooring bollards
+    const stoneWallParts: THREE.BufferGeometry[] = [];
+    const stoneCopingParts: THREE.BufferGeometry[] = [];
+    const canalIronParts: THREE.BufferGeometry[] = [];
+
+    for (let i = 0; i < segCount; i++) {
+      const a = stations[i];
+      const b = stations[i + 1];
+      // Leave the mouth cleanly open right where Peel Basin joins at the very final segment
+      if (i === segCount - 1) continue;
+      for (const side of [-1, 1]) {
+        const offA = side * (a.hw + 0.6);
+        const offB = side * (b.hw + 0.6);
+        const p0 = new THREE.Vector3(a.x + a.nx * offA, a.y + 1.04, a.z + a.nz * offA);
+        const p1 = new THREE.Vector3(b.x + b.nx * offB, b.y + 1.04, b.z + b.nz * offB);
+        // Plumb horizontal retaining wall (1.1m tall above water + 0.16m toe below waterline)
+        stoneWallParts.push(makeDeckSpan(p0, p1, 1.15, 1.26));
+
+        const c0 = new THREE.Vector3(p0.x, a.y + 1.22, p0.z);
+        const c1 = new THREE.Vector3(p1.x, b.y + 1.22, p1.z);
+        stoneCopingParts.push(makeDeckSpan(c0, c1, 1.4, 0.22));
+
+        // Historic cast-iron canal mooring bollards every other station
+        if (i % 2 === 0) {
+          const bol = new THREE.CylinderGeometry(0.18, 0.24, 0.68, 8);
+          bol.translate(p0.x, a.y + 1.56, p0.z);
+          canalIronParts.push(bol);
+          const cap = new THREE.CylinderGeometry(0.24, 0.18, 0.14, 8);
+          cap.translate(p0.x, a.y + 1.93, p0.z);
+          canalIronParts.push(cap);
+        }
+      }
+    }
+
+    const greystoneMat = new THREE.MeshStandardMaterial({
+      color: 0x8d8980,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+    const copingMat = new THREE.MeshStandardMaterial({
+      color: 0xb1ada3,
+      roughness: 0.84,
+      metalness: 0.05,
+    });
+    const darkIronMat = new THREE.MeshStandardMaterial({
+      color: 0x262b31,
+      roughness: 0.52,
+      metalness: 0.72,
+    });
+
+    const wallGeo = mergeGeometries(stoneWallParts);
+    const copingGeo = mergeGeometries(stoneCopingParts);
+    const wallMesh = new THREE.Mesh(wallGeo, greystoneMat);
+    wallMesh.receiveShadow = true;
+    const copingMesh = new THREE.Mesh(copingGeo, copingMat);
+    this.root.add(wallMesh, copingMesh);
+    this.disposables.push(wallGeo, copingGeo, greystoneMat, copingMat, darkIronMat);
+
+    // 3. Écluse Saint-Gabriel (Historic Timber Lock Gates) near (250, 2095)
+    {
+      const lx = 250;
+      const lz = 2095;
+      const st = sampleCanalAt(lx, lz);
+      const lockGrp = new THREE.Group();
+      lockGrp.position.set(lx, st.y, lz);
+      // Local +X runs downstream along canal tangent (tx, tz); local +Z runs across canal (nx, nz)
+      lockGrp.rotation.y = -Math.atan2(st.tz, st.tx);
+
+      const lockStoneParts: THREE.BufferGeometry[] = [];
+      const timberParts: THREE.BufferGeometry[] = [];
+      const lockIronParts: THREE.BufferGeometry[] = [];
+      const lockHalfW = Math.min(18.5, st.hw - 2.0);
+
+      // Massive dressed-stone lock chamber abutments framing both banks
+      for (const side of [-1, 1]) {
+        const pier = new THREE.BoxGeometry(30, 2.3, 5.2);
+        pier.translate(0, 0.95, side * (lockHalfW + 2.4));
+        lockStoneParts.push(pier);
+
+        const cap = new THREE.BoxGeometry(30.6, 0.35, 5.7);
+        cap.translate(0, 2.18, side * (lockHalfW + 2.4));
+        lockStoneParts.push(cap);
+      }
+
+      // Twin V-shaped historic dark-oak mitre lock gates (upstream & downstream pairs of lock chamber)
+      for (const gateX of [-11.5, 11.5]) {
+        const mitreApexX = gateX - 5.2; // Chevron pointing upstream against water pressure
+        for (const side of [-1, 1]) {
+          const hinge = new THREE.Vector3(gateX, 0, side * lockHalfW);
+          const apex = new THREE.Vector3(mitreApexX, 0, 0);
+          const leafVec = new THREE.Vector3().subVectors(apex, hinge);
+          const leafLen = leafVec.length();
+          const leafYaw = -Math.atan2(leafVec.z, leafVec.x);
+          const mid = new THREE.Vector3().addVectors(hinge, apex).multiplyScalar(0.5);
+
+          // Heavy oak timber leaf wall
+          const leaf = new THREE.BoxGeometry(leafLen, 2.55, 0.72);
+          leaf.rotateY(leafYaw);
+          leaf.translate(mid.x, 1.15, mid.z);
+          timberParts.push(leaf);
+
+          // Top wooden lock-keeper footwalk deck
+          const walk = new THREE.BoxGeometry(leafLen, 0.16, 1.35);
+          walk.rotateY(leafYaw);
+          walk.translate(mid.x, 2.5, mid.z);
+          timberParts.push(walk);
+
+          // Iconic cantilevered balance beam extending past the hinge onto the stone pier
+          const beamDir = leafVec.clone().normalize();
+          const beamOuter = hinge.clone().addScaledVector(beamDir, -7.2);
+          beamOuter.y = 3.05;
+          const beamInner = hinge.clone().addScaledVector(beamDir, 2.6);
+          beamInner.y = 2.65;
+          timberParts.push(makeBeam(beamOuter, beamInner, 0.42, 0.48));
+
+          // Forged-iron hinge straps, sluice cranks & walkway railings
+          lockIronParts.push(
+            makeBeam(
+              new THREE.Vector3(hinge.x, 0.4, hinge.z),
+              new THREE.Vector3(hinge.x, 2.9, hinge.z),
+              0.3,
+              0.3,
+            ),
+          );
+          const rail0 = new THREE.Vector3(hinge.x, 3.35, hinge.z);
+          const rail1 = new THREE.Vector3(apex.x, 3.35, apex.z);
+          lockIronParts.push(makeBeam(rail0, rail1, 0.08, 0.08));
+          // Vertical sluice-gate crank rod at mid-leaf
+          lockIronParts.push(
+            makeBeam(
+              new THREE.Vector3(mid.x, 2.5, mid.z),
+              new THREE.Vector3(mid.x, 3.65, mid.z),
+              0.12,
+              0.12,
+            ),
+          );
+          const wheel = new THREE.TorusGeometry(0.32, 0.06, 6, 12);
+          wheel.translate(mid.x, 3.65, mid.z);
+          lockIronParts.push(wheel);
+        }
+      }
+
+      const timberMat = new THREE.MeshStandardMaterial({
+        color: 0x3f2d21,
+        roughness: 0.9,
+        metalness: 0.05,
+      });
+      const lsGeo = mergeGeometries(lockStoneParts);
+      const ltGeo = mergeGeometries(timberParts);
+      const liGeo = mergeGeometries(lockIronParts);
+      lockGrp.add(
+        new THREE.Mesh(lsGeo, greystoneMat),
+        new THREE.Mesh(ltGeo, timberMat),
+        new THREE.Mesh(liGeo, darkIronMat),
+      );
+      this.root.add(lockGrp);
+      this.disposables.push(lsGeo, ltGeo, liGeo, timberMat);
+    }
+
+    // 4. Two Iconic Arched Pedestrian Footbridges cleanly spanning the canal (>=4.5m clearance)
+    const buildCanalFootbridge = (opts: {
+      x: number;
+      z: number;
+      archHex: number;
+      secondaryHex: number;
+      deckHex: number;
+      archHeight: number;
+      hangingLanterns: boolean;
+    }): void => {
+      const st = sampleCanalAt(opts.x, opts.z);
+      const span = st.hw * 2 + 8.5; // Lands cleanly onto both canal walls/banks
+      const halfSpan = span * 0.5;
+      const deckClearance = 4.75; // >= 4.5m above water surface
+      const deckW = 4.4;
+      const halfW = deckW * 0.5;
+
+      const grp = new THREE.Group();
+      grp.position.set(opts.x, st.y, opts.z);
+      // Local +X spans perpendicular across the canal along (nx, nz)
+      grp.rotation.y = -Math.atan2(st.nz, st.nx);
+
+      const archParts: THREE.BufferGeometry[] = [];
+      const trimParts: THREE.BufferGeometry[] = [];
+      const deckParts: THREE.BufferGeometry[] = [];
+      const lightParts: THREE.BufferGeometry[] = [];
+
+      // Cambered deck elevation profile (4.75m clearance across main channel, gentle bank ramps beyond walls)
+      const getDeckY = (u: number): number => {
+        const a = Math.abs(u);
+        if (a <= halfSpan * 0.72) {
+          const t = a / (halfSpan * 0.72);
+          return deckClearance + 0.55 * (1 - t * t);
+        }
+        const t = Math.min(1, (a - halfSpan * 0.72) / (halfSpan * 0.28 + 10));
+        return deckClearance * (1 - t * 0.76);
+      };
+
+      // Parabolic bowstring arch profile
+      const getArchY = (u: number): number => {
+        const t = Math.min(1, Math.abs(u) / halfSpan);
+        return 1.35 + (opts.archHeight - 1.35) * (1 - t * t);
+      };
+
+      const steps = 14;
+      const stepLen = span / steps;
+
+      // Stone/concrete bridge abutments on both banks
+      for (const end of [-1, 1]) {
+        const abut = new THREE.BoxGeometry(3.8, 3.6, deckW + 1.8);
+        abut.translate(end * (halfSpan + 1.2), 1.6, 0);
+        trimParts.push(abut);
+        // Gentle approach ramp down to bank path
+        deckParts.push(
+          makeDeckSpan(
+            new THREE.Vector3(end * halfSpan, getDeckY(halfSpan), 0),
+            new THREE.Vector3(end * (halfSpan + 10.5), 0.95, 0),
+            deckW,
+            0.36,
+          ),
+        );
+      }
+
+      for (let i = 0; i < steps; i++) {
+        const u0 = -halfSpan + i * stepLen;
+        const u1 = u0 + stepLen;
+        const d0 = getDeckY(u0);
+        const d1 = getDeckY(u1);
+        const a0 = getArchY(u0);
+        const a1 = getArchY(u1);
+
+        // Timber/asphalt pedestrian walkway deck span
+        deckParts.push(
+          makeDeckSpan(new THREE.Vector3(u0, d0, 0), new THREE.Vector3(u1, d1, 0), deckW, 0.42),
+        );
+
+        for (const side of [-1, 1]) {
+          const z = side * halfW;
+          const zArch = side * (halfW + 0.22);
+
+          // Twin parabolic main steel arch ribs
+          archParts.push(
+            makeBeam(new THREE.Vector3(u0, a0, zArch), new THREE.Vector3(u1, a1, zArch), 0.52, 0.46),
+          );
+          // Lower chord deck girder & safety handrail
+          trimParts.push(
+            makeBeam(new THREE.Vector3(u0, d0 - 0.12, z), new THREE.Vector3(u1, d1 - 0.12, z), 0.28, 0.36),
+          );
+          trimParts.push(
+            makeBeam(new THREE.Vector3(u0, d0 + 1.15, z), new THREE.Vector3(u1, d1 + 1.15, z), 0.1, 0.1),
+          );
+
+          // Vertical & subtle diagonal truss hanger rods connecting arch to deck
+          if (i > 0 && a0 > d0 + 0.35) {
+            trimParts.push(
+              makeBeam(new THREE.Vector3(u0, d0, zArch), new THREE.Vector3(u0, a0, zArch), 0.14, 0.14),
+            );
+            if (i < steps - 1 && a1 > d1 + 0.4) {
+              trimParts.push(
+                makeBeam(new THREE.Vector3(u0, d0 + 0.1, zArch), new THREE.Vector3(u1, a1 - 0.1, zArch), 0.09, 0.09),
+              );
+            }
+          }
+
+          // Glowing warm bollards (Hall) or hanging lanterns (Wellington)
+          if (i % 2 === 1) {
+            if (opts.hangingLanterns) {
+              const post = new THREE.BoxGeometry(0.14, 2.75, 0.14);
+              post.translate(u0, d0 + 1.38, z);
+              trimParts.push(post);
+              const lamp = new THREE.SphereGeometry(0.24, 8, 6);
+              lamp.translate(u0, d0 + 2.8, z - side * 0.24);
+              lightParts.push(lamp);
+            } else {
+              const bollardPost = new THREE.CylinderGeometry(0.11, 0.13, 0.95, 8);
+              bollardPost.translate(u0, d0 + 0.48, z - side * 0.15);
+              trimParts.push(bollardPost);
+              const bollardGlow = new THREE.CylinderGeometry(0.11, 0.11, 0.28, 8);
+              bollardGlow.translate(u0, d0 + 1.05, z - side * 0.15);
+              lightParts.push(bollardGlow);
+            }
+          }
+        }
+
+        // Overhead cross-portal bracing between arches across upper center
+        if (i >= 3 && i <= steps - 3 && a0 > d0 + 2.8) {
+          archParts.push(
+            makeBeam(
+              new THREE.Vector3(u0, a0, -(halfW + 0.22)),
+              new THREE.Vector3(u0, a0, halfW + 0.22),
+              0.32,
+              0.32,
+            ),
+          );
+          if (i < steps - 3) {
+            archParts.push(
+              makeBeam(
+                new THREE.Vector3(u0, a0, -(halfW + 0.22)),
+                new THREE.Vector3(u1, a1, halfW + 0.22),
+                0.18,
+                0.18,
+              ),
+            );
+          }
+        }
+      }
+
+      const archMat = new THREE.MeshStandardMaterial({
+        color: opts.archHex,
+        roughness: 0.36,
+        metalness: 0.56,
+      });
+      const trimMat = new THREE.MeshStandardMaterial({
+        color: opts.secondaryHex,
+        roughness: 0.48,
+        metalness: 0.58,
+      });
+      const deckMat = new THREE.MeshStandardMaterial({
+        color: opts.deckHex,
+        roughness: 0.86,
+        metalness: 0.04,
+      });
+
+      const aGeo = mergeGeometries(archParts);
+      const tGeo = mergeGeometries(trimParts);
+      const dGeo = mergeGeometries(deckParts);
+      const lGeo = mergeGeometries(lightParts);
+      grp.add(
+        new THREE.Mesh(aGeo, archMat),
+        new THREE.Mesh(tGeo, trimMat),
+        new THREE.Mesh(dGeo, deckMat),
+        new THREE.Mesh(lGeo, this.warmLanternMat),
+      );
+      this.root.add(grp);
+      this.disposables.push(aGeo, tGeo, dGeo, lGeo, archMat, trimMat, deckMat);
+    };
+
+    // Passerelle des Seigneurs / Hall (305, 2048): white / steel-blue parabolic truss, cedar timber deck, warm bollards
+    buildCanalFootbridge({
+      x: 305,
+      z: 2048,
+      archHex: 0xdce8f4,
+      secondaryHex: 0x4f789a,
+      deckHex: 0x9b724a,
+      archHeight: 11.4,
+      hangingLanterns: false,
+    });
+
+    // Passerelle Wellington (910, 1582): signature red-oxide / charcoal steel arch & warm lanterns
+    buildCanalFootbridge({
+      x: 910,
+      z: 1582,
+      archHex: 0xa63a2b,
+      secondaryHex: 0x2c333c,
+      deckHex: 0x6f6860,
+      archHeight: 12.2,
+      hangingLanterns: true,
+    });
+
+    // 5. 10 Colorful Moored Kayaks & Bright Yellow/Red Pedal Boats along (330..850, 2020..1620)
+    {
+      const boatSpecs: Array<{
+        x: number;
+        z: number;
+        lateralOffset: number;
+        isPedal: boolean;
+        color: number;
+        yawJitter: number;
+      }> = [
+        { x: 355, z: 2008, lateralOffset: -9.5, isPedal: false, color: 0x1da1f2, yawJitter: 0.14 },
+        { x: 382, z: 1986, lateralOffset: -11.0, isPedal: true, color: 0xffd12b, yawJitter: -0.08 },
+        { x: 430, z: 1952, lateralOffset: 7.5, isPedal: false, color: 0xff6b35, yawJitter: 0.22 },
+        { x: 488, z: 1908, lateralOffset: -8.2, isPedal: true, color: 0xe63946, yawJitter: 0.06 },
+        { x: 545, z: 1862, lateralOffset: 6.0, isPedal: false, color: 0x2ec4b6, yawJitter: -0.18 },
+        { x: 615, z: 1808, lateralOffset: -10.5, isPedal: false, color: 0x8ac926, yawJitter: 0.12 },
+        { x: 672, z: 1765, lateralOffset: 9.0, isPedal: true, color: 0xffca18, yawJitter: -0.15 },
+        { x: 724, z: 1726, lateralOffset: -7.5, isPedal: false, color: 0xff4d6d, yawJitter: 0.25 },
+        { x: 785, z: 1678, lateralOffset: 8.5, isPedal: true, color: 0xd62828, yawJitter: -0.1 },
+        { x: 838, z: 1636, lateralOffset: -9.0, isPedal: false, color: 0xf7b801, yawJitter: 0.08 },
+      ];
+
+      // Sleek pointed kayak hull (local +X bow-stern)
+      const kayakHullGeo = new THREE.CylinderGeometry(0.45, 0.45, 3.8, 8);
+      kayakHullGeo.rotateZ(Math.PI / 2);
+      kayakHullGeo.scale(1.0, 0.42, 0.78);
+      const kayakTopGeo = new THREE.BoxGeometry(1.1, 0.18, 0.52);
+      kayakTopGeo.translate(0, 0.2, 0);
+
+      // Wide pontoon pedal-boat hull + shade canopy top
+      const pedalHullGeo = new THREE.BoxGeometry(3.4, 0.56, 1.95);
+      pedalHullGeo.translate(0, 0.18, 0);
+      const canopyParts: THREE.BufferGeometry[] = [];
+      const canopyRoof = new THREE.BoxGeometry(2.05, 0.12, 1.85);
+      canopyRoof.translate(-0.15, 1.55, 0);
+      canopyParts.push(canopyRoof);
+      for (const sx of [-0.95, 0.65]) {
+        for (const sz of [-0.78, 0.78]) {
+          const strut = new THREE.CylinderGeometry(0.035, 0.035, 1.15, 6);
+          strut.translate(sx, 0.96, sz);
+          canopyParts.push(strut);
+        }
+      }
+      const pedalTopGeo = mergeGeometries(canopyParts);
+
+      const boatHullMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.34,
+        metalness: 0.08,
+      });
+      const boatAccentMat = new THREE.MeshStandardMaterial({
+        color: 0xf5f7fa,
+        roughness: 0.5,
+        metalness: 0.1,
+      });
+
+      const kayakCount = boatSpecs.filter((b) => !b.isPedal).length;
+      const pedalCount = boatSpecs.filter((b) => b.isPedal).length;
+
+      const kayakHullInst = new THREE.InstancedMesh(kayakHullGeo, boatHullMat, kayakCount);
+      const kayakTopInst = new THREE.InstancedMesh(kayakTopGeo, boatAccentMat, kayakCount);
+      const pedalHullInst = new THREE.InstancedMesh(pedalHullGeo, boatHullMat, pedalCount);
+      const pedalTopInst = new THREE.InstancedMesh(pedalTopGeo, boatAccentMat, pedalCount);
+
+      let kIdx = 0;
+      let pIdx = 0;
+      const tmpCol = new THREE.Color();
+
+      boatSpecs.forEach((b, globalIdx) => {
+        const st = sampleCanalAt(b.x, b.z);
+        const bx = st.x + st.nx * b.lateralOffset;
+        const bz = st.z + st.nz * b.lateralOffset;
+        const baseY = st.y + 0.06;
+        const yaw = -Math.atan2(st.tz, st.tx) + b.yawJitter;
+
+        this.boatDummy.position.set(bx, baseY, bz);
+        this.boatDummy.rotation.set(0, yaw, 0);
+        this.boatDummy.updateMatrix();
+        tmpCol.setHex(b.color);
+
+        if (b.isPedal) {
+          pedalHullInst.setMatrixAt(pIdx, this.boatDummy.matrix);
+          pedalHullInst.setColorAt(pIdx, tmpCol);
+          pedalTopInst.setMatrixAt(pIdx, this.boatDummy.matrix);
+          this.canalBoats.push({
+            mesh: pedalHullInst,
+            topMesh: pedalTopInst,
+            index: pIdx,
+            x: bx,
+            baseY,
+            z: bz,
+            yaw,
+            phase: globalIdx,
+            bobAmp: 0.075,
+          });
+          pIdx++;
+        } else {
+          kayakHullInst.setMatrixAt(kIdx, this.boatDummy.matrix);
+          kayakHullInst.setColorAt(kIdx, tmpCol);
+          kayakTopInst.setMatrixAt(kIdx, this.boatDummy.matrix);
+          this.canalBoats.push({
+            mesh: kayakHullInst,
+            topMesh: kayakTopInst,
+            index: kIdx,
+            x: bx,
+            baseY,
+            z: bz,
+            yaw,
+            phase: globalIdx,
+            bobAmp: 0.095,
+          });
+          kIdx++;
+        }
+      });
+
+      kayakHullInst.instanceMatrix.needsUpdate = true;
+      kayakTopInst.instanceMatrix.needsUpdate = true;
+      pedalHullInst.instanceMatrix.needsUpdate = true;
+      pedalTopInst.instanceMatrix.needsUpdate = true;
+      if (kayakHullInst.instanceColor) kayakHullInst.instanceColor.needsUpdate = true;
+      if (pedalHullInst.instanceColor) pedalHullInst.instanceColor.needsUpdate = true;
+
+      this.boatInstMeshes.push(kayakHullInst, kayakTopInst, pedalHullInst, pedalTopInst);
+      this.root.add(kayakHullInst, kayakTopInst, pedalHullInst, pedalTopInst);
+      this.disposables.push(
+        kayakHullGeo,
+        kayakTopGeo,
+        pedalHullGeo,
+        pedalTopGeo,
+        boatHullMat,
+        boatAccentMat,
+        kayakHullInst,
+        kayakTopInst,
+        pedalHullInst,
+        pedalTopInst,
+      );
+    }
+
+    // 6. Atwater Market Art-Deco Clock Tower (Marché Atwater) at (-678, 2811) rising to 38m
+    {
+      const ax = -678;
+      const az = 2811;
+      const ay = this.terrain.getHeight(ax, az);
+      const grp = new THREE.Group();
+      grp.position.set(ax, ay, az);
+      // Aligned cleanly with Avenue Atwater & market hall axis
+      grp.rotation.y = 0.72;
+
+      const brickParts: THREE.BufferGeometry[] = [];
+      const trimParts: THREE.BufferGeometry[] = [];
+      const copperParts: THREE.BufferGeometry[] = [];
+      const winParts: THREE.BufferGeometry[] = [];
+
+      // Cream-brick Art-Deco market hall flanking wings + central stepped pavilion
+      const baseHall = new THREE.BoxGeometry(34, 11.5, 22);
+      baseHall.translate(0, 5.75, 0);
+      brickParts.push(baseHall);
+
+      const cornice = new THREE.BoxGeometry(35.2, 1.0, 23.2);
+      cornice.translate(0, 11.8, 0);
+      trimParts.push(cornice);
+
+      // Art-Deco stepped central square brick clock tower rising to y = 29m
+      const towerLower = new THREE.BoxGeometry(10.8, 12.5, 10.8);
+      towerLower.translate(0, 17.5, 0);
+      brickParts.push(towerLower);
+
+      const towerMidTrim = new THREE.BoxGeometry(11.4, 0.85, 11.4);
+      towerMidTrim.translate(0, 23.8, 0);
+      trimParts.push(towerMidTrim);
+
+      const towerClockStage = new THREE.BoxGeometry(9.2, 5.6, 9.2);
+      towerClockStage.translate(0, 26.8, 0);
+      brickParts.push(towerClockStage);
+
+      // Corner Art-Deco stone pilasters framing the clock tower
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const pil = new THREE.BoxGeometry(1.3, 18.2, 1.3);
+          pil.translate(sx * 4.7, 20.4, sz * 4.7);
+          trimParts.push(pil);
+        }
+      }
+
+      // Iconic oxidized green-copper Art-Deco stepped cap, lantern & spire reaching 38m!
+      const roofWing = new THREE.BoxGeometry(32, 1.6, 19.5);
+      roofWing.translate(0, 12.9, 0);
+      copperParts.push(roofWing);
+
+      // Market green awnings along front/back stalls
+      for (const sz of [-1, 1]) {
+        const awning = new THREE.BoxGeometry(30, 0.35, 3.2);
+        awning.rotateX(sz * 0.24);
+        awning.translate(0, 4.4, sz * 12.2);
+        copperParts.push(awning);
+      }
+
+      const copperCollar = new THREE.BoxGeometry(9.8, 1.2, 9.8);
+      copperCollar.translate(0, 30.1, 0);
+      copperParts.push(copperCollar);
+
+      const copperLantern = new THREE.CylinderGeometry(3.2, 4.4, 4.0, 4);
+      copperLantern.rotateY(Math.PI / 4);
+      copperLantern.translate(0, 32.7, 0);
+      copperParts.push(copperLantern);
+
+      const copperSpire = new THREE.ConeGeometry(2.5, 3.8, 4);
+      copperSpire.rotateY(Math.PI / 4);
+      copperSpire.translate(0, 36.4, 0);
+      copperParts.push(copperSpire);
+
+      const finial = new THREE.CylinderGeometry(0.14, 0.22, 1.8, 6);
+      finial.translate(0, 38.0, 0);
+      copperParts.push(finial);
+
+      // Warm lit Art-Deco tall market arched windows on ground & tower sides
+      for (const sx of [-11, -5.5, 5.5, 11]) {
+        for (const sz of [-1, 1]) {
+          const w = new THREE.BoxGeometry(2.8, 4.4, 0.3);
+          w.translate(sx, 7.6, sz * 11.05);
+          winParts.push(w);
+        }
+      }
+      for (const side of [0, 1, 2, 3]) {
+        const a = (side * Math.PI) / 2;
+        const tw = new THREE.BoxGeometry(2.1, 6.2, 0.3);
+        tw.rotateY(a);
+        tw.translate(Math.sin(a) * 5.45, 18.2, Math.cos(a) * 5.45);
+        winParts.push(tw);
+      }
+
+      const brickMat = new THREE.MeshStandardMaterial({ color: 0xe5d3b0, roughness: 0.86 });
+      const trimMat = new THREE.MeshStandardMaterial({ color: 0xcfc1a3, roughness: 0.82 });
+      const copperMat = new THREE.MeshStandardMaterial({
+        color: 0x458b76,
+        roughness: 0.44,
+        metalness: 0.38,
+      });
+
+      const bGeo = mergeGeometries(brickParts);
+      const tGeo = mergeGeometries(trimParts);
+      const cGeo = mergeGeometries(copperParts);
+      const wGeo = mergeGeometries(winParts);
+      grp.add(
+        new THREE.Mesh(bGeo, brickMat),
+        new THREE.Mesh(tGeo, trimMat),
+        new THREE.Mesh(cGeo, copperMat),
+        new THREE.Mesh(wGeo, this.stainedGlassMat),
+      );
+
+      // 4 glowing Art-Deco clock faces on all 4 sides of the clock stage (y = 26.8m)
+      const clockTex = createClockFaceTexture(true);
+      const clockMat = this.clockGlowMat.clone();
+      clockMat.map = clockTex;
+      clockMat.emissiveMap = clockTex;
+      this.twilightGlowMats.push({ mat: clockMat, base: 0.28, boost: 1.45 });
+      const clockFaceParts: THREE.BufferGeometry[] = [];
+      for (let s = 0; s < 4; s++) {
+        const ang = (s * Math.PI) / 2;
+        const face = new THREE.CircleGeometry(2.75, 24);
+        face.rotateY(ang);
+        face.translate(Math.sin(ang) * 4.72, 26.8, Math.cos(ang) * 4.72);
+        clockFaceParts.push(face);
+      }
+      const clockGeo = mergeGeometries(clockFaceParts, true);
+      grp.add(new THREE.Mesh(clockGeo, clockMat));
+
+      // Glowing Art-Deco MARCHÉ ATWATER banner cornice facing canal & Avenue Atwater
+      const atwaterTex = createBannerTexture(
+        [
+          {
+            text: 'MARCHÉ ATWATER',
+            font: '800 48px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#fff6dc',
+            glow: '#f2b84b',
+            y: 52,
+          },
+          {
+            text: 'CANAL DE LACHINE · 1933',
+            font: '600 24px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#8fe3c5',
+            y: 96,
+          },
+        ],
+        {
+          width: 512,
+          height: 128,
+          bgTop: '#1d4037',
+          bgBottom: '#132a24',
+          borderColor: '#d9b566',
+        },
+      );
+      const atwaterMat = new THREE.MeshBasicMaterial({ map: atwaterTex, toneMapped: false });
+      this.marqueeMats.push(atwaterMat);
+      const signGeo = new THREE.PlaneGeometry(14.5, 3.6);
+      const signFront = new THREE.Mesh(signGeo, atwaterMat);
+      signFront.position.set(0, 12.6, 11.75);
+      const signBack = new THREE.Mesh(signGeo, atwaterMat);
+      signBack.position.set(0, 12.6, -11.75);
+      signBack.rotation.y = Math.PI;
+      grp.add(signFront, signBack);
+
+      this.root.add(grp);
+      this.disposables.push(
+        bGeo,
+        tGeo,
+        cGeo,
+        wGeo,
+        brickMat,
+        trimMat,
+        copperMat,
+        clockTex,
+        clockMat,
+        clockGeo,
+        atwaterTex,
+        atwaterMat,
+        signGeo,
+      );
+    }
+
+    // 7. Lachine Canal Grassy Bank Picnic Blankets (+ coolers) & Griffintown North Promenade Bistro String Lights
+    {
+      const picnicParts: Array<{ geo: THREE.BufferGeometry; color: number }> = [];
+      const blanketPalette = [0xd94848, 0x5ab89d, 0xf2c14e, 0x7494ea, 0xe87ea1, 0x95d5b2];
+      const coolerPalette = [0xe63946, 0x2a9d8f, 0x457b9d, 0xf4a261];
+
+      // 14 cheerful picnic blankets along the grassy Griffintown north bank & Pointe-St-Charles park strip
+      const picnicSpots: Array<{ x: number; z: number; bankOffset: number; yaw: number }> = [
+        { x: 280, z: 2065, bankOffset: -28, yaw: 0.35 },
+        { x: 325, z: 2032, bankOffset: -30, yaw: -0.45 },
+        { x: 350, z: 2012, bankOffset: -27.5, yaw: 0.8 },
+        { x: 388, z: 1984, bankOffset: -29, yaw: 0.12 },
+        { x: 422, z: 1958, bankOffset: -27, yaw: -0.6 },
+        { x: 465, z: 1926, bankOffset: -30.5, yaw: 0.42 },
+        { x: 505, z: 1894, bankOffset: -28.5, yaw: -0.2 },
+        { x: 545, z: 1862, bankOffset: -29.5, yaw: 0.95 },
+        { x: 585, z: 1830, bankOffset: -27.5, yaw: 0.15 },
+        { x: 635, z: 1794, bankOffset: -29, yaw: -0.7 },
+        { x: 400, z: 1974, bankOffset: 28.5, yaw: 0.5 },
+        { x: 475, z: 1918, bankOffset: 29.5, yaw: -0.35 },
+        { x: 555, z: 1854, bankOffset: 28.0, yaw: 0.25 },
+        { x: 645, z: 1786, bankOffset: 29.0, yaw: -0.8 },
+      ];
+
+      picnicSpots.forEach((sp, i) => {
+        const st = sampleCanalAt(sp.x, sp.z);
+        const px = st.x + st.nx * sp.bankOffset;
+        const pz = st.z + st.nz * sp.bankOffset;
+        const py = this.terrain.getHeight(px, pz) + 0.08;
+        const mainCol = blanketPalette[i % blanketPalette.length];
+
+        // Checkered quilt base + contrasting pastel center border
+        const matBase = new THREE.BoxGeometry(2.8, 0.06, 2.2);
+        matBase.rotateY(sp.yaw);
+        matBase.translate(px, py, pz);
+        picnicParts.push({ geo: matBase, color: mainCol });
+
+        const stripeA = new THREE.BoxGeometry(2.4, 0.07, 0.55);
+        stripeA.rotateY(sp.yaw);
+        stripeA.translate(px, py + 0.01, pz);
+        picnicParts.push({ geo: stripeA, color: 0xfbf8f1 });
+
+        const stripeB = new THREE.BoxGeometry(0.55, 0.07, 1.9);
+        stripeB.rotateY(sp.yaw);
+        stripeB.translate(px, py + 0.01, pz);
+        picnicParts.push({ geo: stripeB, color: 0xfbf8f1 });
+
+        // Tiny retro picnic cooler + crisp white lid sitting on the corner of the mat
+        const cx = px + Math.cos(sp.yaw) * 0.85;
+        const cz = pz - Math.sin(sp.yaw) * 0.85;
+        const coolerBody = new THREE.BoxGeometry(0.58, 0.42, 0.4);
+        coolerBody.rotateY(sp.yaw + 0.25);
+        coolerBody.translate(cx, py + 0.24, cz);
+        picnicParts.push({ geo: coolerBody, color: coolerPalette[i % coolerPalette.length] });
+
+        const coolerLid = new THREE.BoxGeometry(0.61, 0.09, 0.43);
+        coolerLid.rotateY(sp.yaw + 0.25);
+        coolerLid.translate(cx, py + 0.48, cz);
+        picnicParts.push({ geo: coolerLid, color: 0xf8fafc });
+      });
+
+      const picnicGeo = mergeColoredGeometries(picnicParts);
+      const picnicMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.9,
+      });
+      this.root.add(new THREE.Mesh(picnicGeo, picnicMat));
+      this.disposables.push(picnicGeo, picnicMat);
+
+      // Warm overhead bistro string lights along Griffintown's north waterfront promenade
+      const bistroStations: CanalStation[] = stations.filter(
+        (st) => st.x >= 310 && st.x <= 565,
+      );
+      const bulbPositions: THREE.Vector3[] = [];
+      for (let i = 0; i < bistroStations.length; i++) {
+        const st = bistroStations[i];
+        const innerOff = -(st.hw + 2.4);
+        const outerOff = -(st.hw + 9.2);
+        const pIn = new THREE.Vector3(
+          st.x + st.nx * innerOff,
+          this.terrain.getHeight(st.x + st.nx * innerOff, st.z + st.nz * innerOff),
+          st.z + st.nz * innerOff,
+        );
+        const pOut = new THREE.Vector3(
+          st.x + st.nx * outerOff,
+          this.terrain.getHeight(st.x + st.nx * outerOff, st.z + st.nz * outerOff),
+          st.z + st.nz * outerOff,
+        );
+        const topIn = new THREE.Vector3(pIn.x, pIn.y + 4.5, pIn.z);
+        const topOut = new THREE.Vector3(pOut.x, pOut.y + 4.5, pOut.z);
+
+        // Dark iron bistro light poles flanking the Griffintown promenade
+        canalIronParts.push(makeBeam(pIn, topIn, 0.14, 0.14));
+        canalIronParts.push(makeBeam(pOut, topOut, 0.14, 0.14));
+
+        // Cross-promenade catenary bistro string
+        const crossSteps = 5;
+        let prevPt = topIn;
+        for (let k = 1; k <= crossSteps; k++) {
+          const t = k / crossSteps;
+          const pt = new THREE.Vector3().lerpVectors(topIn, topOut, t);
+          pt.y -= Math.sin(t * Math.PI) * 0.48;
+          canalIronParts.push(makeBeam(prevPt, pt, 0.04, 0.04));
+          if (k < crossSteps) bulbPositions.push(pt.clone().add(new THREE.Vector3(0, -0.12, 0)));
+          prevPt = pt;
+        }
+
+        // Diagonal zig-zag bistro string to next station along the promenade
+        if (i < bistroStations.length - 1) {
+          const nst = bistroStations[i + 1];
+          const nextOff = i % 2 === 0 ? -(nst.hw + 9.2) : -(nst.hw + 2.4);
+          const nextStart = i % 2 === 0 ? topIn : topOut;
+          const nxPt = nst.x + nst.nx * nextOff;
+          const nzPt = nst.z + nst.nz * nextOff;
+          const nextEnd = new THREE.Vector3(
+            nxPt,
+            this.terrain.getHeight(nxPt, nzPt) + 4.5,
+            nzPt,
+          );
+          const diagSteps = 6;
+          let prevD = nextStart;
+          for (let k = 1; k <= diagSteps; k++) {
+            const t = k / diagSteps;
+            const pt = new THREE.Vector3().lerpVectors(nextStart, nextEnd, t);
+            pt.y -= Math.sin(t * Math.PI) * 0.58;
+            canalIronParts.push(makeBeam(prevD, pt, 0.035, 0.035));
+            if (k < diagSteps) bulbPositions.push(pt.clone().add(new THREE.Vector3(0, -0.12, 0)));
+            prevD = pt;
+          }
+        }
+      }
+
+      if (bulbPositions.length > 0) {
+        const bulbGeo = new THREE.SphereGeometry(0.16, 6, 5);
+        const bulbInst = new THREE.InstancedMesh(bulbGeo, this.warmLanternMat, bulbPositions.length);
+        const d = new THREE.Object3D();
+        bulbPositions.forEach((p, idx) => {
+          d.position.copy(p);
+          d.updateMatrix();
+          bulbInst.setMatrixAt(idx, d.matrix);
+        });
+        bulbInst.instanceMatrix.needsUpdate = true;
+        this.root.add(bulbInst);
+        this.disposables.push(bulbGeo, bulbInst);
+      }
+    }
+
+    // Flush merged canal ironwork (mooring bollards + Griffintown bistro posts & cables)
+    const ironGeo = mergeGeometries(canalIronParts);
+    this.root.add(new THREE.Mesh(ironGeo, darkIronMat));
+    this.disposables.push(ironGeo);
+  }
+
+  /**
+   * 9. Montreal — "La ville aux cent clochers" (5 Iconic Sculpted Churches over exact Overture footprints):
+   * - Notre-Dame Basilica (919.9, 58.8) — twin 69m Gothic towers, Rose Window, cobalt/gold triple portals
+   * - Mary, Queen of the World Cathedral (-22.9, 644.5) — 77m verdigris-copper St. Peter's dome & portico
+   * - Christ Church Cathedral (-166.7, 138.6) — 70m verdigris-copper Gothic needle spire & lancet windows
+   * - St. Patrick's Basilica (239.3, 160.3) — 69m emerald-copper steeple & limestone clock tower
+   * - Saint-Jean-Baptiste Church (-827.8, -1763.2) — Baroque-Revival twin 54m copper-domed bell towers
+   */
+  private buildMontrealChurches(): void {
+    const greystoneMat = new THREE.MeshStandardMaterial({
+      color: 0xb7b1a4,
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    const warmLimestoneMat = new THREE.MeshStandardMaterial({
+      color: 0xd4cec1,
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+    const verdigrisCopperMat = new THREE.MeshStandardMaterial({
+      color: 0x478a78,
+      roughness: 0.44,
+      metalness: 0.36,
+    });
+    const emeraldCopperMat = new THREE.MeshStandardMaterial({
+      color: 0x3a8a68,
+      roughness: 0.42,
+      metalness: 0.38,
+    });
+    const slateRoofMat = new THREE.MeshStandardMaterial({
+      color: 0x3b424c,
+      roughness: 0.78,
+      metalness: 0.14,
+    });
+    const darkLouverMat = new THREE.MeshStandardMaterial({
+      color: 0x1d222a,
+      roughness: 0.82,
+      metalness: 0.18,
+    });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xf0c24b,
+      emissive: 0x996d1a,
+      emissiveIntensity: 0.25,
+      roughness: 0.26,
+      metalness: 0.85,
+    });
+
+    const roseTex = createRoseWindowTexture();
+    const roseMat = this.stainedGlassMat.clone();
+    roseMat.map = roseTex;
+    roseMat.emissiveMap = roseTex;
+    roseMat.color.setHex(0xffffff);
+    roseMat.emissive.setHex(0xffc978);
+    this.twilightGlowMats.push({ mat: roseMat, base: 0.35, boost: 1.75 });
+
+    const gothicClockTex = createClockFaceTexture(false);
+    const gothicClockMat = this.clockGlowMat.clone();
+    gothicClockMat.map = gothicClockTex;
+    gothicClockMat.emissiveMap = gothicClockTex;
+    this.twilightGlowMats.push({ mat: gothicClockMat, base: 0.28, boost: 1.45 });
+
+    this.disposables.push(
+      greystoneMat,
+      warmLimestoneMat,
+      verdigrisCopperMat,
+      emeraldCopperMat,
+      slateRoofMat,
+      darkLouverMat,
+      goldMat,
+      roseTex,
+      roseMat,
+      gothicClockTex,
+      gothicClockMat,
+    );
+
+    const addCross = (parts: THREE.BufferGeometry[], x: number, y: number, z: number, h: number): void => {
+      const mast = new THREE.BoxGeometry(h * 0.14, h, h * 0.14);
+      mast.translate(x, y + h * 0.5, z);
+      parts.push(mast);
+      const arm = new THREE.BoxGeometry(h * 0.62, h * 0.14, h * 0.14);
+      arm.translate(x, y + h * 0.72, z);
+      parts.push(arm);
+    };
+
+    // 9a. Notre-Dame Basilica (919.9, 58.8) — existing Overture nave h=24m, facing NW toward Place d'Armes
+    {
+      const nx = 919.9;
+      const nz = 58.8;
+      const ny = this.terrain.getHeight(nx, nz);
+      const grp = new THREE.Group();
+      grp.position.set(nx, ny, nz);
+      // Local +Z faces WNW/NW straight toward Place d'Armes & Rue Notre-Dame Ouest
+      grp.rotation.y = -2.03;
+
+      const stoneParts: THREE.BufferGeometry[] = [];
+      const louverParts: THREE.BufferGeometry[] = [];
+      const slateParts: THREE.BufferGeometry[] = [];
+      const portalParts: THREE.BufferGeometry[] = [];
+      const goldParts: THREE.BufferGeometry[] = [];
+      const facadeZ = 34.0;
+
+      // Twin soaring 69m neo-Gothic towers: Persévérance (west) & Tempérance (east), spaced ±15m
+      for (const side of [-1, 1]) {
+        const tx = side * 15.0;
+        // Stage 1: heavy buttressed limestone base (0..38m)
+        const s1 = new THREE.BoxGeometry(11.8, 38, 11.8);
+        s1.translate(tx, 19, facadeZ);
+        stoneParts.push(s1);
+
+        // Stage 2: slightly recessed mid-belfry (38..53m)
+        const s2 = new THREE.BoxGeometry(10.6, 15, 10.6);
+        s2.translate(tx, 45.5, facadeZ);
+        stoneParts.push(s2);
+
+        // Stage 3: upper Gothic bell chamber (53..63.5m) + crenellated stone cornice
+        const s3 = new THREE.BoxGeometry(9.6, 10.5, 9.6);
+        s3.translate(tx, 58.25, facadeZ);
+        stoneParts.push(s3);
+
+        const parapet = new THREE.BoxGeometry(10.4, 1.8, 10.4);
+        parapet.translate(tx, 63.8, facadeZ);
+        stoneParts.push(parapet);
+
+        // Octagonal rooftop turret cap reaching ~67.5m + golden cross to 69m
+        const cap = new THREE.CylinderGeometry(3.2, 3.6, 3.2, 8);
+        cap.translate(tx, 65.8, facadeZ);
+        stoneParts.push(cap);
+        addCross(goldParts, tx, 67.2, facadeZ, 2.2);
+
+        // 4 pointed Gothic corner pinnacles crowning each tower + vertical corner buttresses
+        for (const cx of [-1, 1]) {
+          for (const cz of [-1, 1]) {
+            const butt = new THREE.BoxGeometry(1.7, 63.5, 1.7);
+            butt.translate(tx + cx * 5.2, 31.75, facadeZ + cz * 5.2);
+            stoneParts.push(butt);
+
+            const pinnBase = new THREE.BoxGeometry(1.4, 3.0, 1.4);
+            pinnBase.translate(tx + cx * 4.5, 65.4, facadeZ + cz * 4.5);
+            stoneParts.push(pinnBase);
+
+            const pinnSpire = new THREE.ConeGeometry(0.95, 3.6, 4);
+            pinnSpire.rotateY(Math.PI / 4);
+            pinnSpire.translate(tx + cx * 4.5, 68.5, facadeZ + cz * 4.5);
+            stoneParts.push(pinnSpire);
+          }
+        }
+
+        // Recessed dark Gothic arched belfry louvers on all 4 sides of stages 2 & 3
+        for (let f = 0; f < 4; f++) {
+          const ang = (f * Math.PI) / 2;
+          const rMid = 5.38;
+          const rTop = 4.88;
+          for (const bx of [-2.0, 2.0]) {
+            const lMid = new THREE.BoxGeometry(2.2, 9.5, 0.35);
+            lMid.translate(bx, 45.5, rMid);
+            lMid.rotateY(ang);
+            lMid.translate(tx, 0, facadeZ);
+            louverParts.push(lMid);
+          }
+          const lTop = new THREE.BoxGeometry(3.8, 6.8, 0.35);
+          lTop.translate(0, 58.2, rTop);
+          lTop.rotateY(ang);
+          lTop.translate(tx, 0, facadeZ);
+          louverParts.push(lTop);
+        }
+      }
+
+      // Central Gothic connecting bay & gable linking Persévérance and Tempérance (y = 0..40m)
+      const centerWall = new THREE.BoxGeometry(20.0, 36.0, 9.6);
+      centerWall.translate(0, 18.0, facadeZ - 0.8);
+      stoneParts.push(centerWall);
+
+      const gableShape = new THREE.Shape();
+      gableShape.moveTo(-10.2, 0);
+      gableShape.lineTo(10.2, 0);
+      gableShape.lineTo(0, 8.2);
+      gableShape.closePath();
+      const gable = new THREE.ExtrudeGeometry(gableShape, { depth: 3.4, bevelEnabled: false });
+      gable.translate(0, 35.8, facadeZ - 1.2);
+      stoneParts.push(gable);
+      // Iconic rooftop golden cross crowning the central Gothic gable!
+      addCross(goldParts, 0, 43.8, facadeZ + 0.5, 3.8);
+
+      // Pitched slate Gothic nave roof rising above existing 24m Overture nave
+      const roofShape = new THREE.Shape();
+      roofShape.moveTo(-18.5, 0);
+      roofShape.lineTo(18.5, 0);
+      roofShape.lineTo(0, 11.5);
+      roofShape.closePath();
+      const naveRoof = new THREE.ExtrudeGeometry(roofShape, { depth: 66, bevelEnabled: false });
+      naveRoof.translate(0, 23.8, facadeZ - 67.5);
+      slateParts.push(naveRoof);
+
+      // Three pointed Gothic arch portals with cobalt-blue/gold interior glow at street level!
+      for (const px of [-6.4, 0, 6.4]) {
+        const portalW = px === 0 ? 5.2 : 4.2;
+        const portalH = px === 0 ? 11.4 : 10.2;
+        const archShape = new THREE.Shape();
+        archShape.moveTo(-portalW * 0.5, 0);
+        archShape.lineTo(portalW * 0.5, 0);
+        archShape.lineTo(portalW * 0.5, portalH * 0.65);
+        archShape.quadraticCurveTo(portalW * 0.45, portalH * 0.9, 0, portalH);
+        archShape.quadraticCurveTo(-portalW * 0.45, portalH * 0.9, -portalW * 0.5, portalH * 0.65);
+        archShape.closePath();
+        const portal = new THREE.ExtrudeGeometry(archShape, { depth: 1.4, bevelEnabled: false });
+        portal.translate(px, 0.2, facadeZ + 3.4);
+        portalParts.push(portal);
+
+        // Pointed Gothic gablet trim & golden accent framing each portal
+        const goldRim = new THREE.BoxGeometry(portalW * 0.35, 0.5, 0.5);
+        goldRim.translate(px, portalH + 0.6, facadeZ + 4.8);
+        goldParts.push(goldRim);
+      }
+
+      // Glowing stained-glass Rose Window centered above the triple Gothic portals
+      const roseGeo = new THREE.CircleGeometry(4.4, 28);
+      roseGeo.translate(0, 25.5, facadeZ + 4.3);
+      const roseMesh = new THREE.Mesh(roseGeo, roseMat);
+      grp.add(roseMesh);
+
+      const sGeo = mergeGeometries(stoneParts);
+      const lGeo = mergeGeometries(louverParts);
+      const slGeo = mergeGeometries(slateParts);
+      const pGeo = mergeGeometries(portalParts);
+      const gGeo = mergeGeometries(goldParts);
+      grp.add(
+        new THREE.Mesh(sGeo, greystoneMat),
+        new THREE.Mesh(lGeo, darkLouverMat),
+        new THREE.Mesh(slGeo, slateRoofMat),
+        new THREE.Mesh(pGeo, this.notreDamePortalMat),
+        new THREE.Mesh(gGeo, goldMat),
+      );
+      this.root.add(grp);
+      this.disposables.push(sGeo, lGeo, slGeo, pGeo, gGeo, roseGeo);
+    }
+
+    // 9b. Mary, Queen of the World Cathedral (-22.9, 644.5) — 77m oxidized verdigris-copper St. Peter's dome
+    {
+      const mx = -22.9;
+      const mz = 644.5;
+      const my = this.terrain.getHeight(mx, mz);
+      const grp = new THREE.Group();
+      grp.position.set(mx, my, mz);
+      // Local +Z faces René-Lévesque / Dorchester Square
+      grp.rotation.y = -2.54;
+
+      const stoneParts: THREE.BufferGeometry[] = [];
+      const winParts: THREE.BufferGeometry[] = [];
+      const copperParts: THREE.BufferGeometry[] = [];
+      const goldParts: THREE.BufferGeometry[] = [];
+
+      // Classical octagonal plinth + cylindrical drum cleanly enveloping the Overture 63m white core (r=12.4m -> r=14.0m)
+      const plinth = new THREE.CylinderGeometry(15.2, 15.6, 4.5, 16);
+      plinth.translate(0, 34.5, 0);
+      stoneParts.push(plinth);
+
+      const drum = new THREE.CylinderGeometry(14.0, 14.3, 18.5, 28);
+      drum.translate(0, 45.8, 0);
+      stoneParts.push(drum);
+
+      const drumCornice = new THREE.CylinderGeometry(15.1, 14.4, 2.2, 28);
+      drumCornice.translate(0, 55.6, 0);
+      stoneParts.push(drumCornice);
+
+      // 16 paired Corinthian buttress pilasters & recessed dark arched windows ringing the drum
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2;
+        const pil = new THREE.BoxGeometry(1.35, 17.5, 1.8);
+        pil.rotateY(-ang);
+        pil.translate(Math.cos(ang) * 14.35, 45.8, Math.sin(ang) * 14.35);
+        stoneParts.push(pil);
+
+        const midAng = ((i + 0.5) / 16) * Math.PI * 2;
+        const win = new THREE.BoxGeometry(1.9, 9.2, 0.5);
+        win.rotateY(-midAng + Math.PI / 2);
+        win.translate(Math.cos(midAng) * 14.12, 46.2, Math.sin(midAng) * 14.12);
+        winParts.push(win);
+      }
+
+      // Iconic scaled St. Peter's oxidized verdigris-copper dome rising from y=56m cleanly past 75m (apex ~77m)
+      const dome = new THREE.SphereGeometry(13.8, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52);
+      dome.scale(1, 20.5 / 13.8, 1);
+      dome.translate(0, 56.2, 0);
+      copperParts.push(dome);
+
+      // 16 raised sculptural copper ribs curving up the dome
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2;
+        for (let s = 0; s < 5; s++) {
+          const p0 = (s / 5) * Math.PI * 0.48;
+          const p1 = ((s + 1) / 5) * Math.PI * 0.48;
+          const v0 = new THREE.Vector3(
+            Math.cos(ang) * Math.cos(p0) * 14.0,
+            56.2 + Math.sin(p0) * 20.7,
+            Math.sin(ang) * Math.cos(p0) * 14.0,
+          );
+          const v1 = new THREE.Vector3(
+            Math.cos(ang) * Math.cos(p1) * 14.0,
+            56.2 + Math.sin(p1) * 20.7,
+            Math.sin(ang) * Math.cos(p1) * 14.0,
+          );
+          copperParts.push(makeBeam(v0, v1, 0.42, 0.42));
+        }
+      }
+
+      // Gilded classical lantern cupola (enveloping Overture 77m top core) + golden orb & cross!
+      const lanternBase = new THREE.CylinderGeometry(3.7, 4.1, 6.2, 14);
+      lanternBase.translate(0, 77.6, 0);
+      stoneParts.push(lanternBase);
+
+      const lanternRoof = new THREE.ConeGeometry(3.8, 3.2, 14);
+      lanternRoof.translate(0, 82.2, 0);
+      goldParts.push(lanternRoof);
+
+      const orb = new THREE.SphereGeometry(1.15, 10, 8);
+      orb.translate(0, 84.3, 0);
+      goldParts.push(orb);
+      addCross(goldParts, 0, 85.1, 0, 4.4);
+
+      // Neoclassical front portico colonnade + pediment facing René-Lévesque / Dorchester Square
+      const porticoZ = 34.0;
+      const porticoEntab = new THREE.BoxGeometry(28, 3.6, 8.5);
+      porticoEntab.translate(0, 21.5, porticoZ);
+      stoneParts.push(porticoEntab);
+
+      const pedShape = new THREE.Shape();
+      pedShape.moveTo(-14.5, 0);
+      pedShape.lineTo(14.5, 0);
+      pedShape.lineTo(0, 6.4);
+      pedShape.closePath();
+      const pediment = new THREE.ExtrudeGeometry(pedShape, { depth: 7.4, bevelEnabled: false });
+      pediment.translate(0, 23.2, porticoZ - 3.7);
+      stoneParts.push(pediment);
+
+      for (let i = 0; i < 6; i++) {
+        const cx = -11.0 + i * 4.4;
+        const col = new THREE.CylinderGeometry(0.95, 1.1, 19.8, 10);
+        col.translate(cx, 9.9, porticoZ + 2.8);
+        stoneParts.push(col);
+      }
+      // Subtle silhouette of the iconic rooftop patron-saint statues crowning the parapet
+      for (let i = -3; i <= 3; i++) {
+        const statue = new THREE.CylinderGeometry(0.42, 0.55, 3.4, 6);
+        statue.translate(i * 3.8, 25.0 + (i === 0 ? 5.6 : 0), porticoZ + 3.4);
+        stoneParts.push(statue);
+      }
+
+      const sGeo = mergeGeometries(stoneParts);
+      const wGeo = mergeGeometries(winParts);
+      const cGeo = mergeGeometries(copperParts);
+      const gGeo = mergeGeometries(goldParts);
+      grp.add(
+        new THREE.Mesh(sGeo, warmLimestoneMat),
+        new THREE.Mesh(wGeo, darkLouverMat),
+        new THREE.Mesh(cGeo, verdigrisCopperMat),
+        new THREE.Mesh(gGeo, goldMat),
+      );
+      this.root.add(grp);
+      this.disposables.push(sGeo, wGeo, cGeo, gGeo);
+    }
+
+    // 9c. Christ Church Cathedral (-166.7, 138.6) — 70m oxidized verdigris-copper Gothic needle spire!
+    {
+      const cx = -166.7;
+      const cz = 138.6;
+      const cy = this.terrain.getHeight(cx, cz);
+      const grp = new THREE.Group();
+      grp.position.set(cx, cy, cz);
+      grp.rotation.y = -0.599;
+
+      const stoneParts: THREE.BufferGeometry[] = [];
+      const copperParts: THREE.BufferGeometry[] = [];
+      const slateParts: THREE.BufferGeometry[] = [];
+      const glassParts: THREE.BufferGeometry[] = [];
+      const goldParts: THREE.BufferGeometry[] = [];
+
+      // Steep Gothic slate nave & transept roofs crowning the 12.5m Overture cruciform base
+      const roofShape = new THREE.Shape();
+      roofShape.moveTo(-9.6, 0);
+      roofShape.lineTo(9.6, 0);
+      roofShape.lineTo(0, 11.2);
+      roofShape.closePath();
+      const naveRoof = new THREE.ExtrudeGeometry(roofShape, { depth: 46, bevelEnabled: false });
+      naveRoof.translate(0, 12.2, -23);
+      slateParts.push(naveRoof);
+
+      const transeptRoof = new THREE.ExtrudeGeometry(roofShape, { depth: 32, bevelEnabled: false });
+      transeptRoof.rotateY(Math.PI / 2);
+      transeptRoof.translate(-16, 12.2, 0);
+      slateParts.push(transeptRoof);
+
+      // Central Gothic limestone crossing tower rising cleanly from ground to 35m
+      const towerLower = new THREE.BoxGeometry(11.4, 24.5, 11.4);
+      towerLower.translate(0, 12.25, 0);
+      stoneParts.push(towerLower);
+
+      const towerBelfry = new THREE.BoxGeometry(10.0, 11.5, 10.0);
+      towerBelfry.translate(0, 29.8, 0);
+      stoneParts.push(towerBelfry);
+
+      // 4 Gothic corner buttresses & spirelet pinnacles framing the base of the needle spire
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const butt = new THREE.BoxGeometry(1.5, 35.5, 1.5);
+          butt.translate(sx * 4.8, 17.75, sz * 4.8);
+          stoneParts.push(butt);
+
+          const pin = new THREE.ConeGeometry(1.05, 5.8, 4);
+          pin.rotateY(Math.PI / 4);
+          pin.translate(sx * 4.6, 38.4, sz * 4.6);
+          stoneParts.push(pin);
+        }
+      }
+
+      // Glowing Gothic lancet stained-glass windows on all 4 sides of the tower + gable ends
+      for (let f = 0; f < 4; f++) {
+        const ang = (f * Math.PI) / 2;
+        for (const wx of [-1.8, 1.8]) {
+          const lancet = new THREE.BoxGeometry(1.45, 7.2, 0.35);
+          lancet.translate(wx, 29.5, 5.08);
+          lancet.rotateY(ang);
+          glassParts.push(lancet);
+        }
+      }
+      for (const gz of [-23.1, 23.1]) {
+        const gw = new THREE.BoxGeometry(4.4, 8.2, 0.35);
+        gw.translate(0, 15.6, gz);
+        glassParts.push(gw);
+      }
+
+      // Unmistakable soaring 70m oxidized verdigris-copper octagonal Gothic needle spire!
+      const spireBase = new THREE.CylinderGeometry(4.2, 4.9, 4.0, 8);
+      spireBase.translate(0, 37.2, 0);
+      copperParts.push(spireBase);
+
+      const needleSpire = new THREE.ConeGeometry(4.25, 31.2, 8);
+      needleSpire.translate(0, 54.6, 0); // Apex reaches 70.2m!
+      copperParts.push(needleSpire);
+      addCross(goldParts, 0, 69.8, 0, 2.8);
+
+      const sGeo = mergeGeometries(stoneParts);
+      const cGeo = mergeGeometries(copperParts);
+      const slGeo = mergeGeometries(slateParts);
+      const glGeo = mergeGeometries(glassParts);
+      const gGeo = mergeGeometries(goldParts);
+      grp.add(
+        new THREE.Mesh(sGeo, greystoneMat),
+        new THREE.Mesh(cGeo, verdigrisCopperMat),
+        new THREE.Mesh(slGeo, slateRoofMat),
+        new THREE.Mesh(glGeo, this.stainedGlassMat),
+        new THREE.Mesh(gGeo, goldMat),
+      );
+      this.root.add(grp);
+      this.disposables.push(sGeo, cGeo, slGeo, glGeo, gGeo);
+    }
+
+    // 9d. St. Patrick's Basilica (239.3, 160.3) — 69m emerald-copper Gothic steeple, clock tower & gable
+    {
+      const sx = 239.3;
+      const sz = 160.3;
+      const sy = this.terrain.getHeight(sx, sz);
+      const grp = new THREE.Group();
+      grp.position.set(sx, sy, sz);
+      grp.rotation.y = 2.724 - Math.PI / 2;
+
+      const stoneParts: THREE.BufferGeometry[] = [];
+      const copperParts: THREE.BufferGeometry[] = [];
+      const glassParts: THREE.BufferGeometry[] = [];
+      const goldParts: THREE.BufferGeometry[] = [];
+
+      // Pointed Gothic gable & steep emerald-patinated nave roof rising over the 15.5m Overture base
+      const gableShape = new THREE.Shape();
+      gableShape.moveTo(-14.5, 0);
+      gableShape.lineTo(14.5, 0);
+      gableShape.lineTo(0, 14.0);
+      gableShape.closePath();
+      const frontGable = new THREE.ExtrudeGeometry(gableShape, { depth: 3.5, bevelEnabled: false });
+      frontGable.translate(0, 15.2, 22.5);
+      stoneParts.push(frontGable);
+
+      const naveRoof = new THREE.ExtrudeGeometry(gableShape, { depth: 50, bevelEnabled: false });
+      naveRoof.translate(0, 15.2, -26.5);
+      copperParts.push(naveRoof);
+
+      // Limestone front Gothic clock tower (y = 0..41m)
+      const towerBase = new THREE.BoxGeometry(11.6, 41.0, 11.6);
+      towerBase.translate(0, 20.5, 22.0);
+      stoneParts.push(towerBase);
+
+      for (const bx of [-1, 1]) {
+        for (const bz of [-1, 1]) {
+          const butt = new THREE.BoxGeometry(1.8, 41.5, 1.8);
+          butt.translate(bx * 5.4, 20.75, 22.0 + bz * 5.4);
+          stoneParts.push(butt);
+          const pinn = new THREE.ConeGeometry(1.15, 5.2, 4);
+          pinn.rotateY(Math.PI / 4);
+          pinn.translate(bx * 5.2, 44.0, 22.0 + bz * 5.2);
+          stoneParts.push(pinn);
+        }
+      }
+
+      // Warm Gothic lancet stained-glass windows on tower front & sides
+      const mainLancet = new THREE.BoxGeometry(3.2, 10.2, 0.4);
+      mainLancet.translate(0, 22.5, 27.95);
+      glassParts.push(mainLancet);
+      for (const side of [-1, 1]) {
+        const sWin = new THREE.BoxGeometry(0.4, 8.2, 2.6);
+        sWin.translate(side * 5.95, 24.5, 22.0);
+        glassParts.push(sWin);
+      }
+
+      // Soaring 69m emerald-copper Gothic steeple + gilded cross
+      const steepleCollar = new THREE.CylinderGeometry(4.4, 5.2, 3.6, 8);
+      steepleCollar.translate(0, 42.6, 22.0);
+      copperParts.push(steepleCollar);
+
+      const steeple = new THREE.ConeGeometry(4.45, 25.0, 8);
+      steeple.translate(0, 56.5, 22.0); // Apex reaches 69.0m!
+      copperParts.push(steeple);
+      addCross(goldParts, 0, 68.8, 22.0, 2.8);
+
+      // 4 glowing tower clock dials at y = 35.8m
+      const clockParts: THREE.BufferGeometry[] = [];
+      for (let f = 0; f < 4; f++) {
+        const ang = (f * Math.PI) / 2;
+        const dial = new THREE.CircleGeometry(2.35, 20);
+        dial.rotateY(ang);
+        dial.translate(Math.sin(ang) * 5.92, 35.8, 22.0 + Math.cos(ang) * 5.92);
+        clockParts.push(dial);
+      }
+
+      const sGeo = mergeGeometries(stoneParts);
+      const cGeo = mergeGeometries(copperParts);
+      const glGeo = mergeGeometries(glassParts);
+      const gGeo = mergeGeometries(goldParts);
+      const clGeo = mergeGeometries(clockParts, true);
+      grp.add(
+        new THREE.Mesh(sGeo, greystoneMat),
+        new THREE.Mesh(cGeo, emeraldCopperMat),
+        new THREE.Mesh(glGeo, this.stainedGlassMat),
+        new THREE.Mesh(gGeo, goldMat),
+        new THREE.Mesh(clGeo, gothicClockMat),
+      );
+      this.root.add(grp);
+      this.disposables.push(sGeo, cGeo, glGeo, gGeo, clGeo);
+    }
+
+    // 9e. Saint-Jean-Baptiste Church (Plateau) (-827.8, -1763.2) — Baroque-Revival twin 54m copper-domed towers + central dome
+    {
+      const jx = -827.8;
+      const jz = -1763.2;
+      const jy = this.terrain.getHeight(jx, jz);
+      const grp = new THREE.Group();
+      grp.position.set(jx, jy, jz);
+      // Local +Z faces NW directly toward Rue Rachel Est
+      grp.rotation.y = -2.145;
+
+      const stoneParts: THREE.BufferGeometry[] = [];
+      const copperParts: THREE.BufferGeometry[] = [];
+      const glassParts: THREE.BufferGeometry[] = [];
+      const goldParts: THREE.BufferGeometry[] = [];
+
+      // Baroque-Revival pedimented frontispiece linking the twin bell towers
+      const frontWall = new THREE.BoxGeometry(28.0, 24.5, 9.0);
+      frontWall.translate(0, 12.25, 22.0);
+      stoneParts.push(frontWall);
+
+      const barPedShape = new THREE.Shape();
+      barPedShape.moveTo(-11.5, 0);
+      barPedShape.lineTo(11.5, 0);
+      barPedShape.lineTo(0, 6.2);
+      barPedShape.closePath();
+      const barPed = new THREE.ExtrudeGeometry(barPedShape, { depth: 3.0, bevelEnabled: false });
+      barPed.translate(0, 24.2, 24.2);
+      stoneParts.push(barPed);
+
+      // Twin 54m Baroque-Revival copper-domed bell towers
+      for (const side of [-1, 1]) {
+        const tx = side * 14.5;
+        const shaft = new THREE.BoxGeometry(9.6, 34.0, 9.6);
+        shaft.translate(tx, 17.0, 22.0);
+        stoneParts.push(shaft);
+
+        const belfry = new THREE.CylinderGeometry(4.2, 4.6, 7.0, 8);
+        belfry.translate(tx, 37.5, 22.0);
+        stoneParts.push(belfry);
+
+        // Baroque ogee verdigris-copper bell dome + lantern cupola peaking at 54m
+        const tDome = new THREE.SphereGeometry(4.5, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56);
+        tDome.scale(1, 7.6 / 4.5, 1);
+        tDome.translate(tx, 41.0, 22.0);
+        copperParts.push(tDome);
+
+        const tLantern = new THREE.CylinderGeometry(1.25, 1.45, 3.2, 8);
+        tLantern.translate(tx, 49.6, 22.0);
+        stoneParts.push(tLantern);
+
+        const tCap = new THREE.ConeGeometry(1.35, 2.4, 8);
+        tCap.translate(tx, 52.4, 22.0);
+        copperParts.push(tCap);
+        addCross(goldParts, tx, 53.4, 22.0, 2.2);
+
+        // Warm lit belfry arch windows
+        const win = new THREE.BoxGeometry(2.2, 5.2, 0.4);
+        win.translate(tx, 37.4, 26.5);
+        glassParts.push(win);
+      }
+
+      // Central Baroque domed sanctuary rising above the 17.7m Plateau nave
+      const sancDrum = new THREE.CylinderGeometry(11.6, 12.2, 12.5, 24);
+      sancDrum.translate(0, 24.0, -4.0);
+      stoneParts.push(sancDrum);
+
+      const sancCornice = new THREE.CylinderGeometry(12.6, 12.0, 1.6, 24);
+      sancCornice.translate(0, 30.8, -4.0);
+      stoneParts.push(sancCornice);
+
+      const sancDome = new THREE.SphereGeometry(11.4, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
+      sancDome.scale(1, 14.0 / 11.4, 1);
+      sancDome.translate(0, 31.4, -4.0);
+      copperParts.push(sancDome);
+
+      const sancLantern = new THREE.CylinderGeometry(2.4, 2.8, 4.2, 10);
+      sancLantern.translate(0, 46.8, -4.0);
+      stoneParts.push(sancLantern);
+      addCross(goldParts, 0, 48.8, -4.0, 3.0);
+
+      // Central warm stained-glass facade rose & arched clerestory glow
+      const frontWin = new THREE.CylinderGeometry(3.2, 3.2, 0.4, 20);
+      frontWin.rotateX(Math.PI / 2);
+      frontWin.translate(0, 18.2, 26.6);
+      glassParts.push(frontWin);
+
+      const sGeo = mergeGeometries(stoneParts);
+      const cGeo = mergeGeometries(copperParts);
+      const glGeo = mergeGeometries(glassParts);
+      const gGeo = mergeGeometries(goldParts);
+      grp.add(
+        new THREE.Mesh(sGeo, warmLimestoneMat),
+        new THREE.Mesh(cGeo, verdigrisCopperMat),
+        new THREE.Mesh(glGeo, this.stainedGlassMat),
+        new THREE.Mesh(gGeo, goldMat),
+      );
+      this.root.add(grp);
+      this.disposables.push(sGeo, cGeo, glGeo, gGeo);
+    }
+  }
+
+  /**
+   * 10. Startup & Computer Vision Conference Venues:
+   * - Palais des congrès de Montréal (624.1, 66.7): iconic multi-colored rainbow stained-glass
+   *   curtain wall (magenta, emerald, cyan, amber, cobalt) + glowing conference marquee banners
+   *   ("ALL IN · AI MONTRÉAL", "COMPUTER VISION & MILA", "STARTUPFEST")
+   * - Old Port Startupfest & Igloofest Waterfront Village (1285, 240): white peak-roofed
+   *   startup festival tents ("The Village") + glowing neon "STARTUPFEST · IGLOOFEST" arch
+   */
+  private buildConferenceHubs(): void {
+    // 10a. Palais des congrès de Montréal (624.1, 66.7)
+    {
+      const px = 624.1;
+      const pz = 66.7;
+      const py = this.terrain.getHeight(px, pz);
+      const grp = new THREE.Group();
+      grp.position.set(px, py, pz);
+      // Long facade parallel to Rue Saint-Antoine (-59.4 deg), facing both Place Riopelle (-Z) & Saint-Antoine (+Z)
+      grp.rotation.y = 1.037;
+
+      const hallW = 70.0;
+      const hallD = 30.0;
+      const hallH = 21.0;
+
+      // Dark architectural core + sleek aluminum curtain-wall roof fascia & vertical mullions
+      const frameParts: THREE.BufferGeometry[] = [];
+      const core = new THREE.BoxGeometry(hallW - 1.2, hallH - 1.0, hallD - 1.6);
+      core.translate(0, hallH * 0.5, 0);
+      frameParts.push(core);
+
+      const roofCanopy = new THREE.BoxGeometry(hallW + 3.4, 1.8, hallD + 3.8);
+      roofCanopy.translate(0, hallH + 0.8, 0);
+      frameParts.push(roofCanopy);
+
+      const lowerPlinth = new THREE.BoxGeometry(hallW + 1.6, 3.2, hallD + 1.6);
+      lowerPlinth.translate(0, 1.6, 0);
+      frameParts.push(lowerPlinth);
+
+      // Curtain-wall vertical mullions & horizontal transoms across both long facades
+      const cols = 20;
+      const rows = 5;
+      const paneW = hallW / cols;
+      const paneH = (hallH - 4.0) / rows;
+
+      for (const side of [-1, 1]) {
+        const fz = side * (hallD * 0.5 + 0.15);
+        for (let c = 0; c <= cols; c++) {
+          const mx = -hallW * 0.5 + c * paneW;
+          const mullion = new THREE.BoxGeometry(0.24, hallH - 3.0, 0.42);
+          mullion.translate(mx, 3.2 + (hallH - 3.0) * 0.5, fz);
+          frameParts.push(mullion);
+        }
+        for (let r = 0; r <= rows; r++) {
+          const my = 3.2 + r * paneH;
+          const transom = new THREE.BoxGeometry(hallW, 0.22, 0.42);
+          transom.translate(0, my, fz);
+          frameParts.push(transom);
+        }
+      }
+
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: 0x252c36,
+        roughness: 0.42,
+        metalness: 0.65,
+      });
+      const frameGeo = mergeGeometries(frameParts);
+      grp.add(new THREE.Mesh(frameGeo, frameMat));
+
+      // Signature technicolor rainbow stained-glass curtain wall panes (Hal Ingberg / Palais des congrès palette)
+      const rainbowPalette = [
+        0xe81e78, // magenta
+        0x16b868, // emerald
+        0x14b8e8, // cyan
+        0xf7a818, // amber
+        0x2262ec, // cobalt
+        0x9b3cf0, // ultraviolet
+        0xf24638, // coral-red
+      ];
+      const glassParts: Array<{ geo: THREE.BufferGeometry; color: number }> = [];
+      for (const side of [-1, 1]) {
+        const gz = side * (hallD * 0.5 + 0.08);
+        for (let c = 0; c < cols; c++) {
+          for (let r = 0; r < rows; r++) {
+            const colorIdx = (c * 3 + r * 2 + (side > 0 ? 1 : 4)) % rainbowPalette.length;
+            const pane = new THREE.BoxGeometry(paneW - 0.24, paneH - 0.22, 0.18);
+            pane.translate(
+              -hallW * 0.5 + (c + 0.5) * paneW,
+              3.2 + (r + 0.5) * paneH,
+              gz,
+            );
+            glassParts.push({ geo: pane, color: rainbowPalette[colorIdx] });
+          }
+        }
+      }
+      // End-wall stained-glass vertical ribbons facing SW/NE
+      for (const end of [-1, 1]) {
+        const ex = end * (hallW * 0.5 + 0.08);
+        for (let k = 0; k < 7; k++) {
+          const pane = new THREE.BoxGeometry(0.18, hallH - 4.4, (hallD - 2) / 7 - 0.25);
+          pane.translate(
+            ex,
+            3.4 + (hallH - 4.4) * 0.5,
+            -(hallD - 2) * 0.5 + (k + 0.5) * ((hallD - 2) / 7),
+          );
+          glassParts.push({ geo: pane, color: rainbowPalette[(k * 2) % rainbowPalette.length] });
+        }
+      }
+
+      const glassGeo = mergeColoredGeometries(glassParts);
+      grp.add(new THREE.Mesh(glassGeo, this.palaisGlassMat));
+
+      // Iconic Palais des congrès hot-pink "Lipstick Forest" sculptural colonnade along the Place Riopelle apron
+      const pinkParts: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 6; i++) {
+        const lx = -25 + i * 10;
+        const trunk = new THREE.CylinderGeometry(0.55, 0.72, 10.5, 10);
+        trunk.translate(lx, 5.25, -(hallD * 0.5 + 3.2));
+        pinkParts.push(trunk);
+      }
+      const pinkGeo = mergeGeometries(pinkParts);
+      const pinkMat = new THREE.MeshStandardMaterial({
+        color: 0xff3b9a,
+        emissive: 0x701040,
+        emissiveIntensity: 0.22,
+        roughness: 0.28,
+        metalness: 0.15,
+      });
+      grp.add(new THREE.Mesh(pinkGeo, pinkMat));
+
+      // 3 crisp canvas-textured glowing conference marquee banners facing both Place Riopelle & Saint-Antoine
+      const bannerConfigs: Array<{
+        x: number;
+        title: string;
+        sub: string;
+        bgTop: string;
+        bgBottom: string;
+        accent: string;
+        glow: string;
+      }> = [
+        {
+          x: -22.5,
+          title: 'ALL IN · AI MONTRÉAL',
+          sub: 'CANADA’S LARGEST AI SUMMIT',
+          bgTop: '#0b1838',
+          bgBottom: '#132d5e',
+          accent: '#18d8ff',
+          glow: '#18d8ff',
+        },
+        {
+          x: 0,
+          title: 'COMPUTER VISION & MILA',
+          sub: 'PALAIS DES CONGRÈS · MONTRÉAL',
+          bgTop: '#1f0d3b',
+          bgBottom: '#3c1466',
+          accent: '#ff3ba7',
+          glow: '#ff52b8',
+        },
+        {
+          x: 22.5,
+          title: 'STARTUPFEST',
+          sub: 'FOUNDERS · INVESTORS · TECH',
+          bgTop: '#2b1218',
+          bgBottom: '#4a1b24',
+          accent: '#ffae2b',
+          glow: '#ff8c2b',
+        },
+      ];
+
+      const bannerGeo = new THREE.PlaneGeometry(20.5, 4.8);
+      for (const cfg of bannerConfigs) {
+        const tex = createBannerTexture(
+          [
+            {
+              text: cfg.title,
+              font: '800 36px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+              color: '#ffffff',
+              glow: cfg.glow,
+              y: 52,
+            },
+            {
+              text: cfg.sub,
+              font: '600 20px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+              color: cfg.accent,
+              y: 96,
+            },
+          ],
+          {
+            width: 512,
+            height: 128,
+            bgTop: cfg.bgTop,
+            bgBottom: cfg.bgBottom,
+            borderColor: cfg.accent,
+            accentStripe: cfg.accent,
+          },
+        );
+        const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+        this.marqueeMats.push(mat);
+
+        const mFront = new THREE.Mesh(bannerGeo, mat);
+        mFront.position.set(cfg.x, hallH + 3.2, hallD * 0.5 + 1.95);
+        const mBack = new THREE.Mesh(bannerGeo, mat);
+        mBack.position.set(cfg.x, hallH + 3.2, -(hallD * 0.5 + 1.95));
+        mBack.rotation.y = Math.PI;
+        grp.add(mFront, mBack);
+        this.disposables.push(tex, mat);
+      }
+
+      this.root.add(grp);
+      this.disposables.push(frameGeo, frameMat, glassGeo, pinkGeo, pinkMat, bannerGeo);
+    }
+
+    // 10b. Old Port Startupfest & Igloofest Waterfront Village (1285, 240)
+    {
+      const vx = 1285;
+      const vz = 240;
+      const vy = this.terrain.getHeight(vx, vz);
+      const grp = new THREE.Group();
+      grp.position.set(vx, vy, vz);
+      // Aligned cleanly with Old Port pier axis (-6.1 deg)
+      grp.rotation.y = 0.106;
+
+      // Crisp white peak-roofed tension-membrane startup festival tents ("The Village") perched cleanly on the 4.3m quay terrace
+      const terraceY = 4.35;
+      const tentParts: THREE.BufferGeometry[] = [];
+      const poleParts: THREE.BufferGeometry[] = [];
+      const flagParts: Array<{ geo: THREE.BufferGeometry; color: number }> = [];
+      const flagColors = [0xff4769, 0x18c4f4, 0xffbe2e, 0x22d18b, 0x9b5de5];
+
+      const tentCoords: Array<[number, number, number]> = [
+        [-22, -4, 7.6],
+        [-12, -4, 7.6],
+        [-2, -4, 9.2], // Main Startupfest Pitch Tent
+        [9, -4, 7.6],
+        [19, -4, 7.6],
+        [-16, 8, 7.2],
+        [-2, 8, 8.2],
+        [12, 8, 7.2],
+      ];
+
+      tentCoords.forEach(([tx, tz, size], i) => {
+        const half = size * 0.5;
+        // High-peak sculptural tension tent roof
+        const peak = new THREE.ConeGeometry(size * 0.72, size * 0.58, 4);
+        peak.rotateY(Math.PI / 4);
+        peak.translate(tx, terraceY + 2.8 + size * 0.29, tz);
+        tentParts.push(peak);
+
+        // Crisp white valance fascia skirt
+        const valance = new THREE.BoxGeometry(size, 0.55, size);
+        valance.translate(tx, terraceY + 2.65, tz);
+        tentParts.push(valance);
+
+        // 4 sleek corner tent poles
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const pole = new THREE.CylinderGeometry(0.11, 0.12, 2.75, 6);
+            pole.translate(tx + sx * (half - 0.18), terraceY + 1.38, tz + sz * (half - 0.18));
+            poleParts.push(pole);
+          }
+        }
+
+        // Colorful festival pennant flag atop each tent peak
+        const mast = new THREE.CylinderGeometry(0.05, 0.05, 1.5, 5);
+        mast.translate(tx, terraceY + 2.8 + size * 0.58 + 0.6, tz);
+        poleParts.push(mast);
+        const pennant = new THREE.BoxGeometry(1.1, 0.52, 0.08);
+        pennant.translate(tx + 0.55, terraceY + 2.8 + size * 0.58 + 1.05, tz);
+        flagParts.push({ geo: pennant, color: flagColors[i % flagColors.length] });
+      });
+
+      const tentMat = new THREE.MeshStandardMaterial({
+        color: 0xf7f9fc,
+        emissive: 0xffe4b8,
+        emissiveIntensity: 0.12,
+        roughness: 0.52,
+      });
+      const poleMat = new THREE.MeshStandardMaterial({
+        color: 0x2f3844,
+        roughness: 0.45,
+        metalness: 0.68,
+      });
+      const flagMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.6,
+      });
+
+      const tGeo = mergeGeometries(tentParts);
+      const pGeo = mergeGeometries(poleParts);
+      const fGeo = mergeColoredGeometries(flagParts);
+      grp.add(
+        new THREE.Mesh(tGeo, tentMat),
+        new THREE.Mesh(pGeo, poleMat),
+        new THREE.Mesh(fGeo, flagMat),
+      );
+
+      // Glowing neon STARTUPFEST · IGLOOFEST illuminated arch on the open Old Port promenade facing the waterfront
+      const archZ = -18.5;
+      const archFrameParts: THREE.BufferGeometry[] = [];
+      const archNeonParts: THREE.BufferGeometry[] = [];
+      for (const side of [-1, 1]) {
+        const leg = new THREE.BoxGeometry(1.1, 10.2, 1.1);
+        leg.translate(side * 9.5, 5.1, archZ);
+        archFrameParts.push(leg);
+
+        const neonStrip = new THREE.BoxGeometry(0.28, 9.6, 1.24);
+        neonStrip.translate(side * 8.95, 5.1, archZ);
+        archNeonParts.push(neonStrip);
+      }
+      const archHeader = new THREE.BoxGeometry(20.4, 3.8, 1.2);
+      archHeader.translate(0, 10.6, archZ);
+      archFrameParts.push(archHeader);
+
+      const topNeon = new THREE.BoxGeometry(20.8, 0.34, 1.38);
+      topNeon.translate(0, 12.6, archZ);
+      archNeonParts.push(topNeon);
+      const botNeon = new THREE.BoxGeometry(20.8, 0.34, 1.38);
+      botNeon.translate(0, 8.6, archZ);
+      archNeonParts.push(botNeon);
+
+      const archFrameGeo = mergeGeometries(archFrameParts);
+      const archNeonGeo = mergeGeometries(archNeonParts);
+      grp.add(
+        new THREE.Mesh(archFrameGeo, poleMat),
+        new THREE.Mesh(archNeonGeo, this.festivalAccentMatB),
+      );
+
+      const sfTex = createBannerTexture(
+        [
+          {
+            text: 'STARTUPFEST · IGLOOFEST',
+            font: '800 36px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#ffffff',
+            glow: '#24e2ff',
+            y: 48,
+          },
+          {
+            text: 'OLD PORT · THE VILLAGE · MONTRÉAL',
+            font: '700 20px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#ffdf6b',
+            y: 92,
+          },
+        ],
+        {
+          width: 512,
+          height: 128,
+          bgTop: '#0c1c3d',
+          bgBottom: '#2b0f47',
+          borderColor: '#24e2ff',
+          accentStripe: '#ff3fa4',
+        },
+      );
+      const sfMat = new THREE.MeshBasicMaterial({ map: sfTex, toneMapped: false });
+      this.marqueeMats.push(sfMat);
+      const sfPlaneGeo = new THREE.PlaneGeometry(18.6, 3.3);
+      const sfFront = new THREE.Mesh(sfPlaneGeo, sfMat);
+      sfFront.position.set(0, 10.6, archZ - 0.66);
+      sfFront.rotation.y = Math.PI;
+      const sfBack = new THREE.Mesh(sfPlaneGeo, sfMat);
+      sfBack.position.set(0, 10.6, archZ + 0.66);
+      grp.add(sfFront, sfBack);
+
+      this.root.add(grp);
+      this.disposables.push(
+        tGeo,
+        pGeo,
+        fGeo,
+        tentMat,
+        poleMat,
+        flagMat,
+        archFrameGeo,
+        archNeonGeo,
+        sfTex,
+        sfMat,
+        sfPlaneGeo,
+      );
+    }
+  }
+
+  /**
+   * 11. Montreal Nightlife, Festivals & Party Hubs:
+   * - Quartier des Spectacles / Place des Festivals (109, -311): 6 sculptural illuminated festival
+   *   arches, outdoor concert stage with glowing "QUARTIER DES SPECTACLES · JAZZ · MURAL" backdrop,
+   *   and animated color-shifting party accent lights
+   * - Boulevard Saint-Laurent ("The Main" Nightlife) along (-468, -944) & Rue Crescent (-648, 789):
+   *   overhead warm amber terrasse festoon string lights (7m+ clearance above buses) + glowing
+   *   neon marquee signs ("ST-LAURENT · LIVE DJ · BAR", "SCHWARTZ'S · DELI", "CRESCENT · PUBS & NIGHTLIFE")
+   */
+  private buildNightlifeDistricts(): void {
+    // 11a. Quartier des Spectacles / Place des Festivals (109, -311)
+    {
+      // Open pedestrian festival plaza right beside Place des Arts at (109, -311)
+      const qx = 152.0;
+      const qz = -308.0;
+      const qy = this.terrain.getHeight(qx, qz);
+      const grp = new THREE.Group();
+      grp.position.set(qx, qy, qz);
+      // Aligned cleanly with Rue Sainte-Catherine Ouest (-58.5 deg)
+      grp.rotation.y = 0.56;
+
+      const whiteArchParts: THREE.BufferGeometry[] = [];
+      const neonA: THREE.BufferGeometry[] = [];
+      const neonB: THREE.BufferGeometry[] = [];
+      const stageTrussParts: THREE.BufferGeometry[] = [];
+
+      // 6 sculptural illuminated white/neon-accented festival arches lining the open plaza
+      for (let i = 0; i < 6; i++) {
+        const az = -30.0 + i * 10.5;
+        const archHalfW = 7.4;
+        const archPeakY = 9.8;
+        const segs = 12;
+
+        for (let s = 0; s < segs; s++) {
+          const a0 = (s / segs) * Math.PI;
+          const a1 = ((s + 1) / segs) * Math.PI;
+          const p0 = new THREE.Vector3(
+            Math.cos(a0) * archHalfW,
+            2.2 + Math.sin(a0) * (archPeakY - 2.2),
+            az,
+          );
+          const p1 = new THREE.Vector3(
+            Math.cos(a1) * archHalfW,
+            2.2 + Math.sin(a1) * (archPeakY - 2.2),
+            az,
+          );
+          whiteArchParts.push(makeBeam(p0, p1, 0.72, 0.92));
+
+          // Glowing animated neon inner & outer light ribbons along every arch
+          const in0 = new THREE.Vector3(
+            Math.cos(a0) * (archHalfW - 0.48),
+            2.2 + Math.sin(a0) * (archPeakY - 2.68),
+            az,
+          );
+          const in1 = new THREE.Vector3(
+            Math.cos(a1) * (archHalfW - 0.48),
+            2.2 + Math.sin(a1) * (archPeakY - 2.68),
+            az,
+          );
+          (i % 2 === 0 ? neonA : neonB).push(makeBeam(in0, in1, 0.24, 0.34));
+        }
+
+        // Sleek illuminated plinth legs
+        for (const side of [-1, 1]) {
+          const leg = new THREE.BoxGeometry(0.95, 2.6, 1.1);
+          leg.translate(side * archHalfW, 1.3, az);
+          whiteArchParts.push(leg);
+        }
+      }
+
+      // Outdoor Festival Stage anchoring the south end of the arch promenade
+      const stageZ = 33.5;
+      const stageDeck = new THREE.BoxGeometry(19.0, 1.5, 11.0);
+      stageDeck.translate(0, 0.75, stageZ);
+      stageTrussParts.push(stageDeck);
+
+      const stageCanopy = new THREE.BoxGeometry(19.6, 1.1, 11.6);
+      stageCanopy.translate(0, 10.6, stageZ);
+      stageTrussParts.push(stageCanopy);
+
+      // Stage rigging towers & speaker line arrays
+      for (const sx of [-9.2, 9.2]) {
+        for (const sz of [-5.0, 5.0]) {
+          const col = new THREE.BoxGeometry(0.65, 10.0, 0.65);
+          col.translate(sx, 5.5, stageZ + sz);
+          stageTrussParts.push(col);
+        }
+        // Hanging festival PA speaker array
+        const spk = new THREE.BoxGeometry(1.4, 3.6, 1.3);
+        spk.translate(sx * 0.88, 7.6, stageZ - 4.4);
+        stageTrussParts.push(spk);
+      }
+
+      // Animated party light bars across the stage canopy & Place des Arts focal rooftop beacon at (109, -311)
+      neonA.push(
+        makeBeam(
+          new THREE.Vector3(-9.4, 10.0, stageZ - 5.9),
+          new THREE.Vector3(9.4, 10.0, stageZ - 5.9),
+          0.32,
+          0.32,
+        ),
+      );
+      neonB.push(
+        makeBeam(
+          new THREE.Vector3(-9.4, 11.2, stageZ - 5.9),
+          new THREE.Vector3(9.4, 11.2, stageZ - 5.9),
+          0.32,
+          0.32,
+        ),
+      );
+
+      const whiteArchMat = new THREE.MeshStandardMaterial({
+        color: 0xf4f7fb,
+        emissive: 0xdbeafe,
+        emissiveIntensity: 0.25,
+        roughness: 0.3,
+        metalness: 0.15,
+      });
+      const stageMat = new THREE.MeshStandardMaterial({
+        color: 0x1d232c,
+        roughness: 0.56,
+        metalness: 0.68,
+      });
+
+      const waGeo = mergeGeometries(whiteArchParts);
+      const naGeo = mergeGeometries(neonA);
+      const nbGeo = mergeGeometries(neonB);
+      const stGeo = mergeGeometries(stageTrussParts);
+      grp.add(
+        new THREE.Mesh(waGeo, whiteArchMat),
+        new THREE.Mesh(naGeo, this.festivalAccentMatA),
+        new THREE.Mesh(nbGeo, this.festivalAccentMatB),
+        new THREE.Mesh(stGeo, stageMat),
+      );
+
+      // Glowing festival stage backdrop: QUARTIER DES SPECTACLES · JAZZ · MURAL
+      const qdsTex = createBannerTexture(
+        [
+          {
+            text: 'QUARTIER DES SPECTACLES',
+            font: '800 34px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#ffffff',
+            glow: '#ff3ea5',
+            y: 52,
+          },
+          {
+            text: 'JAZZ · MURAL · FRANCOFOLIES · LIVE',
+            font: '700 22px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#4de8ff',
+            glow: '#24d8ff',
+            y: 102,
+          },
+        ],
+        {
+          width: 512,
+          height: 160,
+          bgTop: '#16072b',
+          bgBottom: '#2d0c42',
+          borderColor: '#ff3ea5',
+          accentStripe: '#24d8ff',
+        },
+      );
+      const qdsMat = new THREE.MeshBasicMaterial({ map: qdsTex, toneMapped: false });
+      this.marqueeMats.push(qdsMat);
+      const qdsGeo = new THREE.PlaneGeometry(16.8, 6.2);
+      const qdsBack = new THREE.Mesh(qdsGeo, qdsMat);
+      qdsBack.position.set(0, 5.4, stageZ + 4.3);
+      qdsBack.rotation.y = Math.PI;
+      const qdsRear = new THREE.Mesh(qdsGeo, qdsMat);
+      qdsRear.position.set(0, 5.4, stageZ + 5.75);
+      grp.add(qdsBack, qdsRear);
+
+      // Luminous rooftop beacon crown directly at Place des Arts anchor (109, -311)
+      const pdaCrownGeo = new THREE.BoxGeometry(24, 0.7, 0.7);
+      const pdaCrown = new THREE.Mesh(pdaCrownGeo, this.festivalAccentMatA);
+      pdaCrown.position.set(109, this.terrain.getHeight(109, -311) + 15.6, -311);
+      pdaCrown.rotation.y = 0.56;
+      this.root.add(pdaCrown);
+
+      this.root.add(grp);
+      this.disposables.push(
+        waGeo,
+        naGeo,
+        nbGeo,
+        stGeo,
+        whiteArchMat,
+        stageMat,
+        qdsTex,
+        qdsMat,
+        qdsGeo,
+        pdaCrownGeo,
+      );
+    }
+
+    // 11b. Shared overhead street festoon + glowing neon marquee builder (7.2m+ bus clearance!)
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x1f242c,
+      roughness: 0.48,
+      metalness: 0.72,
+    });
+    const festoonIronParts: THREE.BufferGeometry[] = [];
+    const festoonBulbs: THREE.Vector3[] = [];
+    this.disposables.push(poleMat);
+
+    const addFestoonCorridor = (
+      pStart: [number, number],
+      pEnd: [number, number],
+      spanHalfW: number,
+      bayCount: number,
+      clearanceY = 7.6,
+    ): void => {
+      const dx = pEnd[0] - pStart[0];
+      const dz = pEnd[1] - pStart[1];
+      const len = Math.hypot(dx, dz) || 1;
+      const tx = dx / len;
+      const tz = dz / len;
+      const nx = -tz;
+      const nz = tx;
+
+      const leftTops: THREE.Vector3[] = [];
+      const rightTops: THREE.Vector3[] = [];
+
+      for (let i = 0; i <= bayCount; i++) {
+        const t = i / bayCount;
+        const cx = pStart[0] + dx * t;
+        const cz = pStart[1] + dz * t;
+        const lx = cx - nx * spanHalfW;
+        const lz = cz - nz * spanHalfW;
+        const rx = cx + nx * spanHalfW;
+        const rz = cz + nz * spanHalfW;
+        const ly = this.terrain.getHeight(lx, lz);
+        const ry = this.terrain.getHeight(rx, rz);
+        const topY = Math.max(ly, ry) + clearanceY;
+
+        const lBot = new THREE.Vector3(lx, ly, lz);
+        const lTop = new THREE.Vector3(lx, topY, lz);
+        const rBot = new THREE.Vector3(rx, ry, rz);
+        const rTop = new THREE.Vector3(rx, topY, rz);
+
+        festoonIronParts.push(makeBeam(lBot, lTop, 0.16, 0.16));
+        festoonIronParts.push(makeBeam(rBot, rTop, 0.16, 0.16));
+        leftTops.push(lTop);
+        rightTops.push(rTop);
+
+        // Straight transverse catenary strand across the street (lowest sag >= 7.05m above road!)
+        const segs = 6;
+        let prev = lTop;
+        for (let k = 1; k <= segs; k++) {
+          const u = k / segs;
+          const pt = new THREE.Vector3().lerpVectors(lTop, rTop, u);
+          pt.y -= Math.sin(u * Math.PI) * 0.48;
+          festoonIronParts.push(makeBeam(prev, pt, 0.04, 0.04));
+          if (k < segs) festoonBulbs.push(pt.clone().add(new THREE.Vector3(0, -0.14, 0)));
+          prev = pt;
+        }
+      }
+
+      // Criss-cross overhead party festoons between bays
+      for (let i = 0; i < bayCount; i++) {
+        const a = i % 2 === 0 ? leftTops[i] : rightTops[i];
+        const b = i % 2 === 0 ? rightTops[i + 1] : leftTops[i + 1];
+        const segs = 7;
+        let prev = a;
+        for (let k = 1; k <= segs; k++) {
+          const u = k / segs;
+          const pt = new THREE.Vector3().lerpVectors(a, b, u);
+          pt.y -= Math.sin(u * Math.PI) * 0.54;
+          festoonIronParts.push(makeBeam(prev, pt, 0.035, 0.035));
+          if (k < segs) festoonBulbs.push(pt.clone().add(new THREE.Vector3(0, -0.14, 0)));
+          prev = pt;
+        }
+      }
+    };
+
+    const addNeonMarqueeSign = (opts: {
+      x: number;
+      z: number;
+      rotY: number;
+      width: number;
+      height: number;
+      mountY: number;
+      line1: string;
+      line2: string;
+      bgTop: string;
+      bgBottom: string;
+      border: string;
+      textGlow: string;
+      subColor: string;
+    }): void => {
+      const y = this.terrain.getHeight(opts.x, opts.z);
+      const grp = new THREE.Group();
+      grp.position.set(opts.x, y, opts.z);
+      grp.rotation.y = opts.rotY;
+
+      // Double-sided glowing marquee box cleanly mounted above street clearance
+      const boxGeo = new THREE.BoxGeometry(opts.width + 0.4, opts.height + 0.36, 0.42);
+      const box = new THREE.Mesh(boxGeo, poleMat);
+      box.position.y = opts.mountY;
+      grp.add(box);
+
+      // Twin slim support columns framing the marquee cleanly at street edges
+      const legHalf = opts.width * 0.5 + 0.35;
+      const legGeo = new THREE.BoxGeometry(0.24, opts.mountY + opts.height * 0.45, 0.24);
+      const legL = new THREE.Mesh(legGeo, poleMat);
+      legL.position.set(-legHalf, (opts.mountY + opts.height * 0.45) * 0.5, 0);
+      const legR = new THREE.Mesh(legGeo, poleMat);
+      legR.position.set(legHalf, (opts.mountY + opts.height * 0.45) * 0.5, 0);
+      grp.add(legL, legR);
+
+      const tex = createBannerTexture(
+        [
+          {
+            text: opts.line1,
+            font: '800 40px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#fff8ec',
+            glow: opts.textGlow,
+            y: 48,
+          },
+          {
+            text: opts.line2,
+            font: '700 22px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: opts.subColor,
+            y: 94,
+          },
+        ],
+        {
+          width: 512,
+          height: 128,
+          bgTop: opts.bgTop,
+          bgBottom: opts.bgBottom,
+          borderColor: opts.border,
+          accentStripe: opts.border,
+        },
+      );
+      const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+      this.marqueeMats.push(mat);
+
+      const planeGeo = new THREE.PlaneGeometry(opts.width, opts.height);
+      const front = new THREE.Mesh(planeGeo, mat);
+      front.position.set(0, opts.mountY, 0.24);
+      const back = new THREE.Mesh(planeGeo, mat);
+      back.position.set(0, opts.mountY, -0.24);
+      back.rotation.y = Math.PI;
+      grp.add(front, back);
+
+      this.root.add(grp);
+      this.disposables.push(boxGeo, legGeo, tex, mat, planeGeo);
+    };
+
+    // Boulevard Saint-Laurent ("The Main" Nightlife) along (-468, -944) + adjacent Rue Clark / Boul. St-Laurent block
+    addFestoonCorridor([-495, -994], [-405, -936], 6.4, 6, 7.6);
+    addFestoonCorridor([-365, -994], [-465, -1059], 6.8, 6, 7.7);
+
+    // ST-LAURENT · LIVE DJ · BAR glowing neon marquee overhead portal
+    addNeonMarqueeSign({
+      x: -453.4,
+      z: -967.2,
+      rotY: 0.99,
+      width: 11.4,
+      height: 2.6,
+      mountY: 8.6,
+      line1: 'ST-LAURENT · LIVE DJ · BAR',
+      line2: 'THE MAIN · TERRASSES & CLUBS',
+      bgTop: '#1a092b',
+      bgBottom: '#35104a',
+      border: '#ff3fa4',
+      textGlow: '#ff3fa4',
+      subColor: '#4be3ff',
+    });
+
+    // SCHWARTZ'S · DELI iconic red/gold neon marquee on Boulevard Saint-Laurent
+    addNeonMarqueeSign({
+      x: -414.6,
+      z: -1026.5,
+      rotY: 0.99,
+      width: 11.8,
+      height: 2.7,
+      mountY: 8.7,
+      line1: "SCHWARTZ'S · DELI",
+      line2: 'SMOKED MEAT · BOUL. SAINT-LAURENT · 1928',
+      bgTop: '#36090b',
+      bgBottom: '#5e1116',
+      border: '#ffbe33',
+      textGlow: '#ff3b30',
+      subColor: '#ffe07a',
+    });
+
+    // Rue Crescent (Downtown Nightlife) along (-648, 789) -> exact Rue Crescent centerline (-726, 782) to (-612, 861)
+    addFestoonCorridor([-726, 782], [-612, 861], 6.6, 8, 7.6);
+
+    // CRESCENT · PUBS & NIGHTLIFE glowing neon portal right over Rue Crescent near (-648, 789)
+    addNeonMarqueeSign({
+      x: -670.0,
+      z: 820.7,
+      rotY: 0.965,
+      width: 11.8,
+      height: 2.65,
+      mountY: 8.6,
+      line1: 'CRESCENT · PUBS & NIGHTLIFE',
+      line2: 'DOWNTOWN · TERRASSES · LIVE MUSIC',
+      bgTop: '#0d1e2b',
+      bgBottom: '#1a384d',
+      border: '#ffb838',
+      textGlow: '#ffae2b',
+      subColor: '#72ebff',
+    });
+
+    const fIronGeo = mergeGeometries(festoonIronParts);
+    this.root.add(new THREE.Mesh(fIronGeo, poleMat));
+    this.disposables.push(fIronGeo);
+
+    if (festoonBulbs.length > 0) {
+      const fBulbGeo = new THREE.SphereGeometry(0.18, 6, 5);
+      const fBulbInst = new THREE.InstancedMesh(fBulbGeo, this.warmLanternMat, festoonBulbs.length);
+      const d = new THREE.Object3D();
+      festoonBulbs.forEach((p, idx) => {
+        d.position.copy(p);
+        d.updateMatrix();
+        fBulbInst.setMatrixAt(idx, d.matrix);
+      });
+      fBulbInst.instanceMatrix.needsUpdate = true;
+      this.root.add(fBulbInst);
+      this.disposables.push(fBulbGeo, fBulbInst);
+    }
+  }
+
+  /**
+   * 12. Playful Montreal street potholes ("nids-de-poule") you can bunny-hop (Space) over!
+   */
+  private buildMontrealPotholes(): void {
+    const spots: [number, number][] = [
+      // Right along Avenue McGill College (~35m ahead of Downtown spawn!)
+      [-230.5, 341.0],
+      [-262.0, 319.5],
+      // Rue Sainte-Catherine Ouest
+      [-156.0, 226.0],
+      // Boulevard Saint-Laurent MURAL corridor
+      [-255.0, -922.0],
+      [-298.0, -948.0],
+      // Old Montreal Rue Notre-Dame
+      [712.0, 340.0],
+      // Plateau Avenue du Mont-Royal (between Café Rico & Mr. Chou!)
+      [-825.0, -2632.0],
+      [-796.0, -2674.0],
+    ];
+
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = 128;
+    pCanvas.height = 128;
+    const pctx = pCanvas.getContext('2d')!;
+    // Cracked asphalt outer halo
+    pctx.strokeStyle = 'rgba(20, 24, 30, 0.72)';
+    pctx.lineWidth = 3;
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4 + 0.2;
+      pctx.beginPath();
+      pctx.moveTo(64, 64);
+      pctx.lineTo(64 + Math.cos(a) * 56, 64 + Math.sin(a) * 52);
+      pctx.stroke();
+    }
+    // Irregular recessed asphalt pit
+    const grad = pctx.createRadialGradient(64, 64, 8, 64, 64, 42);
+    grad.addColorStop(0, 'rgba(12, 15, 20, 0.94)');
+    grad.addColorStop(0.68, 'rgba(28, 32, 38, 0.88)');
+    grad.addColorStop(0.85, 'rgba(130, 134, 140, 0.55)');
+    grad.addColorStop(1, 'rgba(130, 134, 140, 0)');
+    pctx.fillStyle = grad;
+    pctx.beginPath();
+    pctx.ellipse(64, 64, 46, 36, 0.2, 0, Math.PI * 2);
+    pctx.fill();
+
+    const pTex = new THREE.CanvasTexture(pCanvas);
+    pTex.colorSpace = THREE.SRGBColorSpace;
+    const pMat = new THREE.MeshBasicMaterial({
+      map: pTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+    });
+    const pGeo = new THREE.PlaneGeometry(2.6, 2.1);
+    pGeo.rotateX(-Math.PI / 2);
+
+    spots.forEach(([x, z], idx) => {
+      // Canonical curb stack: road +0.10, potholes +0.14, REV +0.15, sidewalks +0.18
+      const y = this.terrain.getHeight(x, z) + 0.14;
+      const m = new THREE.Mesh(pGeo, pMat);
+      m.position.set(x, y, z);
+      m.rotation.y = idx * 0.85;
+      this.root.add(m);
+      this.potholes.push({ id: `ph-${idx}`, x, z, radius: 1.45, cooldownUntil: 0 });
+    });
+
+    this.disposables.push(pTex, pMat, pGeo);
+  }
+
+  /**
+   * Optional weather sync for Saint Joseph's Oratory hillside skirt.
+   */
+  setSnowFactor(snowFactor: number): void {
+    const t = Math.max(0, Math.min(1, snowFactor * 0.85));
+    this.oratoryHillMat.color
+      .copy(MontrealLandmarks.ORATORY_HILL_GREEN)
+      .lerp(MontrealLandmarks.ORATORY_HILL_SNOW, t);
+    this.canalParkMat.color
+      .copy(MontrealLandmarks.CANAL_PARK_GREEN)
+      .lerp(MontrealLandmarks.CANAL_PARK_SNOW, t);
+  }
+
+  /**
+   * Check whether the rider just rolled into a Montreal pothole or cleanly bunny-hopped over it!
+   */
+  checkPothole(
+    riderX: number,
+    riderZ: number,
+    hopY: number,
+    speedMs: number,
+    now: number,
+  ): 'hit' | 'hopped' | null {
+    if (speedMs < 1.8) return null;
+    for (const p of this.potholes) {
+      if (now < p.cooldownUntil) continue;
+      if (Math.hypot(riderX - p.x, riderZ - p.z) < p.radius) {
+        p.cooldownUntil = now + 5000;
+        return hopY >= 0.18 ? 'hopped' : 'hit';
+      }
+    }
+    return null;
+  }
+
+  update(dt: number, twilightFactor: number): void {
+    this.elapsed += dt;
+
+    // Slow majestic 18-second full rotation of Place Ville Marie's rooftop searchlight
+    this.pvmBeaconGroup.rotation.y += dt * 0.35;
+    this.pvmBeamMat.opacity = 0.08 + twilightFactor * 0.24;
+    this.crossMat.emissiveIntensity = 0.85 + twilightFactor * 0.9;
+    // Farine Five Roses bright crimson neon boost at dusk/night
+    const neonBoost = 0.95 + twilightFactor * 0.55;
+    this.fiveRosesMat.color.setRGB(neonBoost, neonBoost * 0.96, neonBoost * 0.96);
+    // Saint Joseph's Oratory lantern cupola + Jacques-Cartier Bridge "Living Connections" LEDs
+    this.oratoryLanternMat.emissiveIntensity = 0.25 + twilightFactor * 1.45;
+    this.bridgeLedMat.emissiveIntensity = 0.08 + twilightFactor * 1.35;
+
+    // Shimmering Lachine Canal turquoise Fresnel ripple scroll & twilight tone
+    this.canalWaterRippleTex.offset.y -= dt * 0.045;
+    this.canalWaterRippleTex.offset.x += dt * 0.012;
+    this.canalWaterMat.color
+      .copy(MontrealLandmarks.CANAL_WATER_DAY)
+      .lerp(MontrealLandmarks.CANAL_WATER_NIGHT, twilightFactor * 0.82);
+    this.canalWaterMat.emissive
+      .copy(MontrealLandmarks.CANAL_WATER_EMISSIVE_DAY)
+      .lerp(MontrealLandmarks.CANAL_WATER_EMISSIVE_NIGHT, twilightFactor);
+    this.canalWaterMat.emissiveIntensity = 0.34 + twilightFactor * 0.24 + Math.sin(this.elapsed * 1.3) * 0.03;
+
+    // Gentle wave bobbing for the 10 moored kayaks & pedal boats on the Lachine Canal
+    if (this.canalBoats.length > 0) {
+      for (let i = 0; i < this.canalBoats.length; i++) {
+        const b = this.canalBoats[i];
+        const wave = Math.sin(this.elapsed * 1.4 + b.phase);
+        const roll = Math.sin(this.elapsed * 1.15 + b.phase * 1.7) * 0.045;
+        const pitch = Math.cos(this.elapsed * 0.95 + b.phase * 1.3) * 0.025;
+        this.boatDummy.position.set(b.x, b.baseY + wave * b.bobAmp, b.z);
+        this.boatDummy.rotation.set(roll, b.yaw, pitch);
+        this.boatDummy.updateMatrix();
+        b.mesh.setMatrixAt(b.index, this.boatDummy.matrix);
+        b.topMesh.setMatrixAt(b.index, this.boatDummy.matrix);
+      }
+      for (let i = 0; i < this.boatInstMeshes.length; i++) {
+        this.boatInstMeshes[i].instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // Warm lanterns, bistro strings, street festoons, church stained glass, clocks & Palais rainbow glow
+    this.warmLanternMat.emissiveIntensity = 0.35 + twilightFactor * 1.85;
+    this.stainedGlassMat.emissiveIntensity = 0.2 + twilightFactor * 1.65;
+    this.notreDamePortalMat.emissiveIntensity = 0.24 + twilightFactor * 1.95;
+    this.clockGlowMat.emissiveIntensity = 0.28 + twilightFactor * 1.35;
+    this.palaisGlassMat.emissiveIntensity = 0.24 + twilightFactor * 1.5;
+    for (let i = 0; i < this.twilightGlowMats.length; i++) {
+      const g = this.twilightGlowMats[i];
+      g.mat.emissiveIntensity = g.base + twilightFactor * g.boost;
+    }
+
+    // Quartier des Spectacles & Startupfest animated color-shifting party lights
+    const hueA = (this.elapsed * 0.085) % 1;
+    const hueB = (hueA + 0.34) % 1;
+    MontrealLandmarks.TMP_COLOR.setHSL(hueA, 0.92, 0.56);
+    this.festivalAccentMatA.color.copy(MontrealLandmarks.TMP_COLOR);
+    this.festivalAccentMatA.emissive.copy(MontrealLandmarks.TMP_COLOR);
+    this.festivalAccentMatA.emissiveIntensity =
+      0.55 + twilightFactor * 2.1 + Math.sin(this.elapsed * 2.2) * 0.14;
+
+    MontrealLandmarks.TMP_COLOR.setHSL(hueB, 0.92, 0.58);
+    this.festivalAccentMatB.color.copy(MontrealLandmarks.TMP_COLOR);
+    this.festivalAccentMatB.emissive.copy(MontrealLandmarks.TMP_COLOR);
+    this.festivalAccentMatB.emissiveIntensity =
+      0.55 + twilightFactor * 2.1 + Math.cos(this.elapsed * 2.2) * 0.14;
+
+    // Conference & nightlife neon marquee daytime readability -> dramatic twilight/night pop
+    const marqueeGain = 0.9 + twilightFactor * 0.62;
+    for (let i = 0; i < this.marqueeMats.length; i++) {
+      this.marqueeMats[i].color.setRGB(marqueeGain, marqueeGain, marqueeGain);
+    }
+  }
+
+  dispose(): void {
+    this.pvmBeamMat.dispose();
+    this.crossMat.dispose();
+    this.fiveRosesMat.dispose();
+    this.oratoryLanternMat.dispose();
+    this.oratoryHillMat.dispose();
+    this.canalParkMat.dispose();
+    this.bridgeLedMat.dispose();
+    this.canalWaterMat.dispose();
+    this.canalWaterRippleTex.dispose();
+    this.warmLanternMat.dispose();
+    this.stainedGlassMat.dispose();
+    this.notreDamePortalMat.dispose();
+    this.clockGlowMat.dispose();
+    this.palaisGlassMat.dispose();
+    this.festivalAccentMatA.dispose();
+    this.festivalAccentMatB.dispose();
+    for (const d of this.disposables) d.dispose();
+  }
+}

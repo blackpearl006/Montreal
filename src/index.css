@@ -1,0 +1,358 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --ease-apple-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-apple-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+
+    /* Contrast-safe Apple material tokens */
+    --glass-bg: rgba(255, 255, 255, 0.84);
+    --glass-border: rgba(15, 23, 42, 0.14);
+    --glass-fg: #1d1d1f;
+    --glass-muted: #52525b;
+    --glass-shadow:
+      0 8px 28px rgba(15, 23, 42, 0.1),
+      0 1px 2px rgba(15, 23, 42, 0.05),
+      inset 0 1px 0 rgba(255, 255, 255, 0.78);
+
+    --glass-dark-bg: rgba(24, 28, 36, 0.82);
+    --glass-dark-border: rgba(255, 255, 255, 0.22);
+    --glass-dark-fg: #f5f5f7;
+    --glass-dark-muted: #cbd5e1;
+    --glass-dark-shadow:
+      0 12px 34px rgba(0, 0, 0, 0.38),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+    --glass-border-width: 1px;
+    --scrim-bg: rgba(15, 23, 42, 0.28);
+    --scrim-dark-bg: rgba(0, 0, 0, 0.46);
+
+    /* Dual-halo WCAG 2.2 focus ring tokens */
+    --focus-ring: #0071e3;
+    --focus-halo: #ffffff;
+    --focus-ring-dark: #60a5fa;
+    --focus-halo-dark: #1c1c1e;
+    --scroll-thumb: rgba(100, 116, 139, 0.32);
+
+    /* Resolved surface defaults (light) */
+    --surface-bg: var(--glass-bg);
+    --surface-border: var(--glass-border);
+    --surface-fg: var(--glass-fg);
+    --surface-shadow: var(--glass-shadow);
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overscroll-behavior: none;
+    -webkit-touch-callout: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #0071e3;
+    outline-color: var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--focus-halo);
+  }
+
+  .apple-glass-dark:focus-visible,
+  .apple-glass-dark button:focus-visible,
+  .apple-glass-dark a:focus-visible,
+  .apple-glass-dark input:focus-visible,
+  .apple-glass-dark select:focus-visible,
+  .apple-glass-dark textarea:focus-visible,
+  .apple-glass-dark [tabindex]:focus-visible,
+  [data-surface="solid-accent"]:focus-visible {
+    outline-color: var(--focus-ring-dark);
+    box-shadow: 0 0 0 2px var(--focus-halo-dark);
+  }
+}
+
+/* Authentic Apple translucent materials (weighted hierarchy) */
+.apple-glass,
+.apple-glass-pill,
+.apple-glass-popover,
+.apple-glass-modal {
+  background: var(--surface-bg);
+  border: var(--glass-border-width) solid var(--surface-border);
+  box-shadow: var(--surface-shadow);
+  color: var(--surface-fg);
+  transition:
+    background-color 280ms var(--ease-apple-out),
+    border-color 280ms var(--ease-apple-out),
+    color 220ms var(--ease-apple-out),
+    box-shadow 280ms var(--ease-apple-out);
+}
+
+.apple-glass {
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+}
+
+.apple-glass-dark {
+  --surface-bg: var(--glass-dark-bg);
+  --surface-border: var(--glass-dark-border);
+  --surface-fg: var(--glass-dark-fg);
+  --surface-shadow: var(--glass-dark-shadow);
+  background: var(--surface-bg);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: var(--glass-border-width) solid var(--surface-border);
+  box-shadow: var(--surface-shadow);
+  color: var(--surface-fg);
+  transition:
+    background-color 280ms var(--ease-apple-out),
+    border-color 280ms var(--ease-apple-out),
+    color 220ms var(--ease-apple-out),
+    box-shadow 280ms var(--ease-apple-out);
+}
+
+/* Specific blur tiers placed after .apple-glass-dark so blur weight wins regardless of class order */
+.apple-glass-pill {
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+}
+
+.apple-glass-popover {
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+}
+
+.apple-glass-modal {
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+}
+
+/* Pure tint dimming scrim without double-blur over WebGL */
+.apple-scrim {
+  background: var(--scrim-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition:
+    background-color 240ms var(--ease-apple-out),
+    opacity 180ms var(--ease-apple-out);
+}
+
+.apple-scrim.apple-glass-dark,
+.apple-scrim[data-dark="true"] {
+  background: var(--scrim-dark-bg);
+}
+
+.apple-btn {
+  transition:
+    transform 140ms var(--ease-apple-out),
+    background-color 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+  touch-action: manipulation;
+}
+
+.apple-btn:active {
+  transform: scale(0.95);
+}
+
+.apple-row:active {
+  transform: scale(0.985);
+}
+
+/* Interruptible CSS transitions with @starting-style + fallback */
+.apple-popover {
+  transform-origin: top right;
+  transition:
+    opacity 180ms var(--ease-apple-out),
+    transform 180ms var(--ease-apple-out),
+    display 180ms allow-discrete;
+}
+
+.apple-modal {
+  transform-origin: center;
+  transition:
+    opacity 220ms var(--ease-apple-sheet),
+    transform 220ms var(--ease-apple-sheet),
+    display 220ms allow-discrete;
+}
+
+.apple-bubble {
+  transform-origin: top center;
+  transition:
+    opacity 180ms var(--ease-apple-out),
+    transform 180ms var(--ease-apple-out),
+    display 180ms allow-discrete;
+}
+
+@starting-style {
+  .apple-popover {
+    opacity: 0;
+    transform: translateY(var(--enter-y, -4px)) scale(0.96);
+  }
+
+  .apple-modal {
+    opacity: 0;
+    transform: translateY(var(--enter-y, 8px)) scale(0.97);
+  }
+
+  .apple-bubble {
+    opacity: 0;
+    transform: translateY(var(--enter-y, -6px)) scale(0.96);
+  }
+}
+
+.apple-popover[data-state="closed"],
+.apple-modal[data-state="closed"],
+.apple-bubble[data-state="closed"],
+.apple-scrim[data-state="closed"] {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(var(--exit-y, -4px)) scale(0.96);
+  transition:
+    opacity 140ms var(--ease-apple-out),
+    transform 140ms var(--ease-apple-out),
+    display 140ms allow-discrete;
+}
+
+.apple-scrim[data-state="closed"] {
+  transform: none;
+}
+
+.apple-popover[data-state="open"],
+.apple-modal[data-state="open"],
+.apple-bubble[data-state="open"],
+.apple-scrim[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+@supports not (transition-behavior: allow-discrete) {
+  .apple-popover {
+    animation: applePopIn 180ms var(--ease-apple-out) both;
+  }
+
+  .apple-modal {
+    animation: applePopIn 220ms var(--ease-apple-sheet) both;
+  }
+
+  .apple-bubble {
+    animation: appleBubbleIn 180ms var(--ease-apple-out) both;
+  }
+}
+
+@keyframes applePopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes appleBubbleIn {
+  from {
+    opacity: 0.25;
+    transform: translateY(-5px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.places-scroll-fade {
+  touch-action: pan-x;
+  mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 0;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 9999px;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --glass-bg: #ffffff;
+    --glass-border: #0f172a;
+    --glass-fg: #000000;
+    --glass-muted: #1f2937;
+    --glass-dark-bg: #0b0d12;
+    --glass-dark-border: #ffffff;
+    --glass-dark-fg: #ffffff;
+    --glass-dark-muted: #f3f4f6;
+    --glass-border-width: 1.5px;
+    --focus-ring: #0040dd;
+    --focus-ring-dark: #93c5fd;
+    --scroll-thumb: rgba(15, 23, 42, 0.72);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apple-popover,
+  .apple-modal,
+  .apple-bubble,
+  .apple-scrim {
+    animation: none;
+    transition: opacity 140ms ease, display 140ms allow-discrete;
+  }
+
+  .apple-popover[data-state="closed"],
+  .apple-modal[data-state="closed"],
+  .apple-bubble[data-state="closed"] {
+    transform: none;
+  }
+
+  @starting-style {
+    .apple-popover,
+    .apple-modal,
+    .apple-bubble {
+      opacity: 0;
+      transform: none;
+    }
+  }
+
+  .apple-btn {
+    transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+  }
+
+  .apple-btn:active,
+  .apple-row:active {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-bg: #ffffff;
+    --glass-border: rgba(15, 23, 42, 0.28);
+    --glass-dark-bg: #1c1c1e;
+    --glass-dark-border: rgba(255, 255, 255, 0.32);
+  }
+
+  .apple-glass,
+  .apple-glass-dark,
+  .apple-glass-pill,
+  .apple-glass-popover,
+  .apple-glass-modal {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
