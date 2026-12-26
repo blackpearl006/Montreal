@@ -68,19 +68,28 @@ export const TouchControls = memo(function TouchControls({
   const inlineRightCluster = isLandscape || isTablet;
   const glassClass = glassSurfaceClass(isDark);
 
-  const steerPointerRef = useRef<{ id: number; dir: -1 | 1 } | null>(null);
-  const pedalPointerRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Map<number, 'left' | 'right' | 'pedal'>>(new Map());
 
   const focusCls = isDark
     ? 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#60a5fa]'
     : 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0051a8]';
 
+  const emitActiveTouchInput = () => {
+    let steer: -1 | 0 | 1 = 0;
+    let pedal = false;
+    for (const role of activePointersRef.current.values()) {
+      if (role === 'left') steer = -1;
+      else if (role === 'right') steer = 1;
+      else if (role === 'pedal') pedal = true;
+    }
+    actions.setTouchInput({ steer, pedal });
+  };
+
   // Fail-safe reset on window blur / tab switch so steering or pedal never gets stuck
   useEffect(() => {
     const clearAll = () => {
-      if (steerPointerRef.current !== null || pedalPointerRef.current !== null) {
-        steerPointerRef.current = null;
-        pedalPointerRef.current = null;
+      if (activePointersRef.current.size > 0) {
+        activePointersRef.current.clear();
         actions.setTouchInput({ steer: 0, pedal: false });
       }
     };
@@ -96,39 +105,23 @@ export const TouchControls = memo(function TouchControls({
     };
   }, [actions]);
 
-  const handleSteerDown = (dir: -1 | 1) => (e: PointerEvent<HTMLButtonElement>) => {
-    e.preventDefault();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic events without active pointer
-    }
-    steerPointerRef.current = { id: e.pointerId, dir };
-    actions.setTouchInput({ steer: dir });
-  };
+  const handlePointerRoleDown =
+    (role: 'left' | 'right' | 'pedal') => (e: PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic events without active pointer
+      }
+      // Delete and re-insert so the most recent active steer pointer wins in iteration order
+      activePointersRef.current.delete(e.pointerId);
+      activePointersRef.current.set(e.pointerId, role);
+      emitActiveTouchInput();
+    };
 
-  const handleSteerEnd = (e: PointerEvent<HTMLButtonElement>) => {
-    if (steerPointerRef.current && steerPointerRef.current.id === e.pointerId) {
-      steerPointerRef.current = null;
-      actions.setTouchInput({ steer: 0 });
-    }
-  };
-
-  const handlePedalDown = (e: PointerEvent<HTMLButtonElement>) => {
-    e.preventDefault();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic events without active pointer
-    }
-    pedalPointerRef.current = e.pointerId;
-    actions.setTouchInput({ pedal: true });
-  };
-
-  const handlePedalEnd = (e: PointerEvent<HTMLButtonElement>) => {
-    if (pedalPointerRef.current === e.pointerId) {
-      pedalPointerRef.current = null;
-      actions.setTouchInput({ pedal: false });
+  const handlePointerRoleEnd = (e: PointerEvent<HTMLButtonElement>) => {
+    if (activePointersRef.current.delete(e.pointerId)) {
+      emitActiveTouchInput();
     }
   };
 
@@ -223,10 +216,10 @@ export const TouchControls = memo(function TouchControls({
         <button
           type="button"
           aria-label={locale === 'fr' ? 'Tourner à gauche' : 'Steer left'}
-          onPointerDown={handleSteerDown(-1)}
-          onPointerUp={handleSteerEnd}
-          onPointerCancel={handleSteerEnd}
-          onLostPointerCapture={handleSteerEnd}
+          onPointerDown={handlePointerRoleDown('left')}
+          onPointerUp={handlePointerRoleEnd}
+          onPointerCancel={handlePointerRoleEnd}
+          onLostPointerCapture={handlePointerRoleEnd}
           className={`apple-btn touch-none flex cursor-pointer items-center justify-center rounded-full ${steerSize} ${subBtnBg} ${focusCls}`}
         >
           <ChevronLeft className="h-5 w-5" aria-hidden="true" />
@@ -235,10 +228,10 @@ export const TouchControls = memo(function TouchControls({
         <button
           type="button"
           aria-label={locale === 'fr' ? 'Tourner à droite' : 'Steer right'}
-          onPointerDown={handleSteerDown(1)}
-          onPointerUp={handleSteerEnd}
-          onPointerCancel={handleSteerEnd}
-          onLostPointerCapture={handleSteerEnd}
+          onPointerDown={handlePointerRoleDown('right')}
+          onPointerUp={handlePointerRoleEnd}
+          onPointerCancel={handlePointerRoleEnd}
+          onLostPointerCapture={handlePointerRoleEnd}
           className={`apple-btn touch-none flex cursor-pointer items-center justify-center rounded-full ${steerSize} ${subBtnBg} ${focusCls}`}
         >
           <ChevronRight className="h-5 w-5" aria-hidden="true" />
@@ -298,10 +291,10 @@ export const TouchControls = memo(function TouchControls({
           <button
             type="button"
             aria-label={locale === 'fr' ? 'Maintenir pour pédaler' : 'Hold to pedal'}
-            onPointerDown={handlePedalDown}
-            onPointerUp={handlePedalEnd}
-            onPointerCancel={handlePedalEnd}
-            onLostPointerCapture={handlePedalEnd}
+            onPointerDown={handlePointerRoleDown('pedal')}
+            onPointerUp={handlePointerRoleEnd}
+            onPointerCancel={handlePointerRoleEnd}
+            onLostPointerCapture={handlePointerRoleEnd}
             className={`apple-btn touch-none flex ${btnHeight} min-w-[60px] cursor-pointer items-center justify-center rounded-full bg-[#1d1d1f] px-4 text-xs font-semibold text-white ${focusCls}`}
           >
             {locale === 'fr' ? 'Pédaler' : 'Pedal'}

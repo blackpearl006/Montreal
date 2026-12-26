@@ -5,6 +5,7 @@ import {
   TourController,
   type TourEvaluateStepParams,
 } from '../engine/TourController';
+import { getTourMoments } from '../types';
 
 function createMemoryStorage(initial: Record<string, string> = {}): StoragePort {
   const store = new Map<string, string>(Object.entries(initial));
@@ -377,5 +378,110 @@ describe('AdaptiveQuality — EWMA hysteresis', () => {
     expect(belowLowAt).not.toBeNull();
     expect(upgradedAt).not.toBeNull();
     expect(upgradedAt! - belowLowAt!).toBeGreaterThanOrEqual(4500);
+  });
+});
+
+describe('TourController — Real Montreal vs Gentle Montreal mode-adaptive behavior', () => {
+  it('in Gentle mode (realMontreal: false), unlocks slot #3 on nearSquirrel and suppresses pothole & near-miss stress', () => {
+    const gentleMoments = getTourMoments(false);
+    const slot3Gentle = gentleMoments.find((m) => m.id === 'pothole')!;
+    expect(slot3Gentle.titleEn).toBe('Bagel Squirrel');
+
+    const storage = createMemoryStorage();
+    const tour = new TourController(storage);
+
+    // Pothole hit/hop and near-miss vehicle stress are suppressed in Gentle mode
+    const suppressed = tour.evaluateStep(
+      makeStep({
+        now: 1000,
+        realMontreal: false,
+        potholeResult: 'hit',
+        nearMissKind: 'bus',
+      }),
+    );
+    expect(suppressed.soundCues).toEqual([]);
+    expect(suppressed.bubble).toBeUndefined();
+    expect(tour.getUnlockedMoments()).toEqual([]);
+
+    const hoppedIgnored = tour.evaluateStep(
+      makeStep({
+        now: 1500,
+        realMontreal: false,
+        potholeResult: 'hopped',
+        nearMissKind: 'taxi',
+      }),
+    );
+    expect(hoppedIgnored.soundCues).toEqual([]);
+    expect(hoppedIgnored.bubble).toBeUndefined();
+    expect(tour.getUnlockedMoments()).toEqual([]);
+
+    // Stationary near squirrel (< 1 km/h) does not trigger yet
+    const stationary = tour.evaluateStep(
+      makeStep({
+        now: 2000,
+        realMontreal: false,
+        nearSquirrel: true,
+        speedKmh: 0.5,
+      }),
+    );
+    expect(tour.getUnlockedMoments()).toEqual([]);
+    expect(stationary.soundCues).toEqual([]);
+
+    // Riding near squirrel (>= 1 km/h) unlocks slot #3 ('pothole') with squirrel bubble & chime
+    const unlocked = tour.evaluateStep(
+      makeStep({
+        now: 2500,
+        realMontreal: false,
+        nearSquirrel: true,
+        speedKmh: 6,
+      }),
+    );
+    expect(tour.getUnlockedMoments()).toEqual(['pothole']);
+    expect(unlocked.soundCues).toEqual(['chime']);
+    expect(unlocked.bubble?.speaker).toBe('squirrel');
+    expect(unlocked.bubble?.id).toBe('tour-squirrel-2500');
+  });
+
+  it('in Real Montreal mode (realMontreal: true), unlocks slot #3 on pothole hop and emits near-miss stress', () => {
+    const realMoments = getTourMoments(true);
+    const slot3Real = realMoments.find((m) => m.id === 'pothole')!;
+    expect(slot3Real.titleEn).toBe('Nid-de-poule Hop');
+
+    const tour = new TourController(createMemoryStorage());
+
+    // nearSquirrel does NOT unlock slot #3 in Real Montreal mode
+    const squirrelStep = tour.evaluateStep(
+      makeStep({
+        now: 1000,
+        realMontreal: true,
+        nearSquirrel: true,
+        speedKmh: 10,
+      }),
+    );
+    expect(tour.getUnlockedMoments()).toEqual([]);
+    expect(squirrelStep.soundCues).toEqual([]);
+
+    // nearMissKind emits whoosh + stress bubble
+    const nearMiss = tour.evaluateStep(
+      makeStep({
+        now: 2000,
+        realMontreal: true,
+        nearMissKind: 'bus',
+      }),
+    );
+    expect(nearMiss.soundCues).toEqual(['whoosh']);
+    expect(nearMiss.bubble?.id).toBe('whoosh-2000');
+
+    // Bunny-hopping a pothole unlocks slot #3
+    const hopped = tour.evaluateStep(
+      makeStep({
+        now: 3000,
+        realMontreal: true,
+        potholeResult: 'hopped',
+      }),
+    );
+    expect(tour.getUnlockedMoments()).toEqual(['pothole']);
+    expect(hopped.soundCues).toEqual(['chime']);
+    expect(hopped.bubble?.id).toBe('tour-pothole-3000');
   });
 });

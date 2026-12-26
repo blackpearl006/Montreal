@@ -12,6 +12,7 @@ import {
   Sparkles,
   Sun,
   Sunset,
+  TrafficCone,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -24,7 +25,7 @@ import type {
   WayfinderState,
   WorldMood,
 } from '../../world/types';
-import { MONTREAL_SPOTS, MONTREAL_TOUR_MOMENTS } from '../../world/types';
+import { MONTREAL_SPOTS, getTourMoments } from '../../world/types';
 import type { RoadSegmentIndex } from '../../world/chunkBuilder';
 import type { MontrealWeather } from '../../types/montreal';
 import { Minimap } from '../Minimap';
@@ -48,6 +49,9 @@ export interface TopBarProps {
   mood: WorldMood;
   weather: MontrealWeather;
   muted: boolean;
+  realMontreal: boolean;
+  effectiveWeatherEn?: string;
+  effectiveWeatherFr?: string;
   driftPhaseEn: string;
   driftPhaseFr: string;
   activeSpotId: string | null;
@@ -72,6 +76,7 @@ export interface TopBarProps {
     | 'setMood'
     | 'setMuted'
     | 'setLocale'
+    | 'toggleRealMontreal'
     | 'setWaypoint'
     | 'openOverlay'
     | 'closeOverlay'
@@ -91,10 +96,10 @@ function WeatherMoodIcon({
   const warmAmber = isDark ? 'text-amber-400' : 'text-amber-600';
   const nightIndigo = isDark ? 'text-indigo-300' : 'text-indigo-600';
 
-  if (mood === 'snow' || (mood === 'drift' && driftPhaseEn === 'Sudden Snow')) {
+  if (mood === 'snow' || (mood === 'drift' && driftPhaseEn === 'Light Flurries')) {
     return <CloudSnow className={`h-3.5 w-3.5 ${skyBlue}`} aria-hidden="true" />;
   }
-  if (mood === 'rain' || (mood === 'drift' && driftPhaseEn === 'Quick Shower')) {
+  if (mood === 'rain' || (mood === 'drift' && driftPhaseEn === 'Passing Shower')) {
     return <CloudRain className={`h-3.5 w-3.5 ${skyBlue}`} aria-hidden="true" />;
   }
   if (mood === 'golden' || (mood === 'drift' && driftPhaseEn === 'Golden Hour')) {
@@ -146,6 +151,7 @@ export const TopBar = memo(function TopBar({
   mood,
   weather,
   muted,
+  realMontreal = false,
   driftPhaseEn,
   driftPhaseFr,
   activeSpotId,
@@ -233,18 +239,27 @@ export const TopBar = memo(function TopBar({
     else actions.openOverlay('tour');
   };
 
+  const tourMoments = useMemo(() => getTourMoments(realMontreal), [realMontreal]);
+
   const handleTourSelect = (spotId: string, momentId: TourMomentId, titleEn: string, titleFr: string) => {
     if (momentId === 'snow') actions.setMood('snow');
     const spot: NeighborhoodSpot | undefined = MONTREAL_SPOTS.find((s) => s.id === spotId);
     if (spot) {
+      const targetCoords =
+        momentId === 'pothole'
+          ? realMontreal
+            ? { x: -230.5, z: 341.0 }
+            : { x: -145, z: 595 }
+          : { x: spot.x, z: spot.z };
+
       actions.setWaypoint({
         id: `tour-${momentId}`,
         label: locale === 'fr' ? titleFr : titleEn,
         labelEn: titleEn,
         labelFr: titleFr,
         kind: 'landmark',
-        x: spot.x,
-        z: spot.z,
+        x: targetCoords.x,
+        z: targetCoords.z,
         tourMomentId: momentId,
         spotId: spot.id,
       });
@@ -254,9 +269,66 @@ export const TopBar = memo(function TopBar({
   };
 
   const showLabelsOnControls =
-    screenClass === 'laptop' || screenClass === 'ultrawide' || isPhoneLandscape;
+    screenClass === 'laptop' || screenClass === 'ultrawide';
   const showDesktopTourInline = !isPortraitPhone;
   const showHelpButton = !showTouchControls;
+  const showRealMontrealInRow2 = showTopPlacesStrip;
+  const showRealMontrealInRow1 = !showTopPlacesStrip;
+
+  const realMontrealSwitch = (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={realMontreal}
+      aria-label={locale === 'fr' ? 'Vivre le vrai Montréal' : 'Experience Real Montreal'}
+      title={
+        locale === 'fr'
+          ? 'Vivre le vrai Montréal (R) — Cônes orange, nids-de-poule et répliques québécoises'
+          : 'Experience Real Montreal (R) — Orange cones, potholes & spicy banter'
+      }
+      onClick={actions.toggleRealMontreal}
+      style={{ touchAction: 'manipulation' }}
+      className={`pointer-events-auto apple-btn flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full pl-2.5 pr-2 font-semibold tracking-[-0.01em] ${
+        isPortraitPhone || isPhoneLandscape ? 'text-[11px]' : 'text-xs'
+      } ${useTouchTargets ? 'min-h-[44px]' : 'h-9'} ${focusCls} ${
+        realMontreal
+          ? isDark
+            ? 'border border-[#fb923c]/55 bg-[#331a0e]/88 text-[#ffedd5] shadow-[0_0_0_1px_rgba(251,146,60,0.4),0_4px_18px_rgba(255,90,31,0.28),inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-[18px] backdrop-saturate-[160%] contrast-more:border-2 contrast-more:border-[#fdba74] contrast-more:bg-[#1c0d06] contrast-more:text-white contrast-more:shadow-none'
+            : 'border border-[#ea580c]/55 bg-[#fff7ed]/92 text-[#9a3412] shadow-[0_0_0_1px_rgba(234,88,12,0.34),0_4px_16px_rgba(255,90,31,0.22),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-[18px] backdrop-saturate-[180%] contrast-more:border-2 contrast-more:border-[#9a3412] contrast-more:bg-[#fff7ed] contrast-more:text-[#7c2d12] contrast-more:shadow-none'
+          : glassClass
+      }`}
+    >
+      <TrafficCone
+        className={`h-3.5 w-3.5 shrink-0 ${
+          realMontreal
+            ? isDark
+              ? 'text-[#fb923c]'
+              : 'text-[#c2410c]'
+            : isDark
+              ? 'text-[#fb923c]/80'
+              : 'text-[#c2410c]/75'
+        }`}
+        aria-hidden="true"
+      />
+      <span>{locale === 'fr' ? 'Vrai Montréal' : 'Real Montreal'}</span>
+      <span
+        aria-hidden="true"
+        className={`relative inline-flex h-[15px] w-[24px] shrink-0 items-center rounded-full transition-colors duration-150 motion-reduce:transition-none ${
+          realMontreal
+            ? 'bg-[#ea580c]'
+            : isDark
+              ? 'bg-white/20'
+              : 'bg-black/15'
+        }`}
+      >
+        <span
+          className={`h-[11px] w-[11px] rounded-full bg-white shadow-sm transition-transform duration-150 motion-reduce:transition-none ${
+            realMontreal ? 'translate-x-[11px]' : 'translate-x-[2px]'
+          }`}
+        />
+      </span>
+    </button>
+  );
 
   const tourChecklistBody = (
     <>
@@ -277,7 +349,7 @@ export const TopBar = memo(function TopBar({
         )}
       </div>
       <div className={isPortraitPhone ? 'grid grid-cols-2 gap-1' : 'space-y-0.5'}>
-        {MONTREAL_TOUR_MOMENTS.map((m) => {
+        {tourMoments.map((m) => {
           const done = unlockedMoments.includes(m.id);
           return (
             <button
@@ -393,8 +465,9 @@ export const TopBar = memo(function TopBar({
             </div>
           </div>
 
-          {/* Top-Right: Weather Mood + Tour + Camera + Map + Help (?) + Mute + EN/FR */}
-          <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
+          {/* Top-Right: Real Montreal Switch + Weather Mood + Tour + Camera + Map + Help (?) + Mute + EN/FR */}
+          <div className={`pointer-events-auto flex shrink-0 items-center ${viewport.isCompactTopBar ? 'gap-1' : 'gap-1.5'}`}>
+            {showRealMontrealInRow1 && realMontrealSwitch}
             {/* Weather Mood Menu */}
             <div className="relative" data-popover-root>
               <button
@@ -431,7 +504,7 @@ export const TopBar = memo(function TopBar({
                   aria-label={locale === 'fr' ? 'Ambiance météo' : 'Weather Mood'}
                   onKeyDown={(e) => handleMenuKeyDown(e, () => actions.closeOverlay())}
                   className={`apple-popover absolute right-0 top-12 z-40 w-44 origin-top-right rounded-2xl p-1.5 ${
-                    isPhoneLandscape ? 'max-h-[240px] overflow-y-auto thin-scroll' : ''
+                    isPhoneLandscape ? 'max-h-[min(196px,calc(100dvh-190px))] overflow-y-auto thin-scroll' : ''
                   } ${glassClass}`}
                 >
                   {MOOD_OPTIONS.map((opt) => {
@@ -478,8 +551,8 @@ export const TopBar = memo(function TopBar({
                   aria-controls="hud-tour-menu"
                   aria-label={
                     locale === 'fr'
-                      ? `Tour de Montréal (${unlockedMoments.length} sur ${MONTREAL_TOUR_MOMENTS.length})`
-                      : `Montreal Tour (${unlockedMoments.length} of ${MONTREAL_TOUR_MOMENTS.length})`
+                      ? `Tour de Montréal (${unlockedMoments.length} sur ${tourMoments.length})`
+                      : `Montreal Tour (${unlockedMoments.length} of ${tourMoments.length})`
                   }
                   style={{ touchAction: 'manipulation' }}
                   className={`apple-btn flex cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium tabular-nums ${btnHitSize} ${focusCls} ${glassClass}`}
@@ -489,7 +562,7 @@ export const TopBar = memo(function TopBar({
                     aria-hidden="true"
                   />
                   <span>
-                    {unlockedMoments.length}/{MONTREAL_TOUR_MOMENTS.length}
+                    {unlockedMoments.length}/{tourMoments.length}
                   </span>
                 </button>
 
@@ -500,7 +573,7 @@ export const TopBar = memo(function TopBar({
                     aria-label={locale === 'fr' ? 'Tour de Montréal' : 'Montreal Tour'}
                     onKeyDown={(e) => handleMenuKeyDown(e, () => actions.closeOverlay())}
                     className={`apple-popover absolute right-0 top-12 z-40 origin-top-right rounded-2xl p-2 ${
-                      isPhoneLandscape ? 'max-h-[240px] w-72 overflow-y-auto thin-scroll' : 'w-64'
+                      isPhoneLandscape ? 'max-h-[min(196px,calc(100dvh-190px))] w-72 overflow-y-auto thin-scroll' : 'w-64'
                     } ${glassClass}`}
                   >
                     {tourChecklistBody}
@@ -717,7 +790,7 @@ export const TopBar = memo(function TopBar({
                 WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 18px), transparent)',
               }}
             >
-              {MONTREAL_SPOTS.slice(0, 5).map((spot) => {
+              {MONTREAL_SPOTS.map((spot) => {
                 const active = activeSpotId === spot.id;
                 return (
                   <button
@@ -735,6 +808,8 @@ export const TopBar = memo(function TopBar({
               })}
             </div>
 
+            {showRealMontrealInRow2 && realMontrealSwitch}
+
             <button
               ref={tourTriggerRef}
               type="button"
@@ -744,8 +819,8 @@ export const TopBar = memo(function TopBar({
               aria-controls="hud-mobile-tour-menu"
               aria-label={
                 locale === 'fr'
-                  ? `Tour de Montréal (${unlockedMoments.length} sur ${MONTREAL_TOUR_MOMENTS.length})`
-                  : `Montreal Tour (${unlockedMoments.length} of ${MONTREAL_TOUR_MOMENTS.length})`
+                  ? `Tour de Montréal (${unlockedMoments.length} sur ${tourMoments.length})`
+                  : `Montreal Tour (${unlockedMoments.length} of ${tourMoments.length})`
               }
               style={{ touchAction: 'manipulation' }}
               className={`apple-btn pointer-events-auto flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full px-3 text-xs font-medium tabular-nums ${focusCls} ${glassClass}`}
@@ -755,7 +830,7 @@ export const TopBar = memo(function TopBar({
                 aria-hidden="true"
               />
               <span>
-                {unlockedMoments.length}/{MONTREAL_TOUR_MOMENTS.length}
+                {unlockedMoments.length}/{tourMoments.length}
               </span>
             </button>
           </div>

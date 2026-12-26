@@ -259,6 +259,8 @@ const STROLL_PITCH_MIN = -0.75;
 const STROLL_PITCH_MAX = 0.95;
 
 const SPRING_OMEGA = 10.5; // Critically damped ~0.42s 95% settle
+const WALL_THUD_OMEGA = 22.0; // Critically damped ζ=1; peak at 45ms, 0 zero-crossings
+const WALL_THUD_COOLDOWN_MS = 650;
 const INTRO_DURATION_SEC = 0.6;
 const MAX_DRAG_SAMPLES = 6;
 const DRAG_SAMPLE_WINDOW_MS = 80;
@@ -314,9 +316,17 @@ export class CameraRig {
   private strollInitialized = false;
   private strollDetached = false;
 
-  // Chase boom smoothing & handlebar vertical micro-damping
+  // Chase/orbit boom smoothing, speed/grade deadbands & zero-oscillation wall thud
   private smoothedBoomDist = 4.8;
+  private smoothedOrbitRadius = 6.8;
+  private smoothedSpeedMs = 0;
+  private dampedGrade = 0;
   private dampedHopY = 0;
+  private thudY = 0;
+  private thudYVel = 0;
+  private thudPitch = 0;
+  private thudPitchVel = 0;
+  private lastWallThudAt = -Infinity;
   private lastRiderX = 0;
   private lastRiderZ = 0;
   private lastHeadingRad = 0;
@@ -417,6 +427,9 @@ export class CameraRig {
       this.dragSamples.length = 0;
       this.clampLookToHardBounds();
     }
+    if (this.motionPolicy.reducedMotion || !this.motionPolicy.enableCameraShake) {
+      this.resetWallThud();
+    }
     if (this.motionPolicy.reducedMotion || !this.motionPolicy.enableIntroSwoop) {
       this.introProgress = 1;
     }
@@ -444,12 +457,13 @@ export class CameraRig {
     const prevMode = this.currentMode;
     this.currentMode = mode;
 
-    // Clear active inertia when switching camera paradigms
+    // Clear active inertia & transient thud when switching camera paradigms
     this.lookVelYaw = 0;
     this.lookVelPitch = 0;
     this.dragSamples.length = 0;
     this.isDragging = false;
     this.introProgress = 1;
+    this.resetWallThud();
 
     // Initialize target mode anchor seamlessly from last known rider state (or defer until first update)
     if (mode === 'orbit') {
@@ -461,6 +475,7 @@ export class CameraRig {
           this.orbitPitch = 0.38;
           this.orbitRawPitch = 0.38;
           this.orbitRadius = (this.camera.aspect || 16 / 9) < 0.85 ? 8.0 : 6.5;
+          this.smoothedOrbitRadius = this.orbitRadius;
           this.orbitInitialized = true;
         }
       } else {
@@ -514,7 +529,12 @@ export class CameraRig {
       this.cancelSpring();
       this.snapNextFrame = true;
     } else {
-      // Preserve current (pos, look, fov) and velocities continuously across rapid mode switches!
+      // Zero accumulated velocity on rapid mid-flight mode switches to avoid overshoot
+      if (this.springActive) {
+        this.springVelPos.set(0, 0, 0);
+        this.springVelLook.set(0, 0, 0);
+        this.springVelFov = 0;
+      }
       this.springActive = true;
       this.snapNextFrame = false;
     }
@@ -540,6 +560,20 @@ export class CameraRig {
     return targetFov;
   }
 
+  /**
+   * Triggers a single-shot critically damped physical thud on solid wall/vehicle contact
+   * (ζ = 1, ω = 22 rad/s, 0 zero-crossings, 650ms cooldown, reduced-motion gated).
+   */
+  triggerWallThud(intensity = 0.7, nowMs = nowTimestampMs()): void {
+    if (this.motionPolicy.reducedMotion || !this.motionPolicy.enableCameraShake) return;
+    if (nowMs - this.lastWallThudAt < WALL_THUD_COOLDOWN_MS) return;
+    this.lastWallThudAt = nowMs;
+    const k = clamp(Number.isFinite(intensity) ? intensity : 0.7, 0.2, 1.0);
+    // Analytic ζ=1 impulse: peak dip = -1.65/(22*e) ≈ -2.75cm at t=45ms, peak nod ≈ -0.91°, 0 zero-crossings
+    this.thudYVel = -1.65 * k;
+    this.thudPitchVel = -0.95 * k;
+  }
+
   triggerIntro(
     x: number,
     z: number,
@@ -552,12 +586,14 @@ export class CameraRig {
     this.lastHeadingRad = headingRad;
     this.lastGroundY = groundY;
     this.lastGrade = 0;
+    this.dampedGrade = 0;
     this.orbitFocusX = x;
     this.orbitFocusZ = z;
     this.orbitInitialized = false;
     this.droneInitialized = false;
     this.strollInitialized = false;
     this.strollDetached = false;
+    this.resetWallThud();
     this.resetLook();
     this.cancelSpring();
 
@@ -844,29 +880,82 @@ export class CameraRig {
     );
     const groundY = input.sampleTerrain(input.riderX, input.riderZ);
     const grade = Number.isFinite(input.grade) ? (input.grade as number) : 0;
+    const rawSpeedMs = Math.max(0, Number.isFinite(input.speedMs) ? input.speedMs : 0);
     const hopY = Number.isFinite(input.hopY) ? (input.hopY as number) : 0;
     const potholeJolt = Number.isFinite(input.potholeJolt) ? (input.potholeJolt as number) : 0;
     const buildings = input.nearbyBuildings ?? [];
     const vehicles = input.nearbyVehicles ?? [];
 
+    // Smooth speed & hill grade with standstill deadbands so micro-noise never wobbles FOV or pitch
+    if (this.snapNextFrame || !this.hasPose) {
+      this.smoothedSpeedMs = rawSpeedMs;
+      this.dampedGrade = grade;
+    } else {
+      this.smoothedSpeedMs += (rawSpeedMs - this.smoothedSpeedMs) * (1 - Math.exp(-8 * dt));
+      if (rawSpeedMs < 0.05 && this.smoothedSpeedMs < 0.05) {
+        this.smoothedSpeedMs = 0;
+      }
+      const gradeDelta = grade - this.dampedGrade;
+      if (rawSpeedMs >= 0.3 || Math.abs(gradeDelta) > 0.003) {
+        this.dampedGrade += gradeDelta * (1 - Math.exp(-6 * dt));
+      }
+    }
+
     this.lastRiderX = input.riderX;
     this.lastRiderZ = input.riderZ;
     this.lastHeadingRad = input.headingRad;
     this.lastGroundY = groundY;
-    this.lastGrade = grade;
+    this.lastGrade = this.dampedGrade;
 
     // 1. Step Apple momentum inertia & 600ms recenter grace window
-    this.stepLookInertiaAndRecenter(dt, nowMs, input.speedMs);
+    this.stepLookInertiaAndRecenter(dt, nowMs, this.smoothedSpeedMs);
 
-    // 2. Compute mode-native target camera position, lookAt, and FOV
+    // 2. Step zero-oscillation critically damped wall thud & compute mode-native pose
     const shakeAllowed = this.motionPolicy.enableCameraShake && !this.motionPolicy.reducedMotion;
+    if (shakeAllowed) {
+      if (
+        this.thudY !== 0 ||
+        this.thudYVel !== 0 ||
+        this.thudPitch !== 0 ||
+        this.thudPitchVel !== 0
+      ) {
+        const ty = stepCriticallyDampedSpring(this.thudY, 0, this.thudYVel, WALL_THUD_OMEGA, dt);
+        const tp = stepCriticallyDampedSpring(
+          this.thudPitch,
+          0,
+          this.thudPitchVel,
+          WALL_THUD_OMEGA,
+          dt,
+        );
+        this.thudY = ty.value;
+        this.thudYVel = ty.velocity;
+        this.thudPitch = tp.value;
+        this.thudPitchVel = tp.velocity;
+        if (
+          Math.abs(this.thudY) < 1e-4 &&
+          Math.abs(this.thudYVel) < 1e-3 &&
+          Math.abs(this.thudPitch) < 1e-4 &&
+          Math.abs(this.thudPitchVel) < 1e-3
+        ) {
+          this.resetWallThud();
+        }
+      }
+    } else if (
+      this.thudY !== 0 ||
+      this.thudYVel !== 0 ||
+      this.thudPitch !== 0 ||
+      this.thudPitchVel !== 0
+    ) {
+      this.resetWallThud();
+    }
+
     const onCobbles =
       input.onCobbles !== undefined
         ? input.onCobbles
-        : isOldMontrealCobbles(input.riderX, input.riderZ) && input.speedMs > 2.2;
+        : isOldMontrealCobbles(input.riderX, input.riderZ) && rawSpeedMs > 2.2;
     const cobbleBuzz =
       shakeAllowed && onCobbles
-        ? Math.sin(nowMs * 0.045) * 0.01 * Math.min(1, input.speedMs / 6)
+        ? Math.sin(nowMs * 0.045) * 0.01 * Math.min(1, rawSpeedMs / 6)
         : 0;
     const joltDip =
       shakeAllowed && potholeJolt > 0
@@ -876,8 +965,11 @@ export class CameraRig {
     // Frame-rate-independent micro-damping for vertical hopY only (zero horizontal lag!)
     const hopAlpha = 1 - Math.exp(-18 * dt);
     this.dampedHopY += (hopY - this.dampedHopY) * hopAlpha;
+    if (hopY === 0 && Math.abs(this.dampedHopY) < 1e-4) {
+      this.dampedHopY = 0;
+    }
 
-    const targetFov = this.computeTargetFov(aspect, input.speedMs);
+    const targetFov = this.computeTargetFov(aspect, this.smoothedSpeedMs);
 
     if (this.currentMode === 'handlebars') {
       this.computeHandlebarsTarget(
@@ -887,7 +979,7 @@ export class CameraRig {
         input.riderZ,
         groundY,
         input.headingRad,
-        grade,
+        this.dampedGrade,
         cobbleBuzz,
         joltDip,
       );
@@ -905,6 +997,7 @@ export class CameraRig {
       );
     } else if (this.currentMode === 'orbit') {
       this.computeOrbitTarget(
+        dt,
         aspect,
         input.riderX,
         input.riderZ,
@@ -994,11 +1087,17 @@ export class CameraRig {
       this.curLook.copy(this.targetLook);
       this.curFov = this.stepFov(this.curFov, targetFov, dt);
     } else {
-      // Smooth exponential follow for chase / orbit
+      // Smooth exponential follow for chase / orbit with sub-millimeter settle snap
       const posAlpha = 1 - Math.exp(-16 * dt);
       const lookAlpha = 1 - Math.exp(-18 * dt);
       this.curPos.lerp(this.targetPos, posAlpha);
       this.curLook.lerp(this.targetLook, lookAlpha);
+      if (this.curPos.distanceTo(this.targetPos) < 0.0004) {
+        this.curPos.copy(this.targetPos);
+      }
+      if (this.curLook.distanceTo(this.targetLook) < 0.0004) {
+        this.curLook.copy(this.targetLook);
+      }
       const floorClear = this.currentMode === 'orbit' ? 1.2 : 1.1;
       const minY = input.sampleTerrain(this.curPos.x, this.curPos.z) + floorClear;
       if (this.curPos.y < minY) this.curPos.y = minY;
@@ -1039,6 +1138,13 @@ export class CameraRig {
     };
   }
 
+  private resetWallThud(): void {
+    this.thudY = 0;
+    this.thudYVel = 0;
+    this.thudPitch = 0;
+    this.thudPitchVel = 0;
+  }
+
   private cancelSpring(): void {
     this.springActive = false;
     this.springVelPos.set(0, 0, 0);
@@ -1051,7 +1157,8 @@ export class CameraRig {
     if (!this.motionPolicy.enableDynamicFov || this.motionPolicy.reducedMotion) {
       return baseFov;
     }
-    const speedRatio = clamp(speedMs / 14.5, 0, 1);
+    const effSpeed = Math.max(0, speedMs - 0.65);
+    const speedRatio = clamp(effSpeed / (14.5 - 0.65), 0, 1);
     if (this.currentMode === 'handlebars') {
       return baseFov + speedRatio * 5.5;
     }
@@ -1214,7 +1321,7 @@ export class CameraRig {
     const rotBack = relY * sinC + relBack * cosC;
 
     const camX = riderX - fwdX * rotBack;
-    const camY = groundY + 0.14 + rotY + this.dampedHopY + cobbleBuzz + joltDip;
+    const camY = groundY + 0.14 + rotY + this.dampedHopY + cobbleBuzz + joltDip + this.thudY;
     const camZ = riderZ - fwdZ * rotBack;
 
     const lookYaw = headingRad + this.lookYaw;
@@ -1222,7 +1329,7 @@ export class CameraRig {
     const lookZ = -Math.cos(lookYaw);
     const lookDist = 26;
     const basePitchRad = -Math.atan2(framing.pitchDrop, lookDist);
-    const totalPitch = clamp(basePitchRad + cfp + this.lookPitch, -1.2, 1.1);
+    const totalPitch = clamp(basePitchRad + cfp + this.lookPitch + this.thudPitch, -1.2, 1.1);
     const horiz = lookDist * Math.cos(totalPitch);
     const vert = lookDist * Math.sin(totalPitch);
 
@@ -1272,24 +1379,35 @@ export class CameraRig {
       buildings,
       vehicles,
     );
-    const rate = clearedDist < this.smoothedBoomDist ? 20 : 6;
-    this.smoothedBoomDist += (clearedDist - this.smoothedBoomDist) * (1 - Math.exp(-rate * dt));
+    if (this.snapNextFrame || !this.hasPose) {
+      this.smoothedBoomDist = clearedDist;
+    } else {
+      const rate = clearedDist < this.smoothedBoomDist ? 20 : 6;
+      this.smoothedBoomDist += (clearedDist - this.smoothedBoomDist) * (1 - Math.exp(-rate * dt));
+      if (Math.abs(clearedDist - this.smoothedBoomDist) < 0.001) {
+        this.smoothedBoomDist = clearedDist;
+      }
+    }
     const frac = desiredDist > 1e-3 ? clamp(this.smoothedBoomDist / desiredDist, 0.32, 1) : 1;
 
     const camX = this.boomPivot.x + (rawCamX - this.boomPivot.x) * frac;
     const camZ = this.boomPivot.z + (rawCamZ - this.boomPivot.z) * frac;
     const terrainFloor = sampleTerrain(camX, camZ) + 1.1;
-    const camY = Math.max(this.boomPivot.y + (rawCamY - this.boomPivot.y) * frac, terrainFloor);
+    const camY = Math.max(
+      this.boomPivot.y + (rawCamY - this.boomPivot.y) * frac + this.thudY * 0.6,
+      terrainFloor,
+    );
 
     this.targetPos.set(camX, camY, camZ);
     this.targetLook.set(
       riderX + lookX * 14,
-      groundY + 1.38 + this.lookPitch * 6.5,
+      groundY + 1.38 + this.lookPitch * 6.5 + this.thudPitch * 14 * 0.6,
       riderZ + lookZ * 14,
     );
   }
 
   private computeOrbitTarget(
+    dt: number,
     aspect: number,
     riderX: number,
     riderZ: number,
@@ -1304,6 +1422,7 @@ export class CameraRig {
       this.orbitPitch = 0.38;
       this.orbitRawPitch = 0.38;
       this.orbitRadius = aspect < 0.85 ? 8.0 : 6.5;
+      this.smoothedOrbitRadius = this.orbitRadius;
       this.orbitInitialized = true;
     }
     this.orbitFocusX = riderX;
@@ -1334,10 +1453,21 @@ export class CameraRig {
       );
     }
 
-    const camX = riderX - dirX * effectiveRadius * cosP;
-    const camZ = riderZ - dirZ * effectiveRadius * cosP;
+    if (this.snapNextFrame || !this.hasPose) {
+      this.smoothedOrbitRadius = effectiveRadius;
+    } else {
+      const rate = effectiveRadius < this.smoothedOrbitRadius ? 20 : 6;
+      this.smoothedOrbitRadius +=
+        (effectiveRadius - this.smoothedOrbitRadius) * (1 - Math.exp(-rate * dt));
+      if (Math.abs(effectiveRadius - this.smoothedOrbitRadius) < 0.001) {
+        this.smoothedOrbitRadius = effectiveRadius;
+      }
+    }
+
+    const camX = riderX - dirX * this.smoothedOrbitRadius * cosP;
+    const camZ = riderZ - dirZ * this.smoothedOrbitRadius * cosP;
     const terrainFloor = sampleTerrain(camX, camZ) + 1.2;
-    const camY = Math.max(pivotY + effectiveRadius * sinP, terrainFloor);
+    const camY = Math.max(pivotY + this.smoothedOrbitRadius * sinP, terrainFloor);
 
     this.targetPos.set(camX, camY, camZ);
     this.targetLook.set(riderX, pivotY, riderZ);
@@ -1479,10 +1609,9 @@ export class CameraRig {
     if (activeWalkSpeed > 0.15) {
       this.strollWalkPhase += dt * activeWalkSpeed * 5.2;
     }
-    const walkBob =
-      shakeAllowed && activeWalkSpeed > 0.15
-        ? Math.sin(this.strollWalkPhase) * 0.015 * Math.min(1, activeWalkSpeed / 1.4)
-        : 0;
+    const walkBob = shakeAllowed
+      ? Math.sin(this.strollWalkPhase) * 0.015 * smoothstep(0.25, 0.75, activeWalkSpeed)
+      : 0;
 
     const localGround = sampleTerrain(this.strollPos.x, this.strollPos.z);
     const eyeY = localGround + 1.68 + walkBob;
@@ -1512,20 +1641,38 @@ export class CameraRig {
   ): number {
     if (buildings.length === 0 && vehicles.length === 0) return fullDist;
     const camRadius = 0.45;
-    const steps = 5;
-    for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
+    const steps = 12;
+
+    const isObstructed = (t: number): boolean => {
       const sx = pivotX + (desiredX - pivotX) * t;
       const sz = pivotZ + (desiredZ - pivotZ) * t;
       for (let i = 0; i < buildings.length; i++) {
         if (resolveCirclePolygonCollision(sx, sz, camRadius, buildings[i]).hit) {
-          return Math.max(minDist, fullDist * t - 0.35);
+          return true;
         }
       }
       for (let i = 0; i < vehicles.length; i++) {
         if (resolveCircleOBBCollision(sx, sz, camRadius, vehicles[i]).hit) {
-          return Math.max(minDist, fullDist * t - 0.35);
+          return true;
         }
+      }
+      return false;
+    };
+
+    for (let s = 1; s <= steps; s++) {
+      const hiInit = s / steps;
+      if (isObstructed(hiInit)) {
+        let lo = (s - 1) / steps;
+        let hi = hiInit;
+        for (let iter = 0; iter < 4; iter++) {
+          const mid = (lo + hi) * 0.5;
+          if (isObstructed(mid)) {
+            hi = mid;
+          } else {
+            lo = mid;
+          }
+        }
+        return Math.max(minDist, fullDist * lo - 0.15);
       }
     }
     return fullDist;

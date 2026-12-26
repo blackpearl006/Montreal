@@ -47,7 +47,7 @@ export default function App() {
   const world = useMontrealWorld();
   const {
     mountRef, manifestStatus, manifest, retryManifest, weather, liveDocks,
-    activeSpotId, mood, isDark, locale, muted, hasMoved, hud, wayfinder,
+    activeSpotId, mood, isDark, locale, muted, realMontreal, hasMoved, hud, wayfinder,
     postcardFlash, postcardToast, activeOverlay, activeWaypoint,
     actions, getLoadedRoads, getLoadedCafes, setInputPaused,
   } = world;
@@ -111,7 +111,7 @@ export default function App() {
     return () => window.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
   }, [activeOverlay, actions]);
 
-  // Global keyboard shortcuts (M map, ? help, E e-bike, P postcard, Esc close overlay)
+  // Global keyboard shortcuts (M map, ? help, E e-bike, P postcard, R Real Montreal, Esc close overlay)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -140,6 +140,7 @@ export default function App() {
 
       if (k === 'e') hudActions.toggleEbike();
       else if (k === 'p') hudActions.savePostcard();
+      else if (k === 'r') hudActions.toggleRealMontreal();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -181,7 +182,9 @@ export default function App() {
           >
             <TopBar
               locale={locale} isDark={isDark} viewport={hudViewport} mood={mood} weather={weather}
-              muted={muted} driftPhaseEn={hud.driftPhaseEn} driftPhaseFr={hud.driftPhaseFr}
+              muted={muted} realMontreal={realMontreal}
+              effectiveWeatherEn={hud.effectiveWeatherEn} effectiveWeatherFr={hud.effectiveWeatherFr}
+              driftPhaseEn={hud.driftPhaseEn} driftPhaseFr={hud.driftPhaseFr}
               activeSpotId={activeSpotId} streetName={hud.streetName}
               neighborhoodEn={hud.neighborhoodEn} neighborhoodFr={hud.neighborhoodFr}
               gradePct={hud.gradePct} unlockedMoments={hud.unlockedMoments}
@@ -201,6 +204,7 @@ export default function App() {
             />
             <SpeechBubble
               bubble={hud.speechBubble} locale={locale} isDark={isDark}
+              realMontreal={realMontreal}
               unlockedMoments={hud.unlockedMoments} postcardToast={postcardToast}
               isEbike={hud.isEbike} isCruising={hud.isCruising} viewMode={hud.viewMode}
               nearbyBixiName={hud.nearbyBixi?.name ?? null}
@@ -252,7 +256,8 @@ export default function App() {
             riderX={hud.x} riderZ={hud.z} riderHeadingRad={hud.headingRad} roads={roads}
             bixiDocks={liveDocks} loadedCafes={getLoadedCafes()}
             activeWaypoint={activeTarget} onPinWaypoint={actions.setWaypoint}
-            onClose={actions.closeOverlay} onJumpSpot={actions.jumpSpot} onJumpXZ={actions.jumpXZ}
+            onClose={actions.closeOverlay} onJumpSpot={actions.jumpSpot}
+            onJumpXZ={(x, z, headingDeg) => actions.jumpXZ(x, z, headingDeg)}
           />
         )}
         {(activeOverlay === 'help' || helpMounted) && (

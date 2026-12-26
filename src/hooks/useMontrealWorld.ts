@@ -13,6 +13,7 @@ import type { BixiStation, LngLat, MontrealWeather, ZoneADataset } from '../type
 import { extractIslandRings } from '../utils/geo';
 import type { MontrealWorldEngine } from '../world/MontrealWorldEngine';
 import type { RoadSegmentIndex } from '../world/chunkBuilder';
+import { cancelSpeechSynthesis } from '../world/sound';
 import {
   MONTREAL_SPOTS,
   type CafeEntry,
@@ -47,6 +48,7 @@ const INITIAL_HUD_SNAPSHOT: RideHudSnapshot = {
   neighborhoodFr: 'Centre-ville · Ville-Marie',
   isEbike: false,
   isCruising: false,
+  realMontreal: false,
   viewMode: 'handlebars',
   loadedChunks: 0,
   nearbyBixi: null,
@@ -70,6 +72,7 @@ export interface UseMontrealWorldResult {
   isDark: boolean;
   locale: Locale;
   muted: boolean;
+  realMontreal: boolean;
   hasMoved: boolean;
   hud: RideHudSnapshot;
   wayfinder: WayfinderState | null;
@@ -95,6 +98,13 @@ export function buildHudViewport(
     useTouchTargets: viewport.hasTouch || viewport.isPhone,
     showTopPlacesStrip: viewport.showTopPlacesStrip,
     constrainHudWidth: viewport.screenClass === 'ultrawide',
+    isCompactTopBar:
+      viewport.isCompactTopBar ||
+      viewport.screenClass === 'phone-landscape' ||
+      viewport.screenClass === 'compact-portrait' ||
+      viewport.screenClass === 'phone-portrait' ||
+      viewport.width < 1024,
+    maxHudWidthPx: viewport.maxHudWidthPx,
     minimapSizePx: viewport.minimapPx,
     width: viewport.width,
     height: viewport.height,
@@ -126,6 +136,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
   const [mood, setMoodState] = useState<WorldMood>('drift');
   const [locale, setLocaleState] = useState<Locale>('en');
   const [muted, setMutedState] = useState(false);
+  const [realMontreal, setRealMontrealState] = useState(false);
   const [hasMoved, setHasMoved] = useState(false);
   const [hud, setHud] = useState<RideHudSnapshot>(INITIAL_HUD_SNAPSHOT);
   const [postcardFlash, setPostcardFlash] = useState(false);
@@ -141,6 +152,8 @@ export function useMontrealWorld(): UseMontrealWorldResult {
   localeRef.current = locale;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const realMontrealRef = useRef(realMontreal);
+  realMontrealRef.current = realMontreal;
   const liveDocksRef = useRef(liveDocks);
   liveDocksRef.current = liveDocks;
   const waypointRef = useRef(activeWaypoint);
@@ -151,6 +164,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
   const flashTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const inputPausedRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   const isDark = useMemo(() => {
     if (mood === 'night') return true;
@@ -205,6 +219,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       manifest,
       initialSpot: INITIAL_SPOT,
       autoCruiseOnStart: touchFirst,
+      initialRealMontreal: realMontrealRef.current,
       onHudUpdate: (snap) => {
         setHud(snap);
         if (snap.speedKmh >= 4) setHasMoved(true);
@@ -314,9 +329,11 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     engineRef.current?.applyMood(mood, weather);
   }, [mood, weather]);
 
-  // Clear pending postcard UI timers on unmount
+  // Track mounted lifetime and clear pending postcard UI timers on unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
@@ -340,12 +357,12 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       currentLocale,
       weatherLabel,
     );
-    if (!result) return;
+    if (!isMountedRef.current || !result) return;
 
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
     setPostcardFlash(true);
     flashTimerRef.current = window.setTimeout(() => {
-      setPostcardFlash(false);
+      if (isMountedRef.current) setPostcardFlash(false);
       flashTimerRef.current = null;
     }, 160);
 
@@ -374,6 +391,8 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       }
     }
 
+    if (!isMountedRef.current) return;
+
     if (!shared) {
       const downloadUrl =
         result.dataUrl || (result.blob ? URL.createObjectURL(result.blob) : '');
@@ -387,12 +406,14 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       }
     }
 
+    if (!isMountedRef.current) return;
+
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     setPostcardToast(
       currentLocale === 'fr' ? 'Carte postale enregistrée' : 'Postcard saved',
     );
     toastTimerRef.current = window.setTimeout(() => {
-      setPostcardToast(null);
+      if (isMountedRef.current) setPostcardToast(null);
       toastTimerRef.current = null;
     }, 2400);
   }, []);
@@ -436,6 +457,18 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       toggleEbike: () => {
         engineRef.current?.toggleEbike();
       },
+      setRealMontreal: (enabled) => {
+        if (realMontrealRef.current === enabled) return;
+        realMontrealRef.current = enabled;
+        setRealMontrealState(enabled);
+        engineRef.current?.setRealMontreal(enabled);
+      },
+      toggleRealMontreal: () => {
+        const next = !realMontrealRef.current;
+        realMontrealRef.current = next;
+        setRealMontrealState(next);
+        engineRef.current?.setRealMontreal(next);
+      },
       ringBell: () => {
         engineRef.current?.ringBell();
       },
@@ -452,7 +485,9 @@ export function useMontrealWorld(): UseMontrealWorldResult {
         setMoodState(nextMood);
       },
       setMuted: (nextMuted) => {
+        mutedRef.current = nextMuted;
         setMutedState(nextMuted);
+        if (nextMuted) cancelSpeechSynthesis();
         engineRef.current?.setMuted(nextMuted);
       },
       setLocale: (nextLocale) => {
@@ -502,6 +537,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     isDark,
     locale,
     muted,
+    realMontreal,
     hasMoved,
     hud,
     wayfinder,

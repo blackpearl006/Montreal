@@ -600,11 +600,16 @@ export class BixiBikeRig {
     this.leftBrakeLever.rotation.y = 0.58 - this.brakePull * 0.24;
     this.rightBrakeLever.rotation.y = -0.58 + this.brakePull * 0.24;
 
-    // Positive rotation.z leans +Y toward -X (left), matching positive steerAngle (left turn)
-    const leanTarget = steerAngle * Math.min(1, speedMs / 7.5) * 0.42;
+    // Positive rotation.z leans +Y toward -X (left), matching positive steerAngle (left turn).
+    // Gate smoothly to 0 at standstill (< 0.25 m/s) so wall stops never leave the bike leaning or twitching.
+    const leanTarget =
+      speedMs < 0.25 ? 0 : steerAngle * Math.min(1, (speedMs - 0.25) / 7.25) * 0.42;
     const cadenceSway = pedaling && speedMs > 0.6 ? Math.sin(this.wheelAngle * 0.45) * 0.022 : 0;
     this.bodyLeanGroup.rotation.z +=
       (leanTarget + cadenceSway - this.bodyLeanGroup.rotation.z) * Math.min(1, dt * 10);
+    if (leanTarget === 0 && cadenceSway === 0 && Math.abs(this.bodyLeanGroup.rotation.z) < 1e-4) {
+      this.bodyLeanGroup.rotation.z = 0;
+    }
     this.bodyLeanGroup.position.y = hopY;
 
     // Crisp twist-bell vibration when ringing!

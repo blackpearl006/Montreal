@@ -7,6 +7,14 @@ import {
   type BuildingCollider,
   type VehicleCollider,
 } from '../collision';
+import {
+  buildLachineCanalColliders,
+  sampleLachineBridgeDeckY,
+} from '../lachineCanal';
+import { TerrainHeightSampler } from '../terrainHeight';
+import { MONTREAL_SPOTS, type WorldManifest } from '../types';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 // CW (negative signed area in XZ) 10m x 10m square building: x in [0,10], z in [0,10]
 const SQUARE_BLDG: BuildingCollider = {
@@ -256,5 +264,77 @@ describe('Building & Vehicle Collision Physics', () => {
     expect(frontEject.nz).toBeCloseTo(-1, 5);
     expect(-4.8 + frontEject.pushZ).toBeLessThanOrEqual(-bus.halfL - 0.72);
     expect(resolveCircleOBBCollision(0.1 + frontEject.pushX, -4.8 + frontEject.pushZ, 0.72, bus).hit).toBe(false);
+  });
+
+  describe('Lachine Canal colliders & arched bridge deck sampler', () => {
+    const manifest = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'public/chunks/manifest.json'), 'utf-8'),
+    ) as WorldManifest;
+
+    it('keeps lachine-canal spawn (690.4, 1695.7) clear and blocks/ejects canal water center', () => {
+      const canalColliders = buildLachineCanalColliders();
+      expect(canalColliders.length).toBeGreaterThanOrEqual(3);
+
+      const spot = MONTREAL_SPOTS.find((s) => s.id === 'lachine-canal')!;
+      expect(spot.x).toBeCloseTo(690.4, 1);
+      expect(spot.z).toBeCloseTo(1695.7, 1);
+
+      const spawnRes = resolveRiderCollisions(spot.x, spot.z, 3, 2, 0.72, canalColliders, []);
+      expect(spawnRes.hitWall).toBe(false);
+      expect(spawnRes.x).toBe(spot.x);
+      expect(spawnRes.z).toBe(spot.z);
+
+      // Canal water center in Griffintown straightaway (722, 1718) & Peel Basin (1100, 1450)
+      for (const [wx, wz] of [
+        [722, 1718],
+        [445, 1940],
+        [1100, 1450],
+      ]) {
+        const waterRes = resolveRiderCollisions(wx, wz, 0, 0, 0.72, canalColliders, []);
+        expect(waterRes.hitWall, `Water (${wx}, ${wz}) should block/eject`).toBe(true);
+        const stillInside = canalColliders.some((c) => pointInPolygonXZ(waterRes.x, waterRes.z, c.flat));
+        expect(stillInside).toBe(false);
+      }
+
+      // Bridge crossing gaps (Passerelle des Seigneurs & Rue Wellington) remain open for crossing
+      const wellingtonRes = resolveRiderCollisions(830.6, 1639.0, 0, 0, 0.72, canalColliders, []);
+      expect(wellingtonRes.hitWall).toBe(false);
+    });
+
+    it('elevates smoothly via sampleLachineBridgeDeckY over Passerelle des Seigneurs (342, 2036)', () => {
+      const terrain = new TerrainHeightSampler(manifest.terrain);
+      const cx = 342.0;
+      const cz = 2036.0;
+
+      // Far away -> returns null
+      expect(sampleLachineBridgeDeckY(0, 0, terrain)).toBeNull();
+
+      // At bridge crown (342, 2036): significantly elevated above base terrain (waterY + ~5.3m)
+      const baseY = terrain.getHeight(cx, cz);
+      const crownY = sampleLachineBridgeDeckY(cx, cz, terrain);
+      expect(crownY).not.toBeNull();
+      expect(crownY!).toBeGreaterThan(baseY + 4.5);
+
+      // Walk along cross-canal normal from crown outward across span + approach ramp (0m..36m)
+      // Canal direction at (342, 2036) is approx toward (445, 1940) -> tangent ~(0.73, -0.68), normal ~(0.68, 0.73)
+      const dx = 445 - 342;
+      const dz = 1940 - 2036;
+      const tLen = Math.hypot(dx, dz);
+      const nx = -(dz / tLen);
+      const nz = dx / tLen;
+
+      const samples: number[] = [];
+      for (let u = 0; u <= 34; u += 2) {
+        const y = sampleLachineBridgeDeckY(cx + nx * u, cz + nz * u, terrain);
+        if (y !== null) samples.push(y);
+      }
+      expect(samples.length).toBeGreaterThanOrEqual(12);
+
+      // Monotonically non-increasing from crown down to bank ramp & no sudden jumps > 1.2m per 2m step
+      for (let i = 1; i < samples.length; i++) {
+        expect(samples[i]).toBeLessThanOrEqual(samples[i - 1] + 0.02);
+        expect(samples[i - 1] - samples[i]).toBeLessThan(1.2);
+      }
+    });
   });
 });

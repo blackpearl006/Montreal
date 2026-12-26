@@ -6,13 +6,19 @@ import type { TerrainGrid } from './types';
  */
 export const WATER_THRESHOLD_M = 1.2;
 
+export interface TerrainSurfaceNormal {
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
 /**
  * Pure, DOM-free and Three.js-free terrain height sampler safe for Web Workers.
  */
 export class TerrainHeightSampler {
   readonly grid: TerrainGrid;
-  private readonly stepX: number;
-  private readonly stepZ: number;
+  readonly stepX: number;
+  readonly stepZ: number;
 
   constructor(grid: TerrainGrid) {
     this.grid = grid;
@@ -21,8 +27,9 @@ export class TerrainHeightSampler {
   }
 
   /**
-   * Bilinearly interpolated terrain elevation (meters above St. Lawrence River).
-   * Out-of-bounds coordinates clamp cleanly to the nearest grid edge.
+   * Exact piecewise-linear barycentric terrain elevation (meters above St. Lawrence datum)
+   * matching THREE.PlaneGeometry's (a,b,d)/(b,c,d) anti-diagonal (tx + tz = 1) triangulation
+   * in Three.js r176. Out-of-bounds coordinates clamp cleanly to the nearest grid edge.
    */
   getHeight(x: number, z: number): number {
     const g = this.grid;
@@ -43,9 +50,58 @@ export class TerrainHeightSampler {
     const h01 = g.heights[idx00 + g.cols];
     const h11 = g.heights[idx00 + g.cols + 1];
 
-    const top = h00 + (h10 - h00) * tx;
-    const bot = h01 + (h11 - h01) * tx;
-    return top + (bot - top) * tz;
+    if (tx + tz <= 1) {
+      // PlaneGeometry triangle 1: (0,0)-(0,1)-(1,0)
+      return h00 + (h10 - h00) * tx + (h01 - h00) * tz;
+    }
+    // PlaneGeometry triangle 2: (0,1)-(1,1)-(1,0)
+    return h11 + (h01 - h11) * (1 - tx) + (h10 - h11) * (1 - tz);
+  }
+
+  /**
+   * Exact unit upward surface normal (+Y > 0) of the active PlaneGeometry terrain triangle at (x, z).
+   */
+  getSurfaceNormal(x: number, z: number): TerrainSurfaceNormal {
+    const g = this.grid;
+    if (
+      g.cols < 2 ||
+      g.rows < 2 ||
+      g.heights.length === 0 ||
+      this.stepX === 0 ||
+      this.stepZ === 0
+    ) {
+      return { nx: 0, ny: 1, nz: 0 };
+    }
+
+    const fx = (x - g.minX) / this.stepX;
+    const fz = (z - g.minZ) / this.stepZ;
+    const cx = Math.max(0, Math.min(g.cols - 2, Math.floor(fx)));
+    const cz = Math.max(0, Math.min(g.rows - 2, Math.floor(fz)));
+    const tx = Math.max(0, Math.min(1, fx - cx));
+    const tz = Math.max(0, Math.min(1, fz - cz));
+
+    const idx00 = cz * g.cols + cx;
+    const h00 = g.heights[idx00];
+    const h10 = g.heights[idx00 + 1];
+    const h01 = g.heights[idx00 + g.cols];
+    const h11 = g.heights[idx00 + g.cols + 1];
+
+    let dhdx: number;
+    let dhdz: number;
+    if (tx + tz <= 1) {
+      dhdx = (h10 - h00) / this.stepX;
+      dhdz = (h01 - h00) / this.stepZ;
+    } else {
+      dhdx = (h11 - h01) / this.stepX;
+      dhdz = (h11 - h10) / this.stepZ;
+    }
+
+    const invLen = 1 / Math.hypot(-dhdx, 1, -dhdz);
+    return {
+      nx: -dhdx * invLen,
+      ny: invLen,
+      nz: -dhdz * invLen,
+    };
   }
 
   /**

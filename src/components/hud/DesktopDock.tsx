@@ -137,13 +137,13 @@ export const DesktopDock = memo(function DesktopDock({
   return (
     <div className="mx-auto flex w-full max-w-[1600px] items-end justify-between gap-4">
       {/* Bottom-Left: Quiet 1-Tap Montreal Places Pill */}
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <nav
           aria-label={locale === 'fr' ? 'Quartiers de Montréal' : 'Montreal neighborhoods'}
           style={{ touchAction: 'pan-x', WebkitOverflowScrolling: 'touch' }}
-          className={`pointer-events-auto flex min-w-0 items-center gap-1 rounded-full p-1 thin-scroll max-lg:max-w-[48vw] max-lg:overflow-x-auto ${glassClass}`}
+          className={`pointer-events-auto places-scroll-fade flex min-w-0 items-center gap-1 rounded-full p-1 thin-scroll max-lg:overflow-x-auto ${glassClass}`}
         >
-          {MONTREAL_SPOTS.slice(0, 5).map((spot) => {
+          {MONTREAL_SPOTS.map((spot) => {
             const active = activeSpotId === spot.id;
             return (
               <button
@@ -215,6 +215,7 @@ export const DesktopDock = memo(function DesktopDock({
             type="button"
             onClick={actions.toggleCruise}
             aria-pressed={isCruising}
+            title={locale === 'fr' ? 'Mode croisière (C)' : 'Cruise mode (C)'}
             style={{ touchAction: 'manipulation' }}
             className={`apple-btn flex cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium ${controlBtnHeight} ${focusCls} ${
               isCruising ? 'bg-[#0071e3] text-white' : hoverCls
@@ -271,7 +272,7 @@ export const DesktopDock = memo(function DesktopDock({
                       }}
                       style={{ touchAction: 'manipulation' }}
                       className={`apple-btn flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 text-left text-xs font-medium ${
-                        useTouchTargets ? 'min-h-[42px]' : 'h-9'
+                        useTouchTargets ? 'min-h-[44px]' : 'h-9'
                       } ${focusCls} ${selected ? 'bg-[#0071e3] text-white' : hoverCls}`}
                     >
                       <span className="flex items-center gap-2">

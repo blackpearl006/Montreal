@@ -1,13 +1,15 @@
 import { memo, useEffect, useRef, useState } from 'react';
+import { TrafficCone } from 'lucide-react';
 import type { FrenchBubble } from '../../world/montrealSoul';
 import type { CameraMode, Locale, TourMomentId } from '../../world/types';
-import { MONTREAL_TOUR_MOMENTS } from '../../world/types';
+import { getTourMoments } from '../../world/types';
 import { getViewModeLabel, glassSurfaceClass } from './types';
 
 export interface SpeechBubbleProps {
   bubble: FrenchBubble | null;
   locale: Locale;
   isDark: boolean;
+  realMontreal?: boolean;
   unlockedMoments?: TourMomentId[];
   postcardToast?: string | null;
   isEbike?: boolean;
@@ -26,6 +28,7 @@ export const SpeechBubble = memo(function SpeechBubble({
   bubble,
   locale,
   isDark,
+  realMontreal,
   unlockedMoments,
   postcardToast,
   isEbike,
@@ -43,6 +46,7 @@ export const SpeechBubble = memo(function SpeechBubble({
   const prevPostcardRef = useRef<string | null>(postcardToast ?? null);
   const prevEbikeRef = useRef<boolean | undefined>(isEbike);
   const prevCruiseRef = useRef<boolean | undefined>(isCruising);
+  const prevRealMontrealRef = useRef<boolean | undefined>(realMontreal);
   const prevViewModeRef = useRef<CameraMode | undefined>(viewMode);
   const lastProximityAtRef = useRef<number>(0);
   const lastProximityKeyRef = useRef<string | null>(null);
@@ -60,18 +64,38 @@ export const SpeechBubble = memo(function SpeechBubble({
     const prev = prevUnlockedRef.current;
     const newlyUnlocked = unlockedMoments.filter((id) => !prev.has(id));
     if (newlyUnlocked.length > 0) {
-      const def = MONTREAL_TOUR_MOMENTS.find((m) => m.id === newlyUnlocked[0]);
+      const tourMoments = getTourMoments(realMontreal ?? false);
+      const def = tourMoments.find((m) => m.id === newlyUnlocked[0]);
       if (def) {
         const title = locale === 'fr' ? def.titleFr : def.titleEn;
         setLiveAnnouncement(
           locale === 'fr'
-            ? `Défi débloqué : ${title}, ${unlockedMoments.length} sur ${MONTREAL_TOUR_MOMENTS.length}`
-            : `Tour unlocked: ${title}, ${unlockedMoments.length} of ${MONTREAL_TOUR_MOMENTS.length}`,
+            ? `Défi débloqué : ${title}, ${unlockedMoments.length} sur ${tourMoments.length}`
+            : `Tour unlocked: ${title}, ${unlockedMoments.length} of ${tourMoments.length}`,
         );
       }
     }
     prevUnlockedRef.current = new Set(unlockedMoments);
-  }, [unlockedMoments, locale]);
+  }, [unlockedMoments, locale, realMontreal]);
+
+  useEffect(() => {
+    if (
+      realMontreal !== undefined &&
+      prevRealMontrealRef.current !== undefined &&
+      realMontreal !== prevRealMontrealRef.current
+    ) {
+      setLiveAnnouncement(
+        realMontreal
+          ? locale === 'fr'
+            ? 'Mode Vrai Montréal activé — cônes orange, nids-de-poule et répliques québécoises'
+            : 'Real Montreal mode enabled — orange cones, potholes, and Québécois banter'
+          : locale === 'fr'
+            ? 'Mode Montréal paisible activé'
+            : 'Gentle Montreal mode enabled',
+      );
+    }
+    prevRealMontrealRef.current = realMontreal;
+  }, [realMontreal, locale]);
 
   useEffect(() => {
     if (isEbike !== undefined && prevEbikeRef.current !== undefined && isEbike !== prevEbikeRef.current) {
@@ -126,6 +150,10 @@ export const SpeechBubble = memo(function SpeechBubble({
   useEffect(() => {
     if (!bubble) return;
     if (bubble.id === lastBubbleIdRef.current) return;
+    if (bubble.id.startsWith('real-mtl-')) {
+      lastBubbleIdRef.current = bubble.id;
+      return;
+    }
     const now = Date.now();
     if (now - lastBubbleAtRef.current < BUBBLE_MIN_COOLDOWN_MS) return;
 
@@ -180,13 +208,26 @@ export const SpeechBubble = memo(function SpeechBubble({
       {bubble && (
         <div
           key={bubble.id}
-          role="status"
           className="pointer-events-none flex w-full justify-center px-4"
         >
           <div
-            className={`apple-bubble max-w-xs rounded-2xl px-4 py-2.5 text-center sm:max-w-sm ${glassClass}`}
+            className={`apple-bubble max-w-xs rounded-2xl px-4 py-2.5 text-center sm:max-w-sm ${glassClass} ${
+              bubble.speaker === 'cone'
+                ? isDark
+                  ? 'ring-1 ring-[#fb923c]/45'
+                  : 'ring-1 ring-[#ea580c]/35'
+                : ''
+            }`}
           >
             <div className="text-[13px] font-semibold leading-snug tracking-[-0.01em]">
+              {bubble.speaker === 'cone' && (
+                <TrafficCone
+                  className={`mr-1.5 -mt-0.5 inline-block h-3.5 w-3.5 ${
+                    isDark ? 'text-[#fb923c]' : 'text-[#ea580c]'
+                  }`}
+                  aria-hidden="true"
+                />
+              )}
               “{bubble.fr}”
             </div>
             {locale === 'en' && (

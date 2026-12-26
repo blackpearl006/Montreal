@@ -58,6 +58,7 @@ interface SharedChunkAssets {
   plexStairMat: THREE.MeshStandardMaterial;
   vertexRoofMat: THREE.MeshStandardMaterial;
   crosswalkMat: THREE.MeshStandardMaterial;
+  parkPathMat: THREE.MeshStandardMaterial;
   roofSnowUniforms: {
     uRoofSnowMix: { value: number };
     uRoofSnowColor: { value: THREE.Color };
@@ -835,8 +836,18 @@ function getSharedAssets(): SharedChunkAssets {
     roughness: 0.72,
     metalness: 0.02,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+
+  const parkPathMat = new THREE.MeshStandardMaterial({
+    color: 0xbdb19c,
+    roughness: 0.96,
+    metalness: 0.0,
+    envMapIntensity: 0.30,
+    polygonOffset: true,
+    polygonOffsetFactor: -1.5,
+    polygonOffsetUnits: -1.5,
   });
 
   sharedAssets = {
@@ -860,6 +871,7 @@ function getSharedAssets(): SharedChunkAssets {
     plexStairMat,
     vertexRoofMat,
     crosswalkMat,
+    parkPathMat,
     roofSnowUniforms,
     textures,
   };
@@ -896,6 +908,17 @@ export function updateSharedChunkMood(opts: {
     cwCol.lerp(new THREE.Color(isNight ? 0x9aa8b8 : 0xeef4fa), snowFactor * 0.45);
   }
   sharedAssets.crosswalkMat.color.copy(cwCol);
+
+  const snowClamped = Math.max(0, Math.min(1, snowFactor));
+  const ppCol = new THREE.Color(
+    isNight ? 0x56595e : isRain ? 0x8f8a80 : isGolden ? 0xd8c3a5 : 0xbdb19c,
+  );
+  if (snowClamped > 0.01) {
+    ppCol.lerp(new THREE.Color(isNight ? 0x68788a : 0xdfe8f0), snowClamped * 0.85);
+  }
+  sharedAssets.parkPathMat.color.copy(ppCol);
+  sharedAssets.parkPathMat.roughness = isRain ? 0.78 : 0.96 - snowClamped * 0.06;
+  sharedAssets.parkPathMat.envMapIntensity = isRain ? 0.42 : 0.30;
 }
 
 /**
@@ -937,6 +960,7 @@ export function disposeSharedChunkAssets(): void {
   sa.plexStairMat.dispose();
   sa.vertexRoofMat.dispose();
   sa.crosswalkMat.dispose();
+  sa.parkPathMat.dispose();
 }
 
 // ============================================================================
@@ -1076,6 +1100,7 @@ function resolveOptionalMaterials(
 ): {
   roofMat: THREE.Material;
   crosswalkMat: THREE.Material;
+  parkPathMat: THREE.Material;
   coniferFoliageMat: THREE.Material;
   plexStairMat: THREE.Material;
 } {
@@ -1088,6 +1113,7 @@ function resolveOptionalMaterials(
       : sa.vertexRoofMat;
 
   const crosswalkMat = ext.crosswalkMat ?? sa.crosswalkMat;
+  const parkPathMat = ext.parkPathMat ?? sa.parkPathMat;
   const coniferFoliageMat = ext.coniferFoliageMat ?? materials.treeFoliageMat;
   const plexStairMat = ext.plexStairMat ?? ext.wroughtIronMat ?? sa.plexStairMat;
 
@@ -1097,7 +1123,7 @@ function resolveOptionalMaterials(
     materials.sidewalkMat.needsUpdate = true;
   }
 
-  return { roofMat, crosswalkMat, coniferFoliageMat, plexStairMat };
+  return { roofMat, crosswalkMat, parkPathMat, coniferFoliageMat, plexStairMat };
 }
 
 /**
@@ -1158,6 +1184,14 @@ export function buildChunkMeshFromBuffers(
     const roadMesh = new THREE.Mesh(roadGeo, materials.roadMat);
     roadMesh.receiveShadow = true;
     group.add(roadMesh);
+  }
+
+  if (payload.parkPath) {
+    const ppGeo = hydratePackedGeometry(payload.parkPath);
+    disposables.push(ppGeo);
+    const ppMesh = new THREE.Mesh(ppGeo, resolved.parkPathMat);
+    ppMesh.receiveShadow = true;
+    group.add(ppMesh);
   }
 
   if (payload.crosswalk) {

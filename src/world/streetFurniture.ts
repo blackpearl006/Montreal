@@ -18,11 +18,21 @@ interface ChunkFurnitureEntry {
 }
 
 interface VertexSegRef {
+  px: number;
+  pz: number;
   ux: number;
   uz: number;
   name: string;
   kind: number;
   widthM: number;
+}
+
+interface RoadClearanceSeg {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  halfW: number;
 }
 
 interface IntersectionCorner {
@@ -38,7 +48,8 @@ interface IntersectionCorner {
 const MAX_CORNERS_PER_CHUNK = 16;
 const MAX_HYDRANTS_PER_CHUNK = 16;
 const MAX_BENCHES_PER_CHUNK = 16;
-const SIDEWALK_Y_OFFSET = 0.18;
+const SIDEWALK_Y_OFFSET = 0.20;
+const ROAD_GRID_CELL_M = 32;
 
 /**
  * Format Montreal street names into authentic Ville de Montréal green enamel blade odonyms
@@ -91,6 +102,77 @@ function isInsideCollider(
       continue;
     }
     if (pointInPolygonXZ(x, z, c.flat)) return true;
+  }
+  return false;
+}
+
+function buildRoadClearanceGrid(
+  roads: StreetFurnitureRoadInput[],
+): Map<string, RoadClearanceSeg[]> {
+  const grid = new Map<string, RoadClearanceSeg[]>();
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    const halfW = (r.widthM ?? defaultRoadWidth(r.kind)) * 0.5;
+    const seg: RoadClearanceSeg = {
+      x1: r.x1,
+      z1: r.z1,
+      x2: r.x2,
+      z2: r.z2,
+      halfW,
+    };
+    const pad = halfW + 2.5;
+    const cx0 = Math.floor((Math.min(r.x1, r.x2) - pad) / ROAD_GRID_CELL_M);
+    const cx1 = Math.floor((Math.max(r.x1, r.x2) + pad) / ROAD_GRID_CELL_M);
+    const cz0 = Math.floor((Math.min(r.z1, r.z2) - pad) / ROAD_GRID_CELL_M);
+    const cz1 = Math.floor((Math.max(r.z1, r.z2) + pad) / ROAD_GRID_CELL_M);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const key = `${cx},${cz}`;
+        let list = grid.get(key);
+        if (!list) {
+          list = [];
+          grid.set(key, list);
+        }
+        list.push(seg);
+      }
+    }
+  }
+  return grid;
+}
+
+function isInsideAnyRoadCorridor(
+  x: number,
+  z: number,
+  roadGrid: Map<string, RoadClearanceSeg[]>,
+  minClearanceM: number,
+): boolean {
+  const gx = Math.floor(x / ROAD_GRID_CELL_M);
+  const gz = Math.floor(z / ROAD_GRID_CELL_M);
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      const segs = roadGrid.get(`${gx + ox},${gz + oz}`);
+      if (!segs) continue;
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        const dx = s.x2 - s.x1;
+        const dz = s.z2 - s.z1;
+        const lenSq = dx * dx + dz * dz;
+        let t = 0;
+        if (lenSq > 1e-6) {
+          t = ((x - s.x1) * dx + (z - s.z1) * dz) / lenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+        }
+        const cx = s.x1 + dx * t;
+        const cz = s.z1 + dz * t;
+        const limit = s.halfW + minClearanceM;
+        const ddx = x - cx;
+        const ddz = z - cz;
+        if (ddx * ddx + ddz * ddz < limit * limit) {
+          return true;
+        }
+      }
+    }
   }
   return false;
 }
@@ -499,10 +581,12 @@ export class StreetFurnitureManager {
   }
 
   /**
-   * Extract deduplicated corner intersections from chunk road segments (6 m spatial hash).
+   * Extract deduplicated corner intersections from chunk road segments (6 m spatial hash),
+   * verifying every sign pole clears both building colliders and ALL road/bikeway corridors.
    */
   private extractCorners(
     roads: StreetFurnitureRoadInput[],
+    roadGrid: Map<string, RoadClearanceSeg[]>,
     colliders?: BuildingCollider[],
   ): IntersectionCorner[] {
     const grid = new Map<string, { x: number; z: number; segs: VertexSegRef[] }>();
@@ -518,6 +602,8 @@ export class StreetFurnitureManager {
         grid.set(key, cell);
       }
       cell.segs.push({
+        px: x,
+        pz: z,
         ux,
         uz,
         name,
@@ -561,25 +647,58 @@ export class StreetFurnitureManager {
       }
       if (!pickedB) continue;
 
-      // Orient unit tangents along the two intersecting road arms; P + offA*uA + offB*uB
-      // is then guaranteed to sit exactly (wA/2 + 0.9) m from Road A and (wB/2 + 0.9) m from Road B.
+      // Orient unit tangents along the two intersecting road arms and compute exact 2D line intersection
+      // when vertices in the 6m bucket are slightly offset, so corner offsets anchor to true centerlines.
       const uAx = first.ux;
       const uAz = first.uz;
       const uBx = pickedB.ux;
       const uBz = pickedB.uz;
-      const s = Math.abs(uAx * uBz - uAz * uBx);
+      const det = uAx * uBz - uAz * uBx;
+      const s = Math.abs(det);
       if (s < 0.35) continue;
 
-      const offA = (0.5 * pickedB.widthM + 0.9) / s;
-      const offB = (0.5 * first.widthM + 0.9) / s;
-      const poleX = cell.x + offA * uAx + offB * uBx;
-      const poleZ = cell.z + offA * uAz + offB * uBz;
+      let jx = (first.px + pickedB.px) * 0.5;
+      let jz = (first.pz + pickedB.pz) * 0.5;
+      const tInt = ((pickedB.px - first.px) * uBz - (pickedB.pz - first.pz) * uBx) / det;
+      const candJx = first.px + tInt * uAx;
+      const candJz = first.pz + tInt * uAz;
+      if (Math.hypot(candJx - jx, candJz - jz) <= 6.5) {
+        jx = candJx;
+        jz = candJz;
+      }
 
-      if (isInsideCollider(poleX, poleZ, colliders, 0.5)) continue;
+      // Try all 4 corner quadrants until one clears all road/bikeway corridors (>= hw + 1.15m) & buildings
+      const offA = (0.5 * pickedB.widthM + 1.35) / s;
+      const offB = (0.5 * first.widthM + 1.35) / s;
+      if (offA > 22 || offB > 22) continue;
+
+      const quadrants: readonly [number, number][] = [
+        [1, 1],
+        [-1, 1],
+        [1, -1],
+        [-1, -1],
+      ];
+      let poleX = 0;
+      let poleZ = 0;
+      let foundPole = false;
+      for (const [sA, sB] of quadrants) {
+        const px = jx + sA * offA * uAx + sB * offB * uBx;
+        const pz = jz + sA * offA * uAz + sB * offB * uBz;
+        if (
+          !isInsideCollider(px, pz, colliders, 0.5) &&
+          !isInsideAnyRoadCorridor(px, pz, roadGrid, 1.15)
+        ) {
+          poleX = px;
+          poleZ = pz;
+          foundPole = true;
+          break;
+        }
+      }
+      if (!foundPole) continue;
 
       candidates.push({
-        x: cell.x,
-        z: cell.z,
+        x: jx,
+        z: jz,
         poleX,
         poleZ,
         a: { ...first, ux: uAx, uz: uAz },
@@ -625,9 +744,10 @@ export class StreetFurnitureManager {
     const group = new THREE.Group();
     const disposables: { dispose: () => void }[] = [];
     const dummy = new THREE.Object3D();
+    const roadGrid = buildRoadClearanceGrid(roads);
 
     // --- 1. Deduplicated intersections: Poles (1 DC) + Green Blades (1 DC) + ARRÊT (1 DC) ---
-    const corners = this.extractCorners(roads, colliders);
+    const corners = this.extractCorners(roads, roadGrid, colliders);
     if (corners.length > 0) {
       const poleInst = new THREE.InstancedMesh(this.poleGeo, this.poleMat, corners.length);
       const bladeLabels: string[] = [];
@@ -753,15 +873,16 @@ export class StreetFurnitureManager {
       const widthM = r.widthM ?? defaultRoadWidth(r.kind);
       const side = nextRand() < 0.5 ? 1 : -1;
 
-      // Hydrant near curb edge (w/2 + 0.85 m)
+      // Hydrant near curb edge (w/2 + 0.95 m), verified clear of all crossing roads & buildings
       if (hydrantPlacements.length < MAX_HYDRANTS_PER_CHUNK && nextRand() < 0.48) {
         const t = 0.16 + nextRand() * 0.68;
-        const lat = (widthM * 0.5 + 0.85) * side;
+        const lat = (widthM * 0.5 + 0.95) * side;
         const hx = r.x1 + dx * t + nx * lat;
         const hz = r.z1 + dz * t + nz * lat;
         if (
           !tooCloseToCorner(hx, hz, 8) &&
           !isInsideCollider(hx, hz, colliders, 0.45) &&
+          !isInsideAnyRoadCorridor(hx, hz, roadGrid, 0.85) &&
           hydrantPlacements.every((h) => Math.hypot(hx - h.x, hz - h.z) > 48)
         ) {
           hydrantPlacements.push({
@@ -781,6 +902,7 @@ export class StreetFurnitureManager {
         if (
           !tooCloseToCorner(bx, bz, 10) &&
           !isInsideCollider(bx, bz, colliders, 0.7) &&
+          !isInsideAnyRoadCorridor(bx, bz, roadGrid, 1.15) &&
           benchPlacements.every((b) => Math.hypot(bx - b.x, bz - b.z) > 42)
         ) {
           benchPlacements.push({

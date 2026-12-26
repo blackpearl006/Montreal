@@ -23,7 +23,13 @@ export interface TourEvaluateStepParams {
   potholeResult: PotholeResult;
   nearMissKind?: VehicleCollider['kind'] | null;
   nearbyCafe?: { name: string; kind: number } | null;
+  /** Defaults to `true` when omitted so existing unit tests remain backward-compatible. */
+  realMontreal?: boolean;
+  /** True when the rider is within 22 m of a chonky Montreal squirrel (Gentle mode Slot #3). */
+  nearSquirrel?: boolean;
 }
+
+export type TourStepInput = TourEvaluateStepParams;
 
 export interface TourStepResult {
   bubble?: FrenchBubble;
@@ -147,31 +153,48 @@ export class TourController {
       potholeResult,
       nearMissKind,
       nearbyCafe,
+      realMontreal,
+      nearSquirrel = false,
     } = params;
 
+    const isRealMontreal = realMontreal ?? true;
     const soundCues: TourSoundCue[] = [];
     let bubble: FrenchBubble | undefined;
 
-    // 1. Montreal potholes ("nids-de-poule")
-    if (potholeResult === 'hit') {
-      this.pushCue(soundCues, 'pothole');
-      bubble = {
-        id: `ph-hit-${Math.round(now)}`,
-        fr: 'Aïe! Un beau nid-de-poule de Montréal!',
-        en: 'Ouch! Classic Montreal pothole! (Press Space to hop)',
-        speaker: 'cone',
-        createdAt: now,
-      };
-    } else if (potholeResult === 'hopped') {
-      const newlyUnlocked = this.unlockMoment('pothole');
-      this.pushCue(soundCues, 'chime');
-      bubble = {
-        id: newlyUnlocked ? `tour-pothole-${Math.round(now)}` : `ph-hop-${Math.round(now)}`,
-        fr: 'Beau saut par-dessus le nid-de-poule!',
-        en: 'Clean bunny-hop over the Montreal pothole!',
-        speaker: 'cone',
-        createdAt: now,
-      };
+    // 1A. Real Montreal potholes ("nids-de-poule")
+    if (isRealMontreal) {
+      if (potholeResult === 'hit') {
+        this.pushCue(soundCues, 'pothole');
+        bubble = {
+          id: `ph-hit-${Math.round(now)}`,
+          fr: 'Aïe! Un beau nid-de-poule de Montréal!',
+          en: 'Ouch! Classic Montreal pothole! (Hop to clear)',
+          speaker: 'cone',
+          createdAt: now,
+        };
+      } else if (potholeResult === 'hopped') {
+        const newlyUnlocked = this.unlockMoment('pothole');
+        this.pushCue(soundCues, 'chime');
+        bubble = {
+          id: newlyUnlocked ? `tour-pothole-${Math.round(now)}` : `ph-hop-${Math.round(now)}`,
+          fr: 'Beau saut par-dessus le nid-de-poule!',
+          en: 'Clean bunny-hop over the Montreal pothole!',
+          speaker: 'cone',
+          createdAt: now,
+        };
+      }
+    } else if (!this.unlockedMoments.has('pothole') && nearSquirrel && speedKmh >= 1) {
+      // 1B. Gentle Montreal Slot #3: Bagel Squirrel discovery
+      if (this.unlockMoment('pothole')) {
+        this.pushCue(soundCues, 'chime');
+        bubble = {
+          id: `tour-squirrel-${Math.round(now)}`,
+          fr: 'Gros écureuil montréalais repéré — zéro peur!',
+          en: 'Chonky Montreal squirrel spotted — zero fear!',
+          speaker: 'squirrel',
+          createdAt: now,
+        };
+      }
     }
 
     // 2. Tour discovery milestones (summit, winter BIXI, MURAL)
@@ -243,8 +266,8 @@ export class TourController {
       }
     }
 
-    // 4. Close-shave near-miss whoosh past vehicles
-    if (nearMissKind && now - this.lastWhooshAt > WHOOSH_COOLDOWN_MS) {
+    // 4. Close-shave near-miss whoosh past vehicles (Real Montreal mode only)
+    if (isRealMontreal && nearMissKind && now - this.lastWhooshAt > WHOOSH_COOLDOWN_MS) {
       this.lastWhooshAt = now;
       this.pushCue(soundCues, 'whoosh');
       if (!bubble) {

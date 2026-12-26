@@ -21,7 +21,7 @@ interface ShortcutRow {
 const RIDING_SHORTCUTS: ShortcutRow[] = [
   { keys: ['W', 'A', 'S', 'D'], labelEn: 'Pedal & steer (or Arrows)', labelFr: 'Pédaler et diriger (ou Flèches)' },
   { keys: ['Shift'], labelEn: 'Sprint boost', labelFr: 'Sprint rapide' },
-  { keys: ['Space'], labelEn: 'Hop potholes', labelFr: 'Sauter les nids-de-poule' },
+  { keys: ['Space'], labelEn: 'Bunny-hop (or Drone ascend)', labelFr: 'Sauter (ou monter en Drone)' },
   { keys: ['Drag'], labelEn: 'Look around', labelFr: 'Regarder autour' },
 ];
 
@@ -30,7 +30,8 @@ const VIEW_TOOL_SHORTCUTS: ShortcutRow[] = [
   { keys: ['1–5'], labelEn: 'Direct camera view', labelFr: 'Vue directe (1 à 5)' },
   { keys: ['E'], labelEn: 'Toggle E-Bike / Classic', labelFr: 'Vélo électrique / Classique' },
   { keys: ['B'], labelEn: 'Ring BIXI bell', labelFr: 'Sonner la cloche' },
-  { keys: ['C'], labelEn: 'Toggle Cruise mode', labelFr: 'Activer le mode croisière' },
+  { keys: ['C'], labelEn: 'Cruise (steer freely with A/D or ←/→)', labelFr: 'Croisière (diriger librement avec A/D ou ←/→)' },
+  { keys: ['R'], labelEn: 'Toggle Real Montreal mode', labelFr: 'Basculer le mode Vrai Montréal' },
   { keys: ['M'], labelEn: 'Explore Montreal map', labelFr: 'Carte de Montréal' },
   { keys: ['P'], labelEn: 'Save postcard', labelFr: 'Enregistrer une carte postale' },
   { keys: ['?'], labelEn: 'Keyboard shortcuts', labelFr: 'Raccourcis clavier' },
@@ -196,6 +197,71 @@ export function KeyboardHelpModal({
               {isFr ? 'BIXI classique' : 'BIXI Classic'}
             </span>
           </div>
+        </div>
+
+        {/* Data & Credits */}
+        <div
+          className={`mt-3 rounded-2xl border px-3 py-2.5 text-[11px] leading-relaxed ${
+            isDark
+              ? 'border-white/12 bg-white/[0.04] text-slate-300'
+              : 'border-black/8 bg-black/[0.03] text-[#52525b]'
+          }`}
+        >
+          <div className="mb-1 text-[10px] font-semibold tracking-wider uppercase opacity-80">
+            {isFr ? 'Données et crédits' : 'Data & Credits'}
+          </div>
+          <p>
+            <span className="font-semibold">{isFr ? 'Données ouvertes :' : 'Open Data:'}</span>{' '}
+            Overture Maps Foundation &amp; OpenStreetMap contributors (ODbL), BIXI Montréal (GBFS), STM (GTFS), Open-Meteo.
+          </p>
+          <p className="mt-0.5">
+            <span className="font-semibold">{isFr ? 'Inspiré par :' : 'Inspired by:'}</span>{' '}
+            <a
+              href="https://ridearoundsf.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              ridearoundsf.com
+            </a>
+            ,{' '}
+            <a
+              href="https://bikenyc.netlify.app/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              bikenyc.netlify.app
+            </a>
+            ,{' '}
+            <a
+              href="https://bangalore-metro.pages.dev/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              bangalore-metro.pages.dev
+            </a>
+            ,{' '}
+            <a
+              href="https://ridecambridge.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              ridecambridge.com
+            </a>
+            , and{' '}
+            <a
+              href="https://flyaroundbkk.vercel.app/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              flyaroundbkk.vercel.app
+            </a>
+            .
+          </p>
         </div>
       </div>
     </div>,

@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import type { TerrainGrid } from './types';
-import { TerrainHeightSampler, WATER_THRESHOLD_M } from './terrainHeight';
+import {
+  TerrainHeightSampler,
+  WATER_THRESHOLD_M,
+  type TerrainSurfaceNormal,
+} from './terrainHeight';
 
-export { TerrainHeightSampler, WATER_THRESHOLD_M };
+export { TerrainHeightSampler, WATER_THRESHOLD_M, type TerrainSurfaceNormal };
 
 export class TerrainSampler extends TerrainHeightSampler {
   constructor(grid: TerrainGrid) {
@@ -11,6 +15,13 @@ export class TerrainSampler extends TerrainHeightSampler {
 
   /**
    * Build the continuous Montreal ground terrain mesh + sunlit St. Lawrence water plane.
+   *
+   * Triangulation invariant: `THREE.PlaneGeometry(width, depth, cols - 1, rows - 1)` rotated
+   * `-PI / 2` around X places vertex `cz * cols + cx` at `(minX + cx * stepX, h, minZ + cz * stepZ)`
+   * and splits every cell along the anti-diagonal `tx + tz = 1` into triangles `(a,b,d)` and
+   * `(b,c,d)`. `TerrainHeightSampler.getHeight()` and `getSurfaceNormal()` rely directly on this
+   * exact triangulation for 0.000 m terrain-to-road conformance; do not change cell winding or
+   * subdivision orientation without updating `terrainHeight.ts` in lockstep.
    */
   createTerrainMeshes(): {
     groundMesh: THREE.Mesh;

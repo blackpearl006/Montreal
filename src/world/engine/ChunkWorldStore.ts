@@ -614,6 +614,23 @@ export class ChunkWorldStore {
   }
 
   /**
+   * Return road segments in the current chunk plus border-adjacent chunks
+   * when `(x, z)` is within `margin` meters (default 60m) of a chunk boundary,
+   * so Cruise road-following transitions seamlessly across chunk borders.
+   */
+  getNearbyRoads(x: number, z: number, margin = 60): readonly RoadSegmentIndex[] {
+    const chunks = this.getChunksWithinMargin(x, z, margin);
+    if (chunks.length === 0) return [];
+    if (chunks.length === 1) return chunks[0].roads;
+    const out: RoadSegmentIndex[] = [];
+    for (let c = 0; c < chunks.length; c++) {
+      const roads = chunks[c].roads;
+      for (let i = 0; i < roads.length; i++) out.push(roads[i]);
+    }
+    return out;
+  }
+
+  /**
    * Collect all real named Montreal cafés across currently loaded chunks.
    */
   getLoadedCafes(): CafeEntry[] {

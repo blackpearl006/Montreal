@@ -49,7 +49,7 @@ export interface MapModalProps {
   onPinWaypoint?: (target: WaypointTarget | null) => void;
   onClose: () => void;
   onJumpSpot: (spot: NeighborhoodSpot) => void;
-  onJumpXZ: (x: number, z: number) => void;
+  onJumpXZ: (x: number, z: number, headingDeg?: number) => void;
 }
 
 interface MapCamera {
@@ -78,6 +78,9 @@ interface MapPoiItem {
   spot?: NeighborhoodSpot;
   bixi?: LiveBixiDock;
   cafeKind?: number;
+  spawnX?: number;
+  spawnZ?: number;
+  headingDeg?: number;
   searchNorm: string;
   distanceM: number;
 }
@@ -90,6 +93,9 @@ interface IconicLandmarkDef {
   subtitleFr: string;
   x: number;
   z: number;
+  spawnX?: number;
+  spawnZ?: number;
+  headingDeg?: number;
 }
 
 const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
@@ -101,6 +107,9 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     subtitleFr: 'Parc Jean-Drapeau · Dôme géodésique',
     x: 2855.5,
     z: -1022.4,
+    spawnX: 2825.7,
+    spawnZ: -1093.1,
+    headingDeg: 157.1,
   },
   {
     id: 'lm-habitat-67',
@@ -110,6 +119,9 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     subtitleFr: 'Cité-du-Havre · Architecture emblématique',
     x: 1903.6,
     z: 544.5,
+    spawnX: 1840.9,
+    spawnZ: 578.4,
+    headingDeg: 61.6,
   },
   {
     id: 'lm-farine-five-roses',
@@ -119,6 +131,9 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     subtitleFr: 'Canal de Lachine · Enseigne lumineuse',
     x: 1131.3,
     z: 1244.7,
+    spawnX: 1147.3,
+    spawnZ: 1299.0,
+    headingDeg: 343.5,
   },
   {
     id: 'lm-oratoire-st-joseph',
@@ -128,6 +143,9 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     subtitleFr: 'Côte-des-Neiges · Versant du Mont-Royal',
     x: -3520.0,
     z: 1455.0,
+    spawnX: -3459.8,
+    spawnZ: 1511.9,
+    headingDeg: 313.4,
   },
   {
     id: 'lm-pont-jacques-cartier',
@@ -137,6 +155,9 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     subtitleFr: 'Sainte-Catherine · Accès du pont',
     x: 1365.3,
     z: -2167.1,
+    spawnX: 1359.9,
+    spawnZ: -2211.9,
+    headingDeg: 173.1,
   },
   {
     id: 'lm-mount-royal-cross',
@@ -146,6 +167,9 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     subtitleFr: 'Sommet du Mont-Royal · 209 m',
     x: -1544.8,
     z: -433.4,
+    spawnX: -1504.4,
+    spawnZ: -448.4,
+    headingDeg: 249.6,
   },
   {
     id: 'lm-place-ville-marie',
@@ -155,6 +179,9 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     subtitleFr: 'Centre-ville · Phare rotatif',
     x: -46.8,
     z: 366.7,
+    spawnX: 17.2,
+    spawnZ: 383.1,
+    headingDeg: 284.4,
   },
   {
     id: 'lm-lachine-canal',
@@ -162,8 +189,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Canal de Lachine · Griffintown',
     subtitleEn: 'Lachine Canal · Waterfront Bike Path',
     subtitleFr: 'Canal de Lachine · Piste cyclable riveraine',
-    x: 310,
-    z: 1990,
+    x: 690.4,
+    z: 1695.7,
+    spawnX: 690.4,
+    spawnZ: 1695.7,
+    headingDeg: 53.45,
   },
   {
     id: 'lm-notre-dame-basilica',
@@ -171,8 +201,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Basilique Notre-Dame',
     subtitleEn: 'Old Montreal · Iconic Gothic Revival Church',
     subtitleFr: 'Vieux-Montréal · Église néogothique emblématique',
-    x: 920,
-    z: 59,
+    x: 919.9,
+    z: 58.8,
+    spawnX: 861.8,
+    spawnZ: 34.4,
+    headingDeg: 108.6,
   },
   {
     id: 'lm-mary-queen-of-the-world',
@@ -180,8 +213,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Cathédrale Marie-Reine-du-Monde',
     subtitleEn: 'Downtown · Monumental Dome Church',
     subtitleFr: 'Centre-ville · Église cathédrale au grand dôme',
-    x: -23,
-    z: 645,
+    x: -22.9,
+    z: 644.5,
+    spawnX: -79.0,
+    spawnZ: 670.9,
+    headingDeg: 64.8,
   },
   {
     id: 'lm-christ-church-cathedral',
@@ -189,8 +225,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Cathédrale Christ Church',
     subtitleEn: 'Sainte-Catherine · Gothic Spire Church',
     subtitleFr: 'Sainte-Catherine · Église à flèche néogothique',
-    x: -167,
-    z: 139,
+    x: -166.7,
+    z: 138.6,
+    spawnX: -174.0,
+    spawnZ: 179.8,
+    headingDeg: 10.0,
   },
   {
     id: 'lm-st-patricks-basilica',
@@ -198,8 +237,23 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Basilique Saint-Patrick',
     subtitleEn: 'Downtown · Historic Green-Copper Church',
     subtitleFr: 'Centre-ville · Église historique au clocher vert',
-    x: 239,
-    z: 160,
+    x: 239.3,
+    z: 160.3,
+    spawnX: 280.8,
+    spawnZ: 138.9,
+    headingDeg: 215.2,
+  },
+  {
+    id: 'lm-saint-jean-baptiste',
+    nameEn: 'Saint-Jean-Baptiste Church',
+    nameFr: 'Église Saint-Jean-Baptiste',
+    subtitleEn: 'Plateau · Twin Copper-Domed Baroque Revival Church',
+    subtitleFr: 'Plateau · Église néo-baroque aux dômes de cuivre',
+    x: -827.8,
+    z: -1763.2,
+    spawnX: -868.5,
+    spawnZ: -1764.0,
+    headingDeg: 63.4,
   },
   {
     id: 'lm-palais-des-congres',
@@ -207,8 +261,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Palais des congrès · Pôle IA et conférences',
     subtitleEn: 'Quartier international · Technicolor Glass & Conferences',
     subtitleFr: 'Quartier international · Vitraux et grands congrès',
-    x: 624,
-    z: 67,
+    x: 624.1,
+    z: 66.7,
+    spawnX: 661.0,
+    spawnZ: 88.5,
+    headingDeg: 300.6,
   },
   {
     id: 'lm-quartier-des-spectacles',
@@ -216,8 +273,47 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Quartier des spectacles · Vie nocturne',
     subtitleEn: 'Place des Festivals · Concerts & Nightlife',
     subtitleFr: 'Place des Festivals · Spectacles et vie nocturne',
-    x: 109,
-    z: -311,
+    x: 152.0,
+    z: -308.0,
+    spawnX: 132.0,
+    spawnZ: -340.0,
+    headingDeg: 148.1,
+  },
+  {
+    id: 'lm-1000-de-la-gauchetiere',
+    nameEn: '1000 De La Gauchetière',
+    nameFr: '1000 De La Gauchetière',
+    subtitleEn: 'Downtown · Copper Pyramid Skyscraper (205 m)',
+    subtitleFr: 'Centre-ville · Gratte-ciel à pyramide de cuivre',
+    x: 132.1,
+    z: 752.9,
+    spawnX: 112.7,
+    spawnZ: 676.8,
+    headingDeg: 165.7,
+  },
+  {
+    id: 'lm-marche-bonsecours',
+    nameEn: 'Marché Bonsecours',
+    nameFr: 'Marché Bonsecours',
+    subtitleEn: 'Old Montreal · Neoclassical Hall & Silver Dome',
+    subtitleFr: 'Vieux-Montréal · Halle néoclassique au dôme argenté',
+    x: 1285.7,
+    z: -435.0,
+    spawnX: 1299.5,
+    spawnZ: -403.0,
+    headingDeg: 336.7,
+  },
+  {
+    id: 'lm-aldred-building',
+    nameEn: 'Aldred Building · Place d’Armes',
+    nameFr: 'Édifice Aldred · Place d’Armes',
+    subtitleEn: 'Old Montreal · 1931 Art Deco Limestone Tower',
+    subtitleFr: 'Vieux-Montréal · Tour Art déco de 1931',
+    x: 878.6,
+    z: -29.5,
+    spawnX: 867.6,
+    spawnZ: 23.5,
+    headingDeg: 11.8,
   },
   {
     id: 'lm-rue-crescent',
@@ -225,8 +321,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Rue Crescent · Bars et vie nocturne',
     subtitleEn: 'Downtown · Victorian Row, Pubs & Terrasses',
     subtitleFr: 'Centre-ville · Maisons victoriennes, pubs et terrasses',
-    x: -648,
-    z: 789,
+    x: -648.0,
+    z: 789.0,
+    spawnX: -670.9,
+    spawnZ: 820.0,
+    headingDeg: 36.4,
   },
   {
     id: 'lm-saint-laurent-nightlife',
@@ -234,8 +333,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Boul. Saint-Laurent · Murales et clubs',
     subtitleEn: 'The Main · Street Art, Bars & Clubs',
     subtitleFr: 'La Main · Art urbain, bars et clubs',
-    x: -468,
-    z: -945,
+    x: -468.0,
+    z: -945.0,
+    spawnX: -415.0,
+    spawnZ: -1026.7,
+    headingDeg: 302.9,
   },
   {
     id: 'lm-parc-jeanne-mance',
@@ -243,8 +345,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Parc Jeanne-Mance · Tam-Tams et écureuils',
     subtitleEn: 'Mount Royal Foot · Sunday Tam-Tams & Fat Squirrels',
     subtitleFr: 'Pied du Mont-Royal · Tam-Tams du dimanche et écureuils',
-    x: -1443,
-    z: -1111,
+    x: -1443.0,
+    z: -1111.0,
+    spawnX: -1481.3,
+    spawnZ: -1114.9,
+    headingDeg: 95.8,
   },
   {
     id: 'lm-atwater-market',
@@ -252,8 +357,11 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     nameFr: 'Marché Atwater · Canal de Lachine',
     subtitleEn: 'Saint-Henri · Art Deco Clocktower & Canal',
     subtitleFr: 'Saint-Henri · Tour Art déco et canal',
-    x: -660,
-    z: 2760,
+    x: -655.0,
+    z: 2660.0,
+    spawnX: -621.0,
+    spawnZ: 2621.2,
+    headingDeg: 221.3,
   },
 ];
 
@@ -639,6 +747,9 @@ export function MapModal({
         subtitleFr: lm.subtitleFr,
         x: lm.x,
         z: lm.z,
+        spawnX: lm.spawnX,
+        spawnZ: lm.spawnZ,
+        headingDeg: lm.headingDeg,
         searchNorm: foldSearch(`${lm.nameEn} ${lm.nameFr} ${lm.subtitleEn} ${lm.subtitleFr} landmark`),
         distanceM: Math.hypot(lm.x - riderX, lm.z - riderZ),
       });
@@ -1304,8 +1415,10 @@ export function MapModal({
         onClose();
         return;
       }
-      if (!isWaterOrOutOfBounds(hit.x, hit.z)) {
-        onJumpXZ(hit.x, hit.z);
+      const targetX = hit.spawnX ?? hit.x;
+      const targetZ = hit.spawnZ ?? hit.z;
+      if (!isWaterOrOutOfBounds(targetX, targetZ)) {
+        onJumpXZ(targetX, targetZ, hit.headingDeg);
         onClose();
       } else {
         setWaterWarning(true);
@@ -1353,12 +1466,14 @@ export function MapModal({
       onClose();
       return;
     }
-    if (isWaterOrOutOfBounds(item.x, item.z)) {
+    const targetX = item.spawnX ?? item.x;
+    const targetZ = item.spawnZ ?? item.z;
+    if (isWaterOrOutOfBounds(targetX, targetZ)) {
       setInspected(item);
       setWaterWarning(true);
       return;
     }
-    onJumpXZ(item.x, item.z);
+    onJumpXZ(targetX, targetZ, item.headingDeg);
     onClose();
   };
 

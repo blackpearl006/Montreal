@@ -17,6 +17,12 @@ export interface TourMomentDef {
   hintEn: string;
   hintFr: string;
   spotId: string;
+  /** Optional Gentle Montreal (`realMontreal === false`) display overrides for mode-adaptive slots. */
+  gentleTitleEn?: string;
+  gentleTitleFr?: string;
+  gentleHintEn?: string;
+  gentleHintFr?: string;
+  gentleSpotId?: string;
 }
 
 export const MONTREAL_TOUR_MOMENTS: TourMomentDef[] = [
@@ -40,9 +46,14 @@ export const MONTREAL_TOUR_MOMENTS: TourMomentDef[] = [
     id: 'pothole',
     titleEn: 'Nid-de-poule Hop',
     titleFr: 'Saut de nid-de-poule',
-    hintEn: 'Hop (Space) over a Montreal pothole',
-    hintFr: 'Sautez (Espace) un nid-de-poule',
+    hintEn: 'Bunny-hop over a Montreal pothole',
+    hintFr: 'Sautez par-dessus un nid-de-poule',
     spotId: 'downtown',
+    gentleTitleEn: 'Bagel Squirrel',
+    gentleTitleFr: 'Écureuil au bagel',
+    gentleHintEn: 'Spot a chonky Montreal squirrel up close',
+    gentleHintFr: 'Repérez un gros écureuil montréalais de près',
+    gentleSpotId: 'downtown',
   },
   {
     id: 'summit',
@@ -56,8 +67,8 @@ export const MONTREAL_TOUR_MOMENTS: TourMomentDef[] = [
     id: 'canal',
     titleEn: 'Lachine Canal',
     titleFr: 'Canal de Lachine',
-    hintEn: 'Cruise the Lachine Canal path or spot a fat squirrel',
-    hintFr: 'Longez le canal de Lachine ou repérez un gros écureuil',
+    hintEn: 'Cruise the scenic Lachine Canal waterfront path',
+    hintFr: 'Longez la piste cyclable du canal de Lachine',
     spotId: 'lachine-canal',
   },
   {
@@ -69,6 +80,38 @@ export const MONTREAL_TOUR_MOMENTS: TourMomentDef[] = [
     spotId: 'downtown',
   },
 ];
+
+/**
+ * Gentle-mode (`realMontreal === false`) presentation of Tour slot #3 (reuses canonical `'pothole'` ID
+ * so persisted `mtl-tour-v1` progress stays 100% backward-compatible).
+ */
+export const GENTLE_SLOT3_MOMENT: TourMomentDef = {
+  id: 'pothole',
+  titleEn: 'Bagel Squirrel',
+  titleFr: 'Écureuil au bagel',
+  hintEn: 'Spot a chonky Montreal squirrel up close',
+  hintFr: 'Repérez un gros écureuil montréalais de près',
+  spotId: 'downtown',
+};
+
+/**
+ * Return the 6-stop Montreal Tour definitions adapted to Real Montreal vs Gentle Montreal mode.
+ */
+export function getTourMoments(realMontreal: boolean): TourMomentDef[] {
+  if (realMontreal) return MONTREAL_TOUR_MOMENTS;
+  return MONTREAL_TOUR_MOMENTS.map((m) =>
+    m.gentleTitleEn
+      ? {
+          ...m,
+          titleEn: m.gentleTitleEn,
+          titleFr: m.gentleTitleFr ?? m.titleFr,
+          hintEn: m.gentleHintEn ?? m.hintEn,
+          hintFr: m.gentleHintFr ?? m.hintFr,
+          spotId: m.gentleSpotId ?? m.spotId,
+        }
+      : m,
+  );
+}
 
 export interface WaypointTarget {
   id: string;
@@ -380,6 +423,7 @@ export interface RideHudSnapshot {
   neighborhoodFr: string;
   isEbike: boolean;
   isCruising: boolean;
+  realMontreal: boolean;
   viewMode: BikeViewMode;
   loadedChunks: number;
   nearbyBixi: LiveBixiDock | null;
@@ -426,9 +470,9 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     shortFr: 'Canal Lachine',
     subtitleEn: 'Waterfront bike path, kayaks, locks & picnic banks',
     subtitleFr: 'Piste du canal, kayaks, écluses et berges',
-    x: 310,
-    z: 1990,
-    headingDeg: 52,
+    x: 690.4,
+    z: 1695.7,
+    headingDeg: 53.45,
     moodHint: 'golden',
   },
   {

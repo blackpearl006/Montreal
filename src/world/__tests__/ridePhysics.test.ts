@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BuildingCollider, VehicleCollider } from '../collision';
-import { RidePhysics, type RideRoadSegment } from '../engine/RidePhysics';
+import { RidePhysics, shouldCancelCruiseOnKey, type RideRoadSegment } from '../engine/RidePhysics';
 
 const SQUARE_BLDG: BuildingCollider = {
   minX: -5,
@@ -347,6 +347,111 @@ describe('RidePhysics', () => {
       expect(rNaN.x).toBe(10);
       expect(rNaN.z).toBe(20);
       expect(rNaN.speedMs).toBe(0);
+    });
+  });
+
+  describe('Checkpoint 1: Cruise steering persistence & zero-vibration wall bounce-back', () => {
+    it('never cancels Cruise on A/D/ArrowLeft/ArrowRight/W/ArrowUp and cancels only on S/ArrowDown (except drone)', () => {
+      const modes = ['handlebars', 'chase', 'orbit', 'stroll'] as const;
+      for (const mode of modes) {
+        for (const key of ['a', 'd', 'A', 'D', 'arrowleft', 'arrowright', 'ArrowLeft', 'ArrowRight', 'w', 'arrowup', 'W', 'ArrowUp']) {
+          expect(shouldCancelCruiseOnKey(key, mode), `${key} in ${mode}`).toBe(false);
+        }
+        for (const key of ['s', 'S', 'arrowdown', 'ArrowDown']) {
+          expect(shouldCancelCruiseOnKey(key, mode), `${key} in ${mode}`).toBe(true);
+        }
+      }
+      // Drone mode movement never touches bike Cruise
+      for (const key of ['s', 'arrowdown', 'w', 'a', 'd']) {
+        expect(shouldCancelCruiseOnKey(key, 'drone')).toBe(false);
+      }
+    });
+
+    it('keeps Cruise ON while steering Left & Right over multiple seconds and honors post-steer grace window', () => {
+      // Straight N-S road along x = 0
+      const straightRoad: RideRoadSegment[] = [
+        { x1: 0, z1: 200, x2: 0, z2: -400, kind: 2, name: 'Rue Saint-Denis' },
+      ];
+      const ride = new RidePhysics({ x: 0, z: 0, headingDeg: 0, isCruising: true });
+
+      // Steer Left for 1.5s (30 steps @ 50ms)
+      for (let i = 0; i < 30; i++) {
+        const res = ride.step({ dt: 0.05, grade: 0, left: true, roadsInChunk: straightRoad });
+        expect(ride.getState().isCruising).toBe(true);
+        expect(res.speedMs).toBeGreaterThan(3.5);
+      }
+      const leftHeading = ride.getState().headingRad;
+      expect(leftHeading).toBeLessThan(-0.3);
+
+      // Post-steer grace window (first 1.0s < 1.25s cooldown): Cruise stays ON and holds chosen heading without snapping back
+      for (let i = 0; i < 20; i++) {
+        ride.step({ dt: 0.05, grade: 0, roadsInChunk: straightRoad });
+        expect(ride.getState().isCruising).toBe(true);
+      }
+      expect(Math.abs(ride.getState().headingRad - leftHeading)).toBeLessThan(0.12);
+
+      // Steer Right for 2.0s (40 steps @ 50ms): Cruise remains ON throughout
+      for (let i = 0; i < 40; i++) {
+        ride.step({ dt: 0.05, grade: 0, right: true, roadsInChunk: straightRoad });
+        expect(ride.getState().isCruising).toBe(true);
+      }
+      expect(ride.getState().headingRad).toBeGreaterThan(leftHeading + 0.4);
+    });
+
+    it('bounces back once on head-on wall hit, holds 0 m/s with < 0.002m jitter over 60 frames, and emits wallImpact once', () => {
+      const ride = new RidePhysics({ x: 0, z: -6.5, headingDeg: 0 });
+      const results = [];
+      for (let i = 0; i < 60; i++) {
+        results.push(ride.step({ dt: 0.05, grade: 0, accel: true, buildings: [SQUARE_BLDG] }));
+      }
+
+      const impactFrames = results.filter((r) => r.wallImpact > 0);
+      expect(impactFrames).toHaveLength(1);
+      expect(results.some((r) => r.headOnStop)).toBe(true);
+
+      const final = results[results.length - 1];
+      expect(final.speedMs).toBe(0);
+      expect(final.wallLocked).toBe(true);
+      // Bounced back clear of z = -10 + 0.72 = -9.28m
+      expect(final.z).toBeGreaterThan(-9.05);
+
+      // Last 30 frames settle with < 0.002m position jitter while W is held continuously
+      const last30 = results.slice(30);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const r of last30) {
+        if (r.x < minX) minX = r.x;
+        if (r.x > maxX) maxX = r.x;
+        if (r.z < minZ) minZ = r.z;
+        if (r.z > maxZ) maxZ = r.z;
+        expect(r.wallImpact).toBe(0);
+        expect(r.speedMs).toBe(0);
+      }
+      expect(Math.hypot(maxX - minX, maxZ - minZ)).toBeLessThan(0.002);
+    });
+
+    it('bounces back and cleanly disengages Cruise when cruising head-on into a building wall', () => {
+      const ride = new RidePhysics({ x: 0, z: -6.5, headingDeg: 0, isCruising: true });
+      let disengagedFrame = -1;
+      let impactCount = 0;
+      let final = ride.getState();
+
+      for (let i = 0; i < 50; i++) {
+        const res = ride.step({ dt: 0.05, grade: 0, buildings: [SQUARE_BLDG] });
+        if (res.wallImpact > 0) impactCount++;
+        if (res.headOnStop && disengagedFrame === -1) {
+          disengagedFrame = i;
+        }
+        final = ride.getState();
+      }
+
+      expect(disengagedFrame).toBeGreaterThanOrEqual(0);
+      expect(impactCount).toBe(1);
+      expect(final.isCruising).toBe(false);
+      expect(final.speedMs).toBe(0);
+      expect(final.z).toBeGreaterThan(-9.05);
     });
   });
 });

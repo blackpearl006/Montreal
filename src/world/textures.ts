@@ -26,6 +26,8 @@ export interface ArchitecturalMaterialSet {
   /** Optional single vertex-colored merged roof material with world-up snow hook (6 -> 1 draw calls) */
   mergedRoofMat?: THREE.MeshStandardMaterial;
   roadMat: THREE.MeshStandardMaterial;
+  /** Dedicated warm crushed-limestone material for kind=3 park trails (Chemin Olmsted / Boucle du Sommet) */
+  parkPathMat?: THREE.MeshStandardMaterial;
   revBikeMat: THREE.MeshStandardMaterial;
   sidewalkMat: THREE.MeshStandardMaterial;
   /** Optional crisp off-white zebra crosswalk stripe material */
@@ -297,36 +299,111 @@ function createStorefrontTexture(nightGlow: boolean): THREE.CanvasTexture {
 
 function createAsphaltTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
   ctx.fillStyle = '#4e555f';
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, 512, 256);
 
+  // Consistent deterministic aggregate grain across both bands + 32px safety gutter
   let s = 1337;
   const rnd = () => {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 4294967296;
   };
-  for (let i = 0; i < 4200; i++) {
-    const x = Math.floor(rnd() * 256);
+  for (let i = 0; i < 8400; i++) {
+    const x = Math.floor(rnd() * 512);
     const y = Math.floor(rnd() * 256);
     ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.045)';
     ctx.fillRect(x, y, 1.5, 1.5);
   }
+
+  // Left band (px 0..240, U in [0.0, 0.46875]): Marked urban road with symmetric dashes & edge lines
+  // Right band (px 272..512, U in [0.53125, 1.0]): Clean unmarked asphalt for junction & dead-end caps
   ctx.fillStyle = 'rgba(0, 0, 0, 0.05)';
-  ctx.fillRect(46, 0, 34, 256);
-  ctx.fillRect(176, 0, 34, 256);
+  ctx.fillRect(42, 0, 32, 256);
+  ctx.fillRect(166, 0, 32, 256);
 
   ctx.fillStyle = 'rgba(248, 250, 252, 0.45)';
-  ctx.fillRect(6, 0, 4, 256);
-  ctx.fillRect(246, 0, 4, 256);
-  ctx.fillStyle = 'rgba(250, 204, 21, 0.72)';
-  ctx.fillRect(126, 20, 4, 92);
-  ctx.fillRect(126, 148, 4, 86);
+  ctx.fillRect(6, 0, 3, 256);
+  ctx.fillRect(231, 0, 3, 256);
+
+  // Symmetric periodic yellow center dashes (88px dash, 40px gap; exact 128px half-period)
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.78)';
+  ctx.fillRect(118, 16, 4, 88);
+  ctx.fillRect(118, 144, 4, 88);
 
   const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Warm Montreal crushed-limestone / gravel texture ("poussière de roche") for kind=3 park trails
+ * (Chemin Olmsted, Boucle du Sommet, Belvédère Kondiaronk). Strictly zero road lines or yellow stripes.
+ */
+function createParkPathTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  // Base warm buff limestone-tan
+  ctx.fillStyle = '#bdb19c';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Soft earthy compacted gravel edges so trails merge naturally into Mount Royal grass & woods
+  const leftEdge = ctx.createLinearGradient(0, 0, 18, 0);
+  leftEdge.addColorStop(0, '#9c917d');
+  leftEdge.addColorStop(1, 'rgba(156, 145, 125, 0)');
+  ctx.fillStyle = leftEdge;
+  ctx.fillRect(0, 0, 18, 256);
+
+  const rightEdge = ctx.createLinearGradient(238, 0, 256, 0);
+  rightEdge.addColorStop(0, 'rgba(156, 145, 125, 0)');
+  rightEdge.addColorStop(1, '#9c917d');
+  ctx.fillStyle = rightEdge;
+  ctx.fillRect(238, 0, 18, 256);
+
+  // Subtle lighter compacted pedestrian/cyclist tread in the center (px 56..200)
+  const tread = ctx.createLinearGradient(56, 0, 200, 0);
+  tread.addColorStop(0, 'rgba(232, 224, 208, 0)');
+  tread.addColorStop(0.25, 'rgba(232, 224, 208, 0.16)');
+  tread.addColorStop(0.75, 'rgba(232, 224, 208, 0.16)');
+  tread.addColorStop(1, 'rgba(232, 224, 208, 0)');
+  ctx.fillStyle = tread;
+  ctx.fillRect(56, 0, 144, 256);
+
+  // Multi-scale deterministic limestone aggregate grain + tiny pebbles
+  let s = 48271;
+  const rnd = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const flecks = ['#d6ccb8', '#a69a84', '#8e8370'];
+  ctx.globalAlpha = 0.42;
+  for (let i = 0; i < 6000; i++) {
+    const x = Math.floor(rnd() * 256);
+    const y = Math.floor(rnd() * 256);
+    const sz = 1.5 + rnd() * 1.0;
+    ctx.fillStyle = flecks[Math.floor(rnd() * flecks.length)];
+    ctx.fillRect(x, y, sz, sz);
+  }
+  ctx.globalAlpha = 0.55;
+  for (let i = 0; i < 180; i++) {
+    const x = Math.floor(rnd() * 254);
+    const y = Math.floor(rnd() * 254);
+    const sz = 2.0 + rnd() * 1.6;
+    ctx.fillStyle = rnd() > 0.45 ? '#dfd6c4' : '#857a68';
+    ctx.fillRect(x, y, sz, sz * 0.85);
+  }
+  ctx.globalAlpha = 1.0;
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -335,21 +412,38 @@ function createAsphaltTexture(): THREE.CanvasTexture {
 
 function createRevBikeTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
   ctx.fillStyle = '#339878';
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, 512, 256);
 
+  // Subtle aggregate grain across both marked and unmarked teal bands
+  let s = 27182;
+  const rnd = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  for (let i = 0; i < 4200; i++) {
+    const x = Math.floor(rnd() * 512);
+    const y = Math.floor(rnd() * 256);
+    ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.032)';
+    ctx.fillRect(x, y, 1.5, 1.5);
+  }
+
+  // Left band (px 0..240, U in [0.0, 0.46875]): Marked emerald-teal REV bikeway
+  // Right band (px 272..512, U in [0.53125, 1.0]): Clean unmarked teal for bikeway caps/bevels
   ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-  ctx.fillRect(8, 0, 6, 256);
-  ctx.fillRect(242, 0, 6, 256);
+  ctx.fillRect(7, 0, 5, 256);
+  ctx.fillRect(228, 0, 5, 256);
+
+  // Symmetric periodic white center dashes (84px dash, 44px gap; exact 128px half-period)
   ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-  ctx.fillRect(126, 24, 4, 84);
-  ctx.fillRect(126, 148, 4, 84);
+  ctx.fillRect(118, 16, 4, 84);
+  ctx.fillRect(118, 144, 4, 84);
 
   const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -363,6 +457,7 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
   const storeDayTex = createStorefrontTexture(false);
   let storeNightTex: THREE.CanvasTexture | null = null;
   const roadTex = createAsphaltTexture();
+  const parkPathTex = createParkPathTexture();
   const revTex = createRevBikeTexture();
 
   const ensureNightTextures = () => {
@@ -453,6 +548,17 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
     polygonOffsetUnits: -1,
   });
 
+  const parkPathMat = new THREE.MeshStandardMaterial({
+    map: parkPathTex,
+    color: 0xffffff,
+    roughness: 0.96,
+    metalness: 0.0,
+    envMapIntensity: 0.30,
+    polygonOffset: true,
+    polygonOffsetFactor: -1.5,
+    polygonOffsetUnits: -1.5,
+  });
+
   const revBikeMat = new THREE.MeshStandardMaterial({
     map: revTex,
     color: 0xffffff,
@@ -479,8 +585,8 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
     metalness: 0.0,
     envMapIntensity: 0.55,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
 
   const parkMat = new THREE.MeshStandardMaterial({
@@ -608,6 +714,14 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
     roadMat.roughness = rainActive ? 0.26 : 0.92 - snowClamped * 0.12;
     roadMat.envMapIntensity = rainActive ? 0.95 : 0.45;
 
+    // Warm crushed-limestone park trails (Mount Royal Chemin Olmsted / Boucle du Sommet)
+    tmpBase.setHex(isNight ? 0x56595e : rainActive ? 0x8f8a80 : isGolden ? 0xffe8cb : 0xffffff);
+    tmpBlend.setHex(isNight ? 0x68788a : 0xdfe8f0);
+    tmpBase.lerp(tmpBlend, snowClamped * 0.85);
+    parkPathMat.color.copy(tmpBase);
+    parkPathMat.roughness = rainActive ? 0.78 : 0.96 - snowClamped * 0.06;
+    parkPathMat.envMapIntensity = rainActive ? 0.42 : 0.30;
+
     // REV bike lanes
     tmpBase.setHex(isNight ? 0x698a7e : rainActive ? 0xa8c2b8 : isGolden ? 0xf5eadc : 0xffffff);
     tmpBlend.setHex(isNight ? 0x7a968e : 0xd2e4df);
@@ -669,6 +783,7 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
       storeDayTex,
       ...(storeNightTex ? [storeNightTex] : []),
       roadTex,
+      parkPathTex,
       revTex,
     ]) {
       t.dispose();
@@ -679,6 +794,7 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
       ...roofMaterials,
       mergedRoofMat,
       roadMat,
+      parkPathMat,
       revBikeMat,
       sidewalkMat,
       crosswalkMat,
@@ -701,6 +817,7 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
     roofMaterials,
     mergedRoofMat,
     roadMat,
+    parkPathMat,
     revBikeMat,
     sidewalkMat,
     crosswalkMat,

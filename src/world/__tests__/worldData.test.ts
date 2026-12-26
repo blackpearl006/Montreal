@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ChunkData, WorldManifest } from '../types';
 import { MONTREAL_SPOTS } from '../types';
+import { SQUIRREL_SPOTS } from '../montrealSoul';
 import { TerrainSampler } from '../terrain';
 import { buildChunkBuffers } from '../workers/chunkBuffers';
 
@@ -146,5 +147,46 @@ describe('Montreal 3D World Chunks & TerrainSampler', () => {
     expect(manifest.chunks.length).toBe(130);
     expect(totalCafes).toBeGreaterThan(400);
     expect(buried, `Buried cafés found: ${buried.join('; ')}`).toEqual([]);
+  });
+
+  it('keeps all 46 SQUIRREL_SPOTS cleanly outside ground-level building polygons across chunks', () => {
+    expect(SQUIRREL_SPOTS).toHaveLength(46);
+
+    const cs = manifest.chunkSize;
+    const chunkCache = new Map<string, ChunkData>();
+    const getChunk = (gx: number, gz: number): ChunkData | null => {
+      const key = `${gx}_${gz}`;
+      if (chunkCache.has(key)) return chunkCache.get(key)!;
+      if (!manifest.chunks.includes(key)) return null;
+      const chunk = JSON.parse(
+        readFileSync(resolve(process.cwd(), `public/chunks/${key}.json`), 'utf-8'),
+      ) as ChunkData;
+      chunkCache.set(key, chunk);
+      return chunk;
+    };
+
+    const buried: string[] = [];
+    for (let idx = 0; idx < SQUIRREL_SPOTS.length; idx++) {
+      const s = SQUIRREL_SPOTS[idx];
+      const gx = Math.floor(s.x / cs);
+      const gz = Math.floor(s.z / cs);
+      // Check owning chunk and immediate neighbors in case a spot is near a chunk boundary
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const chunk = getChunk(gx + ox, gz + oz);
+          if (!chunk) continue;
+          for (let bi = 0; bi < chunk.b.length; bi++) {
+            const b = chunk.b[bi];
+            const minH = b[3];
+            if (minH > 2.5) continue; // Only ground-level building polygons form solid walls
+            if (pointInPolyXZ(s.x, s.z, b[5])) {
+              buried.push(`spot[${idx}] (${s.x}, ${s.z}) in ${gx + ox}_${gz + oz} b[${bi}]`);
+            }
+          }
+        }
+      }
+    }
+
+    expect(buried, `Buried squirrels found: ${buried.join('; ')}`).toEqual([]);
   });
 });

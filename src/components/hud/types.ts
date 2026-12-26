@@ -31,6 +31,8 @@ export interface HudViewportProfile {
   useTouchTargets: boolean;
   showTopPlacesStrip: boolean;
   constrainHudWidth: boolean;
+  isCompactTopBar?: boolean;
+  maxHudWidthPx?: number;
   minimapSizePx?: number;
   width?: number;
   height?: number;
@@ -50,6 +52,8 @@ export interface RideActions {
   setViewMode: (mode: CameraMode) => void;
   cycleViewMode: () => void;
   toggleEbike: () => void;
+  setRealMontreal: (enabled: boolean) => void;
+  toggleRealMontreal: () => void;
   ringBell: () => void;
   triggerHop: () => void;
   setTouchInput: (partial: Partial<TouchInputState>) => void;
@@ -137,6 +141,7 @@ export type HudLiveSnapshotSlice = {
   neighborhoodFr: string;
   isEbike: boolean;
   isCruising: boolean;
+  realMontreal: boolean;
   viewMode: CameraMode;
   nearbyBixi: LiveBixiDock | null;
   nearbyMetro: MetroEntrance | null;

@@ -478,4 +478,147 @@ describe('CameraRig & Postcard Caption Layout', () => {
       ).toBe('Overcast');
     });
   });
+
+  describe('CameraRig.triggerWallThud critically damped thud, cooldown & reducedMotion gating', () => {
+    const flatGround = () => 10;
+
+    it('produces a single downward dip with zero oscillation (no overshoot above rest Y)', () => {
+      const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 2000);
+      const rig = new CameraRig(cam, { initialMode: 'handlebars' });
+
+      const restPose = rig.update({
+        dt: 0.016,
+        nowMs: 100,
+        aspect: 16 / 9,
+        riderX: 0,
+        riderZ: 0,
+        headingRad: 0,
+        speedMs: 0,
+        sampleTerrain: flatGround,
+      });
+      const restY = restPose.position.y;
+
+      rig.triggerWallThud(1.0, 100);
+
+      const ys: number[] = [];
+      let t = 100;
+      for (let i = 0; i < 40; i++) {
+        t += 15;
+        const p = rig.update({
+          dt: 0.015,
+          nowMs: t,
+          aspect: 16 / 9,
+          riderX: 0,
+          riderZ: 0,
+          headingRad: 0,
+          speedMs: 0,
+          sampleTerrain: flatGround,
+        });
+        ys.push(p.position.y);
+      }
+
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      // Peak downward dip ~ -2.75cm (-0.0275m)
+      expect(restY - minY).toBeGreaterThan(0.015);
+      // Critically damped ζ=1: zero upward overshoot above resting Y
+      expect(maxY).toBeLessThanOrEqual(restY + 1e-5);
+      // Settles cleanly back to restY
+      expect(Math.abs(ys[ys.length - 1] - restY)).toBeLessThan(5e-4);
+    });
+
+    it('enforces a 650ms cooldown between wall thuds', () => {
+      const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 2000);
+      const rig = new CameraRig(cam, { initialMode: 'handlebars' });
+
+      const restY = rig.update({
+        dt: 0.016,
+        nowMs: 1000,
+        aspect: 16 / 9,
+        riderX: 0,
+        riderZ: 0,
+        headingRad: 0,
+        speedMs: 0,
+        sampleTerrain: flatGround,
+      }).position.y;
+
+      // First thud at t=1000
+      rig.triggerWallThud(1.0, 1000);
+      // Step 450ms until thud has nearly settled
+      let t = 1000;
+      for (let i = 0; i < 30; i++) {
+        t += 15;
+        rig.update({
+          dt: 0.015,
+          nowMs: t,
+          aspect: 16 / 9,
+          riderX: 0,
+          riderZ: 0,
+          headingRad: 0,
+          speedMs: 0,
+          sampleTerrain: flatGround,
+        });
+      }
+
+      // Second trigger at t=1450 (only 450ms < 650ms cooldown) must be ignored
+      rig.triggerWallThud(1.0, 1450);
+      const afterBlocked = rig.update({
+        dt: 0.045,
+        nowMs: 1495,
+        aspect: 16 / 9,
+        riderX: 0,
+        riderZ: 0,
+        headingRad: 0,
+        speedMs: 0,
+        sampleTerrain: flatGround,
+      });
+      expect(Math.abs(afterBlocked.position.y - restY)).toBeLessThan(1e-3);
+
+      // Third trigger at t=1651 (> 650ms cooldown) fires cleanly
+      rig.triggerWallThud(1.0, 1651);
+      const afterCooldown = rig.update({
+        dt: 0.045,
+        nowMs: 1696,
+        aspect: 16 / 9,
+        riderX: 0,
+        riderZ: 0,
+        headingRad: 0,
+        speedMs: 0,
+        sampleTerrain: flatGround,
+      });
+      expect(restY - afterCooldown.position.y).toBeGreaterThan(0.015);
+    });
+
+    it('gates triggerWallThud completely when reducedMotion is enabled', () => {
+      const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 2000);
+      const rig = new CameraRig(cam, {
+        initialMode: 'handlebars',
+        motionPolicy: { reducedMotion: true },
+      });
+
+      const restY = rig.update({
+        dt: 0.016,
+        nowMs: 100,
+        aspect: 16 / 9,
+        riderX: 0,
+        riderZ: 0,
+        headingRad: 0,
+        speedMs: 0,
+        sampleTerrain: flatGround,
+      }).position.y;
+
+      rig.triggerWallThud(1.0, 100);
+      const after = rig.update({
+        dt: 0.045,
+        nowMs: 145,
+        aspect: 16 / 9,
+        riderX: 0,
+        riderZ: 0,
+        headingRad: 0,
+        speedMs: 0,
+        sampleTerrain: flatGround,
+      });
+      expect(after.position.y).toBeCloseTo(restY, 6);
+    });
+  });
 });

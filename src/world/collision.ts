@@ -38,6 +38,9 @@ export interface ResolvedRideMove {
   normalZ: number;
 }
 
+const OUTSIDE_SKIN_EPS_M = 0.0005; // 0.5mm clearance -> post-push hit === false without 2-3cm sawtooth jumps
+const INSIDE_EJECT_EPS_M = 0.005;  // 5mm deep-interior recovery margin
+
 export function pointInPolygonXZ(x: number, z: number, flat: ArrayLike<number>): boolean {
   let inside = false;
   const n = Math.floor(flat.length / 2);
@@ -133,13 +136,13 @@ export function resolveCirclePolygonCollision(
       nx = bestEdgeNx;
       nz = bestEdgeNz;
     }
-    const pen = dist + radius + 0.04;
+    const pen = dist + radius + INSIDE_EJECT_EPS_M;
     return { hit: true, pushX: nx * pen, pushZ: nz * pen, nx, nz };
   }
 
   const nx = dist > 1e-4 ? (x - closestX) / dist : bestEdgeNx;
   const nz = dist > 1e-4 ? (z - closestZ) / dist : bestEdgeNz;
-  const pen = radius - dist + 0.02;
+  const pen = radius - dist + OUTSIDE_SKIN_EPS_M;
   return { hit: true, pushX: nx * pen, pushZ: nz * pen, nx, nz };
 }
 
@@ -181,7 +184,7 @@ export function resolveCircleOBBCollision(
     const lnz = diffF / dist;
     const nx = lnx * rightX + lnz * v.fwdX;
     const nz = lnx * rightZ + lnz * v.fwdZ;
-    const pen = radius - dist + 0.03;
+    const pen = radius - dist + OUTSIDE_SKIN_EPS_M;
     return { hit: true, pushX: nx * pen, pushZ: nz * pen, nx, nz };
   }
 
@@ -192,13 +195,13 @@ export function resolveCircleOBBCollision(
     const sign = localR >= 0 ? 1 : -1;
     const nx = sign * rightX;
     const nz = sign * rightZ;
-    const pen = overlapR + radius + 0.04;
+    const pen = overlapR + radius + INSIDE_EJECT_EPS_M;
     return { hit: true, pushX: nx * pen, pushZ: nz * pen, nx, nz };
   }
   const sign = localF >= 0 ? 1 : -1;
   const nx = sign * v.fwdX;
   const nz = sign * v.fwdZ;
-  const pen = overlapF + radius + 0.04;
+  const pen = overlapF + radius + INSIDE_EJECT_EPS_M;
   return { hit: true, pushX: nx * pen, pushZ: nz * pen, nx, nz };
 }
 
@@ -226,6 +229,9 @@ export function resolveRiderCollisions(
   let lastNx = 0;
   let lastNz = 0;
   let hasContact = false;
+  let wallHitCount = 0;
+  let lastWallNx = 0;
+  let lastWallNz = 0;
 
   const applyBuildingPass = (): boolean => {
     let anyBuildingHit = false;
@@ -236,6 +242,9 @@ export function resolveRiderCollisions(
         z += res.pushZ;
         hitWall = true;
         anyBuildingHit = true;
+        wallHitCount++;
+        lastWallNx = res.nx;
+        lastWallNz = res.nz;
         const vn = curVx * res.nx + curVz * res.nz;
         if (vn < 0) {
           const impact = -vn;
@@ -258,7 +267,7 @@ export function resolveRiderCollisions(
     return anyBuildingHit;
   };
 
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     let anyHit = applyBuildingPass();
 
     for (let i = 0; i < vehicles.length; i++) {
@@ -292,12 +301,28 @@ export function resolveRiderCollisions(
     if (!anyHit) break;
   }
 
-  // Final static-building anti-pinch pass: guarantees a moving vehicle can never crush
-  // the rider inside a building polygon.
-  if (hitVehicle !== null && buildings.length > 0) {
+  // Final static-building separation pass: guarantees neither a moving vehicle nor an acute
+  // multi-building corner can ever pinch the rider inside a building polygon.
+  if ((hitVehicle !== null || wallHitCount > 1) && buildings.length > 0) {
     for (let pinPass = 0; pinPass < 2; pinPass++) {
       if (!applyBuildingPass()) break;
     }
+  }
+
+  // Net-pushout normal stabilization: equals exact edge normal on a single wall and produces
+  // a clean ~45° diagonal outward unit normal when simultaneously touching 2 walls at a 90° corner.
+  let normalX = lastNx;
+  let normalZ = lastNz;
+  const netX = x - startX;
+  const netZ = z - startZ;
+  const netLen = Math.hypot(netX, netZ);
+  if (netLen > 1e-4 && !(hitWall && hitVehicle !== null)) {
+    normalX = netX / netLen;
+    normalZ = netZ / netLen;
+  } else if (hitWall && hitVehicle !== null && (lastWallNx !== 0 || lastWallNz !== 0)) {
+    // Anti-pinch between vehicle and building: outward normal must point away from static building
+    normalX = lastWallNx;
+    normalZ = lastWallNz;
   }
 
   return {
@@ -308,7 +333,7 @@ export function resolveRiderCollisions(
     hitWall,
     hitVehicle,
     impactSpeed: maxImpact,
-    normalX: lastNx,
-    normalZ: lastNz,
+    normalX,
+    normalZ,
   };
 }
