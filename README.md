@@ -1,18 +1,20 @@
-# Montréal in 3D — Ride a BIXI 🚲
+# Montréal in 3D — Ride a BIXI 🚲 *(Ultra-Realistic Montréal v2)*
 
 **Live:** [https://blackpearl006.github.io/Montreal/](https://blackpearl006.github.io/Montreal/)
 
-Land straight onto an authentic Montreal BIXI bicycle and ride through **real OpenStreetMap / Overture Maps Montreal** right in your browser — built with Three.js, React, TypeScript, and 100% free open data (zero API keys).
+Land straight onto an authentic Montreal BIXI bicycle and ride through **Ultra-Realistic Montréal v2** — pairing **Poly Haven CC0 scanned PBR surface materials**, **multi-branch Sugar Maples & Mount Royal pines**, **real OpenStreetMap / Overture Maps Montreal**, and an **opt-in experimental Ville de Montréal CityGML LOD2 pipeline (`?lod2=1`)** right in your browser with Three.js, React, TypeScript, and 100% free open data (zero API keys).
 
 ![Montréal in 3D](public/og-montreal.jpg)
 
 ---
 
-## Highlights
+## Highlights — Ultra-Realistic Montréal v2
 
+- **Opt-In Experimental Ville de Montréal Textured LOD2 Pipeline (`?lod2=1`)**: Offline converter (`scripts/build_lod2_chunks.py`) and lazy binary streamer (`src/world/lod2Buildings.ts`) turning *Maquette numérique 3D (Bâtiments LOD2 avec textures)* into `1,898` photographed buildings across `12` central chunks in `public/lod2/`. Excluded from the default GitHub Pages bundle to keep loads fast (~`10 MB`) and street-level facades razor-sharp with procedural Montreal architecture + Poly Haven CC0 PBR maps (2013 aerial-oblique photo slivers can smear at bike eye level).
+- **10 Poly Haven Scanned PBR Material Sets (`CC0 1.0`)**: Real diffuse, OpenGL normal, and roughness maps (`public/textures/pbr/`) for Montreal asphalt, Old Montreal cobblestones, Chemin Olmsted crushed limestone, worn concrete sidewalks, leafy park grass, red brick, greystone masonry, maple & pine bark, and heritage slate roofs.
 - **“Experience Real Montreal” Toggle (`R`)**: Start in calm, welcoming Montreal mode (friendly greetings, scenic streets, no cones/potholes), or flip **Real Montreal** live at the top to unleash Montreal’s orange construction cones, potholes with bunny-hop physics, and spicy Québécois banter.
 - **Real Montreal Island Zone A (`7.2 km × 6.4 km`)**: 130 streamed Overture Maps chunks, **37,905** buildings with multi-tier heights & snow-capped roofs, **477** named heritage Montreal cafés & bakeries, **17,182** maples & Mount Royal conifers, **2,884** Plateau exterior staircases, and exact barycentric elevation terrain up Mount Royal (`Chemin Olmsted` crushed-limestone park trails with smooth mitered bends and zero yellow highway dashes).
-- **Zero-Vibration Ride Physics & Cruise Steering**: Ride smoothly with Cruise mode while steering freely with `A`/`D` or `←`/`→` (or touch `<`/`>`), plus a gentle one-time wall bounce-back stop with zero camera vibration, Lachine Canal retaining-wall colliders, and rideable arched footbridges.
+- **Zero-Vibration Ride Physics, Cruise Steering & Robot-Cyclist QA**: Ride smoothly with Cruise mode while steering freely with `A`/`D` or `←`/`→` (or touch `<`/`>`), plus a gentle one-time wall bounce-back stop with zero camera vibration, Lachine Canal retaining-wall colliders, rideable arched footbridges, and automated `1,200`-frame (`20s`) robot-cyclist QA across all 6 Montreal neighborhoods (`src/world/__tests__/robotCyclist.test.ts`).
 - **Lachine Canal Waterfront**: Re-aligned zero-building sapphire-teal canal waterway, emerald linear park banks, dressed Montreal greystone retaining walls, flush **Écluse Saint-Gabriel** lock gates, **Passerelle des Seigneurs** & **Passerelle Wellington** arched footbridges, bobbing kayaks & pedal boats, relocated **Marché Atwater** Art-Deco clock tower, picnic blankets, and Griffintown bistro lights.
 - **“La ville aux cent clochers” & Skyline Crowns**: Notre-Dame Basilica twin neo-Gothic towers & rose window, Mary, Queen of the World Cathedral verdigris-copper dome, Christ Church Cathedral Gothic spire, St. Patrick's Basilica, Saint-Jean-Baptiste Church, Saint Joseph's Oratory, **1000 De La Gauchetière** copper pyramid crown, **Marché Bonsecours** silver ribbed dome, and **Aldred Building** Art-Deco setback tower on Place d'Armes.
 - **True Montreal Culture, Wildlife & Nightlife**:
@@ -47,23 +49,37 @@ Land straight onto an authentic Montreal BIXI bicycle and ride through **real Op
 ```bash
 npm install
 npm run dev        # http://localhost:5173/
-npm test           # 112 Vitest unit, physics, audio & world-integrity tests
+npm test           # Vitest unit, physics, audio, world-integrity & robot-cyclist QA tests
 npm run build      # Production static bundle in dist/
 ```
 
 ---
 
-## References & Open Data Credits
+## References, Open Data & Attribution
 
-### Open Data
-- **3D Buildings, Roads, Cafés & Parks**: [Overture Maps Foundation](https://overturemaps.org/) & [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL)
+### Open Data & 3D City Models
+- **Ville de Montréal — Données ouvertes**: [*Maquette numérique 3D (Bâtiments LOD2 avec textures)*](https://donnees.montreal.ca/) — **CC-BY 4.0** (`donnees.montreal.ca`; opt-in experimental aerial photo-wall pipeline via `scripts/build_lod2_chunks.py` & `?lod2=1`, excluded from the default GitHub Pages bundle for fast load & sharp eye-level PBR facades)
+- **Overture Maps Foundation & OpenStreetMap**: [Overture Maps Foundation](https://overturemaps.org/) & [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (**ODbL**) — 3D building footprints, road/REV cycling network, cafés & parks
 - **Live Bike Availability**: [BIXI Montréal GBFS Open Data](https://gbfs.velobixi.com/)
+- **STM Metro Network**: Société de transport de Montréal (**GTFS** open data)
 - **Live Weather**: [Open-Meteo](https://open-meteo.com/)
-- **STM Metro Network**: Société de transport de Montréal open GTFS data
+
+### Scanned PBR Textures — Poly Haven (**CC0 1.0**)
+All 10 real-world scanned PBR surface sets (`diffuse`, `normal`, `roughness`) are sourced from [Poly Haven](https://polyhaven.com/) (`polyhaven.com`) under **CC0 1.0 Public Domain**:
+- `asphalt_02` (Montreal streets)
+- `cobblestone_floor_04` (Old Montreal cobbles)
+- `rocky_trail` (Chemin Olmsted crushed limestone)
+- `concrete_floor_worn_001` (urban sidewalks)
+- `leafy_grass` (Mount Royal & linear parks)
+- `red_brick` (Plateau & Mile End plexes)
+- `rustic_stone_wall_02` (Montreal greystone & canal retaining walls)
+- `bark_brown_02` (sugar maples)
+- `pine_bark` (Mount Royal conifers)
+- `castle_wall_slates` (heritage roofs)
 
 ### Creative & Technical Inspirations
+- [ridecambridge.com](https://ridecambridge.com/) — Ride Around Cambridge *(architecture, automated robot-cyclist QA & ultra-realistic v2 inspiration)*
 - [ridearoundsf.com](https://ridearoundsf.com/) — Ride Around San Francisco
 - [bikenyc.netlify.app](https://bikenyc.netlify.app/) — Bike NYC
 - [bangalore-metro.pages.dev](https://bangalore-metro.pages.dev/) — Bangalore Metro 3D
-- [ridecambridge.com](https://ridecambridge.com/) — Ride Around Cambridge *(architecture & ultra-realistic v2 inspiration)*
 - [flyaroundbkk.vercel.app](https://flyaroundbkk.vercel.app/) — Fly Around Bangkok

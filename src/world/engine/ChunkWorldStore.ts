@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CafeEntry } from '../types';
+import type { CafeEntry, ChunkData } from '../types';
 import type { TerrainHeightSampler } from '../terrainHeight';
 import type { ArchitecturalMaterialSet } from '../textures';
 import type { BuildingCollider } from '../collision';
@@ -9,6 +9,7 @@ import {
   type ChunkBuildPayload,
   type RoadSegmentIndex,
 } from '../chunkBuilder';
+import { buildChunkBuffers } from '../workers/chunkBuffers';
 import { ChunkWorkerClient } from '../workers/ChunkWorkerClient';
 
 export interface NearbyCafe {
@@ -55,6 +56,12 @@ export interface ChunkWorldStoreOptions {
   maxConcurrentLoads?: number;
   onChunkAdded?: (key: string, chunk: BuiltChunk) => void;
   onChunkRemoved?: (key: string) => void;
+  /** Optional hook returning LOD2 footprint boxes `[minX, minZ, maxX, maxZ]` for Overture suppression. */
+  getLod2Footprints?: (key: string) => ReadonlyArray<readonly [number, number, number, number]> | undefined;
+  /** Invoked when a chunk is attached into the live world scene. */
+  onChunkAttached?: (key: string) => void;
+  /** Invoked when a chunk is detached/evicted from the live world scene. */
+  onChunkDetached?: (key: string) => void;
 }
 
 interface PendingDispatchItem {
@@ -73,6 +80,7 @@ interface ReadyQueueItem {
   epoch: number;
   payload?: ChunkBuildPayload;
   built?: BuiltChunk;
+  lod2Suppressed?: boolean;
 }
 
 interface InFlightItem {
@@ -91,6 +99,17 @@ interface InFlightItem {
  */
 export function chunkKey(x: number, z: number, chunkSize: number): string {
   return `${Math.floor(x / chunkSize)}_${Math.floor(z / chunkSize)}`;
+}
+
+function resolveDefaultChunksBaseUrl(): string {
+  if (typeof document !== 'undefined' && document.baseURI) {
+    try {
+      return new URL('./chunks/', document.baseURI).href;
+    } catch {
+      // Fallback below
+    }
+  }
+  return './chunks/';
 }
 
 function pointToSegmentDistSq(
@@ -126,14 +145,21 @@ export class ChunkWorldStore {
   private readonly availableChunks: ReadonlySet<string>;
   private readonly terrain?: TerrainHeightSampler;
   private readonly materials?: ArchitecturalMaterialSet;
+  private readonly chunksBaseUrl: string;
   private readonly loader?: ChunkLoaderPort;
   private readonly workerClient: ChunkWorkerClient | null;
   private readonly ownsWorkerClient: boolean;
   private readonly maxConcurrentOverride?: number;
   private readonly onChunkAdded?: (key: string, chunk: BuiltChunk) => void;
   private readonly onChunkRemoved?: (key: string) => void;
+  private readonly getLod2Footprints?: (
+    key: string,
+  ) => ReadonlyArray<readonly [number, number, number, number]> | undefined;
+  private readonly onChunkAttached?: (key: string) => void;
+  private readonly onChunkDetached?: (key: string) => void;
 
   private readonly loadedChunks = new Map<string, BuiltChunk>();
+  private readonly lod2SuppressedKeys = new Set<string>();
   private readonly inFlight = new Map<string, InFlightItem>();
   private readonly pendingDispatch: PendingDispatchItem[] = [];
   private readonly readyQueue: ReadyQueueItem[] = [];
@@ -152,11 +178,16 @@ export class ChunkWorldStore {
     this.availableChunks = opts.availableChunks;
     this.terrain = opts.terrain;
     this.materials = opts.materials;
+    const rawBase = opts.chunksBaseUrl ?? resolveDefaultChunksBaseUrl();
+    this.chunksBaseUrl = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
     this.loader = opts.loader;
     this.unloadDist = Math.max(1, Math.floor(opts.unloadDist ?? 2));
     this.maxConcurrentOverride = opts.maxConcurrentLoads;
     this.onChunkAdded = opts.onChunkAdded;
     this.onChunkRemoved = opts.onChunkRemoved;
+    this.getLod2Footprints = opts.getLod2Footprints;
+    this.onChunkAttached = opts.onChunkAttached;
+    this.onChunkDetached = opts.onChunkDetached;
 
     if (opts.loader) {
       this.workerClient = null;
@@ -203,6 +234,56 @@ export class ChunkWorldStore {
     return this.loadedChunks.get(key);
   }
 
+  getLoadedChunkKeys(): string[] {
+    return Array.from(this.loadedChunks.keys());
+  }
+
+  isLod2Suppressed(key: string): boolean {
+    return this.lod2SuppressedKeys.has(key);
+  }
+
+  /**
+   * Re-build an already-loaded chunk with LOD2 footprint suppression and atomically swap
+   * its procedural meshes in place (used if `lod2/index.json` resolves after cold boot).
+   */
+  async rebuildChunkWithLod2(key: string): Promise<boolean> {
+    if (this.disposed || this.loader || !this.terrain || !this.materials) return false;
+    if (!this.loadedChunks.has(key) || this.lod2SuppressedKeys.has(key)) return false;
+
+    const lod2Footprints = this.getLod2Footprints?.(key);
+    if (!lod2Footprints || lod2Footprints.length === 0) return false;
+    if (typeof globalThis.fetch !== 'function') return false;
+
+    try {
+      const res = await globalThis.fetch(`${this.chunksBaseUrl}${key}.json`);
+      if (this.disposed || !res.ok || !this.loadedChunks.has(key)) return false;
+      const data = (await res.json()) as ChunkData;
+      if (this.disposed || !this.loadedChunks.has(key)) return false;
+
+      const payload = buildChunkBuffers(data, this.terrain, { lod2Footprints });
+      if (this.disposed || !this.loadedChunks.has(key)) return false;
+
+      const next = buildChunkMeshFromBuffers(payload, this.terrain, this.materials);
+      const prev = this.loadedChunks.get(key);
+      if (!prev || this.disposed) {
+        next.dispose();
+        return false;
+      }
+
+      this.root.remove(prev.group);
+      this.onChunkRemoved?.(key);
+      prev.dispose();
+
+      this.loadedChunks.set(key, next);
+      this.lod2SuppressedKeys.add(key);
+      this.root.add(next.group);
+      this.onChunkAdded?.(key, next);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Dynamically tune `unloadDist` (e.g. from AdaptiveQuality tiers) and immediately
    * evict any loaded chunks outside the new Chebyshev distance.
@@ -235,8 +316,10 @@ export class ChunkWorldStore {
       if (!this.isWithinRange(built.gx, built.gz, cgx, cgz, maxDist)) {
         this.root.remove(built.group);
         this.onChunkRemoved?.(key);
+        this.onChunkDetached?.(key);
         built.dispose();
         this.loadedChunks.delete(key);
+        this.lod2SuppressedKeys.delete(key);
         evicted++;
       }
     }
@@ -306,8 +389,12 @@ export class ChunkWorldStore {
     if (!built) return false;
 
     this.loadedChunks.set(item.key, built);
+    if (item.lod2Suppressed) {
+      this.lod2SuppressedKeys.add(item.key);
+    }
     this.root.add(built.group);
     this.onChunkAdded?.(item.key, built);
+    this.onChunkAttached?.(item.key);
     return true;
   }
 
@@ -328,8 +415,19 @@ export class ChunkWorldStore {
     }
 
     const ac = new AbortController();
+    const lod2Footprints = !this.loader ? this.getLod2Footprints?.(key) : undefined;
+    const useLod2Build = Boolean(
+      !this.loader &&
+        lod2Footprints &&
+        lod2Footprints.length > 0 &&
+        this.terrain &&
+        typeof globalThis.fetch === 'function',
+    );
     const reqId =
-      !this.loader && this.workerClient && typeof this.workerClient.allocateReqId === 'function'
+      !this.loader &&
+      !useLod2Build &&
+      this.workerClient &&
+      typeof this.workerClient.allocateReqId === 'function'
         ? this.workerClient.allocateReqId()
         : undefined;
     const run = async (): Promise<void> => {
@@ -341,6 +439,28 @@ export class ChunkWorldStore {
             return;
           }
           const ready: ReadyQueueItem = { key, gx, gz, epoch, built };
+          if (commitImmediately) {
+            this.commitReadyItem(ready);
+          } else {
+            this.enqueueReady(ready);
+          }
+        } else if (useLod2Build && this.terrain && lod2Footprints) {
+          const res = await globalThis.fetch(`${this.chunksBaseUrl}${key}.json`, {
+            signal: ac.signal,
+          });
+          if (this.disposed || ac.signal.aborted || !res.ok) return;
+          const data = (await res.json()) as ChunkData;
+          if (this.disposed || ac.signal.aborted) return;
+
+          if (!commitImmediately && typeof setTimeout === 'function' && typeof window !== 'undefined') {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
+          if (this.disposed || ac.signal.aborted) return;
+
+          const payload = buildChunkBuffers(data, this.terrain, { lod2Footprints });
+          if (this.disposed || ac.signal.aborted) return;
+
+          const ready: ReadyQueueItem = { key, gx, gz, epoch, payload, lod2Suppressed: true };
           if (commitImmediately) {
             this.commitReadyItem(ready);
           } else {
@@ -768,8 +888,10 @@ export class ChunkWorldStore {
     for (const [key, built] of Array.from(this.loadedChunks.entries())) {
       this.root.remove(built.group);
       this.onChunkRemoved?.(key);
+      this.onChunkDetached?.(key);
       built.dispose();
       this.loadedChunks.delete(key);
+      this.lod2SuppressedKeys.delete(key);
     }
   }
 }

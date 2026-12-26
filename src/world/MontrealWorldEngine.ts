@@ -60,6 +60,7 @@ import {
 import { AdaptiveQuality, type QualityBudget } from './engine/AdaptiveQuality';
 import { ChunkWorldStore, chunkKey } from './engine/ChunkWorldStore';
 import { ChunkWorkerClient } from './workers/ChunkWorkerClient';
+import { Lod2BuildingManager } from './lod2Buildings';
 
 export {
   RIDE_BRAKE_KEYS,
@@ -127,6 +128,8 @@ export class MontrealWorldEngine {
 
   private readonly workerClient: ChunkWorkerClient;
   private readonly chunkStore: ChunkWorldStore;
+  private readonly lod2: Lod2BuildingManager;
+  private readonly lod2ReadyPromise: Promise<void>;
   private readonly cityProps: CityPropsManager;
   private readonly soul: MontrealSoulManager;
   private readonly landmarks: MontrealLandmarks;
@@ -195,7 +198,7 @@ export class MontrealWorldEngine {
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
 
@@ -215,6 +218,19 @@ export class MontrealWorldEngine {
     this.materials = createArchitecturalMaterials();
     prewarmSharedChunkAssets();
 
+    this.lod2 = new Lod2BuildingManager({
+      onChunkVisualAttached: () => {
+        this.shadowForceDirty = true;
+      },
+    });
+    // Opt-in experimental aerial CityGML photo-wall mode (?lod2=1).
+    // Default keeps razor-sharp architectural Montreal facades enhanced with real
+    // scanned Poly Haven CC0 PBR brick/stone/slate maps (avoiding 2013 aerial-oblique UV smear at eye level).
+    const enablePhotoLod2 =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('lod2') === '1';
+    this.lod2ReadyPromise = enablePhotoLod2 ? this.lod2.loadIndex('./lod2/') : Promise.resolve();
+
     this.atmosphere = new AtmosphereSystem({
       scene: this.scene,
       renderer: this.renderer,
@@ -223,9 +239,12 @@ export class MontrealWorldEngine {
       onMaterialsMood: (moodOpts) => {
         this.materials.updateMood(moodOpts);
         updateSharedChunkMood(moodOpts);
+        this.lod2.updateMood(moodOpts.isNight, moodOpts.isGolden, moodOpts.snowFactor);
       },
       onGroundColors: (snowFactor, isNight) => terrainMeshes.updateGroundColors(snowFactor, isNight),
     });
+    this.atmosphere.sunLight.shadow.bias = -0.0004;
+    this.atmosphere.sunLight.shadow.normalBias = 0.04;
 
     this.reducedMotionQuery =
       hasWindow && typeof window.matchMedia === 'function'
@@ -270,6 +289,7 @@ export class MontrealWorldEngine {
       materials: this.materials,
       workerClient: this.workerClient,
       unloadDist: this.activeQualityBudget.unloadDist,
+      getLod2Footprints: (key) => this.lod2.getFootprints(key),
       onChunkAdded: (key, chunk) => {
         this.soul.addChunkMurals(key, chunk.muralWalls);
         this.streetFurniture.addChunkFurniture(key, chunk.roads, chunk.colliders);
@@ -281,10 +301,19 @@ export class MontrealWorldEngine {
         this.streetFurniture.removeChunkFurniture(key);
         this.shadowForceDirty = true;
       },
+      onChunkAttached: (key) => {
+        if (this.lod2.hasChunk(key)) {
+          void this.lod2.attachChunk(key);
+        }
+      },
+      onChunkDetached: (key) => {
+        this.lod2.detachChunk(key);
+      },
     });
 
     this.scene.add(
       this.chunkStore.root,
+      this.lod2.root,
       this.cityProps.metroGroup,
       this.cityProps.bixiGroup,
       this.cityProps.trafficGroup,
@@ -294,8 +323,21 @@ export class MontrealWorldEngine {
       this.bikeRig.root,
     );
 
+    // If LOD2 index finishes after cold-boot chunks already loaded, attach & suppress seamlessly
+    void this.lod2ReadyPromise.then(() => {
+      if (this.disposed || !this.lod2.isLoaded) return;
+      for (const key of this.chunkStore.getLoadedChunkKeys()) {
+        if (this.lod2.hasChunk(key)) {
+          void this.lod2.attachChunk(key);
+          if (!this.chunkStore.isLod2Suppressed(key)) {
+            void this.chunkStore.rebuildChunkWithLod2(key);
+          }
+        }
+      }
+    });
+
     this.applyQualityBudget(this.activeQualityBudget);
-    void this.performJumpToSpot(opts.initialSpot, true);
+    void this.performJumpToSpot(opts.initialSpot, true, true);
     if (opts.autoCruiseOnStart) this.physics.setCruising(true);
     this.applyMood('drift', null);
     this.bindEvents();
@@ -315,7 +357,11 @@ export class MontrealWorldEngine {
     void this.performJumpToSpot(spot, gentleSwoop);
   }
 
-  private performJumpToSpot(spot: NeighborhoodSpot, gentleSwoop: boolean): Promise<boolean> {
+  private performJumpToSpot(
+    spot: NeighborhoodSpot,
+    gentleSwoop: boolean,
+    waitForLod2Boot = false,
+  ): Promise<boolean> {
     this.churchChimeTracker.onTeleport(performance.now());
     this.physics.jumpTo(spot.x, spot.z, spot.headingDeg);
 
@@ -333,12 +379,24 @@ export class MontrealWorldEngine {
     this.lastLifeSyncPos = { x: 1e9, z: 1e9 };
     this.shadowForceDirty = true;
 
-    const streamPromise = this.chunkStore
-      .streamAround(state.x, state.z, { immediate: true, radius, headingRad: state.headingRad })
-      .then((mutated) => {
-        if (!this.disposed) this.refreshStreetLife();
-        return mutated;
-      });
+    const startStream = () => {
+      if (this.disposed) return Promise.resolve(false);
+      return this.chunkStore
+        .streamAround(state.x, state.z, { immediate: true, radius, headingRad: state.headingRad })
+        .then((mutated) => {
+          if (!this.disposed) this.refreshStreetLife();
+          return mutated;
+        });
+    };
+
+    // Wait up to 200ms on cold boot for lod2/index.json so Downtown immediately swaps to real LOD2 buildings
+    const streamPromise =
+      waitForLod2Boot && !this.lod2.isLoaded
+        ? Promise.race([
+            this.lod2ReadyPromise,
+            new Promise<void>((resolve) => setTimeout(resolve, 200)),
+          ]).then(startStream)
+        : startStream();
 
     this.refreshStreetLife();
     this.emitHudSnapshot();
@@ -582,6 +640,12 @@ export class MontrealWorldEngine {
     };
     this.materials.updateMood(moodPayload);
     updateSharedChunkMood(moodPayload);
+    this.lod2.updateMood(moodPayload.isNight, moodPayload.isGolden, moodPayload.snowFactor);
+    this.renderer.toneMappingExposure = moodPayload.isNight
+      ? 0.95
+      : moodPayload.isGolden
+        ? 1.0
+        : 1.06;
     this.landmarks.setSnowFactor(this.atmosphere.snowFactor);
     this.shadowForceDirty = true;
   }
@@ -848,6 +912,7 @@ export class MontrealWorldEngine {
     this.unbindEvents();
 
     this.chunkStore.dispose();
+    this.lod2.dispose();
     this.workerClient.dispose();
     this.atmosphere.dispose();
     this.cityProps.dispose();
@@ -860,6 +925,7 @@ export class MontrealWorldEngine {
       this.groundMesh,
       this.waterMesh,
       this.chunkStore.root,
+      this.lod2.root,
       this.cityProps.metroGroup,
       this.cityProps.bixiGroup,
       this.cityProps.trafficGroup,
@@ -1469,6 +1535,10 @@ export class MontrealWorldEngine {
       snowFactor: atmo.snowFactor,
       isRain: atmo.isRain,
     });
+    this.lod2.updateMood(atmo.isNight, atmo.isGolden, atmo.snowFactor);
+    const targetExposure = atmo.isNight ? 0.95 : atmo.isGolden ? 1.0 : 1.06;
+    this.renderer.toneMappingExposure +=
+      (targetExposure - this.renderer.toneMappingExposure) * Math.min(1, dt * 1.6);
     this.landmarks.setSnowFactor(atmo.snowFactor);
     this.landmarks.update(dt, atmo.twilight);
 

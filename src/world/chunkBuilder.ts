@@ -5,6 +5,12 @@ import type { ArchitecturalMaterialSet } from './textures';
 import type { MuralWallCandidate } from './montrealSoul';
 import type { BuildingCollider } from './collision';
 import {
+  applyConiferInstanceTints,
+  applyMapleInstanceTints,
+  createRealisticTreeAssets,
+  type RealisticTreeAssets,
+} from './realisticTrees';
+import {
   AWNING_PALETTE,
   buildChunkBuffers,
   CAFE_ATLAS_COLS,
@@ -38,10 +44,7 @@ export interface BuiltChunk {
 // ============================================================================
 
 interface SharedChunkAssets {
-  mapleTrunkGeo: THREE.BufferGeometry;
-  mapleCanopyGeo: THREE.BufferGeometry;
-  coniferTrunkGeo: THREE.BufferGeometry;
-  coniferCanopyGeo: THREE.BufferGeometry;
+  trees: RealisticTreeAssets;
   lampPoleGeo: THREE.BufferGeometry;
   lampBulbGeo: THREE.BufferGeometry;
   plexStairGeo: THREE.BufferGeometry;
@@ -572,56 +575,8 @@ function getSharedAssets(): SharedChunkAssets {
 
   const textures: THREE.Texture[] = [];
 
-  // 1. Avenue Sugar Maple (neutral grayscale AO vertex colors multiplied by per-tree instanceColor!)
-  const mapleTrunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 3.95, 6);
-  mapleTrunkGeo.translate(0, 1.85, 0);
-
-  const maplePuffs = [
-    { r: 2.05, x: 0, y: 5.55, z: 0, sx: 1.08, sy: 0.95, sz: 1.08, ao: 1.02 },
-    { r: 1.58, x: 0.98, y: 4.55, z: 0.62, sx: 1.0, sy: 0.88, sz: 1.0, ao: 0.88 },
-    { r: 1.52, x: -0.92, y: 4.70, z: -0.52, sx: 1.0, sy: 0.90, sz: 1.0, ao: 0.94 },
-    { r: 1.32, x: 0.15, y: 4.45, z: -0.95, sx: 0.96, sy: 0.86, sz: 0.96, ao: 0.84 },
-  ];
-  const mPos: number[] = [];
-  const mNorm: number[] = [];
-  const mCol: number[] = [];
-  for (const pf of maplePuffs) {
-    const g = new THREE.IcosahedronGeometry(pf.r, 0);
-    g.scale(pf.sx, pf.sy, pf.sz);
-    g.translate(pf.x, pf.y, pf.z);
-    appendMergedColoredGeo(g, mPos, mNorm, mCol, pf.ao, pf.ao, pf.ao, (y) => (y > 5.4 ? 1.12 : 0.86));
-  }
-  const mapleCanopyGeo = new THREE.BufferGeometry();
-  mapleCanopyGeo.setAttribute('position', new THREE.Float32BufferAttribute(mPos, 3));
-  mapleCanopyGeo.setAttribute('normal', new THREE.Float32BufferAttribute(mNorm, 3));
-  mapleCanopyGeo.setAttribute('color', new THREE.Float32BufferAttribute(mCol, 3));
-  mapleCanopyGeo.computeBoundingSphere();
-
-  // 2. Mount Royal Conifer (slender trunk + 4 stacked boreal evergreen tiers, neutral grayscale AO)
-  const coniferTrunkGeo = new THREE.CylinderGeometry(0.11, 0.22, 6.8, 6);
-  coniferTrunkGeo.translate(0, 3.25, 0);
-
-  const coniferTiers = [
-    { r: 1.95, h: 2.6, y: 3.3, ao: 0.82 },
-    { r: 1.55, h: 2.3, y: 4.9, ao: 0.92 },
-    { r: 1.15, h: 2.0, y: 6.3, ao: 1.00 },
-    { r: 0.72, h: 1.8, y: 7.6, ao: 1.08 },
-  ];
-  const kPos: number[] = [];
-  const kNorm: number[] = [];
-  const kCol: number[] = [];
-  for (const tier of coniferTiers) {
-    const g = new THREE.ConeGeometry(tier.r, tier.h, 7);
-    g.translate(0, tier.y, 0);
-    appendMergedColoredGeo(g, kPos, kNorm, kCol, tier.ao, tier.ao, tier.ao, (y) =>
-      y > tier.y ? 1.08 : 0.84,
-    );
-  }
-  const coniferCanopyGeo = new THREE.BufferGeometry();
-  coniferCanopyGeo.setAttribute('position', new THREE.Float32BufferAttribute(kPos, 3));
-  coniferCanopyGeo.setAttribute('normal', new THREE.Float32BufferAttribute(kNorm, 3));
-  coniferCanopyGeo.setAttribute('color', new THREE.Float32BufferAttribute(kCol, 3));
-  coniferCanopyGeo.computeBoundingSphere();
+  // 1 & 2. Realistic Multi-Branch Montreal Sugar Maples & Mount Royal Conifers (<= 4 draw calls/chunk)
+  const trees = createRealisticTreeAssets();
 
   // 3. Sidewalk Streetlamps
   const lampPoleGeo = new THREE.CylinderGeometry(0.08, 0.13, 7.2, 5);
@@ -851,10 +806,7 @@ function getSharedAssets(): SharedChunkAssets {
   });
 
   sharedAssets = {
-    mapleTrunkGeo,
-    mapleCanopyGeo,
-    coniferTrunkGeo,
-    coniferCanopyGeo,
+    trees,
     lampPoleGeo,
     lampBulbGeo,
     plexStairGeo,
@@ -919,6 +871,8 @@ export function updateSharedChunkMood(opts: {
   sharedAssets.parkPathMat.color.copy(ppCol);
   sharedAssets.parkPathMat.roughness = isRain ? 0.78 : 0.96 - snowClamped * 0.06;
   sharedAssets.parkPathMat.envMapIntensity = isRain ? 0.42 : 0.30;
+
+  sharedAssets.trees.updateMood(snowClamped, isNight, isGolden, isRain);
 }
 
 /**
@@ -937,10 +891,7 @@ export function disposeSharedChunkAssets(): void {
   const sa = sharedAssets;
   sharedAssets = null;
 
-  sa.mapleTrunkGeo.dispose();
-  sa.mapleCanopyGeo.dispose();
-  sa.coniferTrunkGeo.dispose();
-  sa.coniferCanopyGeo.dispose();
+  sa.trees.dispose();
   sa.lampPoleGeo.dispose();
   sa.lampBulbGeo.dispose();
   sa.plexStairGeo.dispose();
@@ -1101,7 +1052,6 @@ function resolveOptionalMaterials(
   roofMat: THREE.Material;
   crosswalkMat: THREE.Material;
   parkPathMat: THREE.Material;
-  coniferFoliageMat: THREE.Material;
   plexStairMat: THREE.Material;
 } {
   const ext = materials as unknown as Record<string, THREE.Material | undefined>;
@@ -1114,7 +1064,6 @@ function resolveOptionalMaterials(
 
   const crosswalkMat = ext.crosswalkMat ?? sa.crosswalkMat;
   const parkPathMat = ext.parkPathMat ?? sa.parkPathMat;
-  const coniferFoliageMat = ext.coniferFoliageMat ?? materials.treeFoliageMat;
   const plexStairMat = ext.plexStairMat ?? ext.wroughtIronMat ?? sa.plexStairMat;
 
   // Ensure flanking sidewalk granite curbs render vertex-color contrast while preserving mood tinting
@@ -1123,7 +1072,7 @@ function resolveOptionalMaterials(
     materials.sidewalkMat.needsUpdate = true;
   }
 
-  return { roofMat, crosswalkMat, parkPathMat, coniferFoliageMat, plexStairMat };
+  return { roofMat, crosswalkMat, parkPathMat, plexStairMat };
 }
 
 /**
@@ -1222,14 +1171,21 @@ export function buildChunkMeshFromBuffers(
     group.add(mesh);
   }
 
-  // 4. Multi-Species Montreal Trees: Avenue Maples & Mount Royal Conifers
+  // 4. Realistic Multi-Branch Montreal Trees: Avenue Sugar Maples & Mount Royal Conifers (<= 4 draw calls)
   const mapleCount = Math.floor(payload.mapleMatrices.length / 16);
   if (mapleCount > 0) {
-    const trunks = new THREE.InstancedMesh(sa.mapleTrunkGeo, materials.treeTrunkMat, mapleCount);
-    const canopies = new THREE.InstancedMesh(sa.mapleCanopyGeo, materials.treeFoliageMat, mapleCount);
+    const trunks = new THREE.InstancedMesh(sa.trees.mapleTrunkGeo, sa.trees.mapleTrunkMat, mapleCount);
+    const canopies = new THREE.InstancedMesh(
+      sa.trees.mapleCanopyGeo,
+      sa.trees.mapleCanopyMat,
+      mapleCount,
+    );
+    canopies.customDepthMaterial = sa.trees.mapleDepthMat;
     applyInstanceMatrices(trunks, payload.mapleMatrices);
     applyInstanceMatrices(canopies, payload.mapleMatrices);
-    applyInstanceColors(canopies, payload.mapleColors);
+    applyMapleInstanceTints(canopies, payload.mapleColors);
+    trunks.castShadow = true;
+    trunks.receiveShadow = true;
     canopies.castShadow = true;
     canopies.receiveShadow = true;
     disposables.push(trunks, canopies);
@@ -1238,15 +1194,22 @@ export function buildChunkMeshFromBuffers(
 
   const coniferCount = Math.floor(payload.coniferMatrices.length / 16);
   if (coniferCount > 0) {
-    const cTrunks = new THREE.InstancedMesh(sa.coniferTrunkGeo, materials.treeTrunkMat, coniferCount);
-    const cCanopies = new THREE.InstancedMesh(
-      sa.coniferCanopyGeo,
-      resolved.coniferFoliageMat,
+    const cTrunks = new THREE.InstancedMesh(
+      sa.trees.pineTrunkGeo,
+      sa.trees.pineTrunkMat,
       coniferCount,
     );
+    const cCanopies = new THREE.InstancedMesh(
+      sa.trees.pineCanopyGeo,
+      sa.trees.pineCanopyMat,
+      coniferCount,
+    );
+    cCanopies.customDepthMaterial = sa.trees.pineDepthMat;
     applyInstanceMatrices(cTrunks, payload.coniferMatrices);
     applyInstanceMatrices(cCanopies, payload.coniferMatrices);
-    applyInstanceColors(cCanopies, payload.coniferColors);
+    applyConiferInstanceTints(cCanopies, payload.coniferColors);
+    cTrunks.castShadow = true;
+    cTrunks.receiveShadow = true;
     cCanopies.castShadow = true;
     cCanopies.receiveShadow = true;
     disposables.push(cTrunks, cCanopies);

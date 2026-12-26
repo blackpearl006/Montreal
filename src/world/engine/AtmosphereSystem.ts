@@ -122,7 +122,7 @@ export class AtmosphereSystem {
   private readonly lastEnvHorizon = new THREE.Color(-1, -1, -1);
   private readonly lastEnvBottom = new THREE.Color(-1, -1, -1);
   private lastEnvBakeAt = -Infinity;
-  private currentEnvIntensity = 0.95;
+  private currentEnvIntensity = 0.78;
 
   // Instanced fluffy Montreal clouds (64 puffs -> 1 draw call)
   private readonly cloudMesh: THREE.InstancedMesh;
@@ -147,21 +147,21 @@ export class AtmosphereSystem {
   private _effectiveWeatherEn = 'Sunny';
   private _effectiveWeatherFr = 'Soleil';
 
-  // Smooth ~10-12s atmosphere crossfade state
+  // Smooth ~10-12s atmosphere crossfade state (filmic PBR & LOD2 facade contrast)
   private readonly atmoTarget = {
-    top: new THREE.Color(0x4a92dc),
-    horizon: new THREE.Color(0xdeedf9),
-    bottom: new THREE.Color(0xd2e0eb),
-    fog: new THREE.Color(0xdcebf7),
-    fogDensity: 0.0005,
-    sun: new THREE.Color(0xfff8ec),
-    sunIntensity: 1.72,
-    hemiSky: new THREE.Color(0xeef6ff),
-    hemiGround: new THREE.Color(0x9ca497),
-    hemiIntensity: 0.94,
-    water: new THREE.Color(0x5d98bf),
+    top: new THREE.Color(0x367fd1),
+    horizon: new THREE.Color(0xd6e8f8),
+    bottom: new THREE.Color(0xc8d9e6),
+    fog: new THREE.Color(0xd5e6f5),
+    fogDensity: 0.00046,
+    sun: new THREE.Color(0xfff3df),
+    sunIntensity: 2.15,
+    hemiSky: new THREE.Color(0xd8ecff),
+    hemiGround: new THREE.Color(0x636b64),
+    hemiIntensity: 0.68,
+    water: new THREE.Color(0x528fb8),
     cloudTint: new THREE.Color(0xffffff),
-    envIntensity: 0.95,
+    envIntensity: 0.78,
     snowFactor: 0,
     twilight: 0,
     isNight: false,
@@ -193,9 +193,9 @@ export class AtmosphereSystem {
     const isMobile = opts.isMobile ?? false;
 
     // 1. Clean Sunlit Sky Dome with tonemapping & sRGB parity with FogExp2
-    const topUniform = { value: new THREE.Color(0x4a92dc) };
-    const horizonUniform = { value: new THREE.Color(0xdeedf9) };
-    const bottomUniform = { value: new THREE.Color(0xcfdde8) };
+    const topUniform = { value: new THREE.Color(0x367fd1) };
+    const horizonUniform = { value: new THREE.Color(0xd6e8f8) };
+    const bottomUniform = { value: new THREE.Color(0xc8d9e6) };
 
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
@@ -212,7 +212,7 @@ export class AtmosphereSystem {
     this.skyDome.frustumCulled = false;
     this.scene.add(this.skyDome);
 
-    this.fog = new THREE.FogExp2(0xdcebf7, 0.00055);
+    this.fog = new THREE.FogExp2(0xd5e6f5, 0.00046);
     this.scene.fog = this.fog;
 
     // 2. Isolated Linear PMREM Procedural Sky EnvMap (shares exact THREE.Color uniform instances)
@@ -249,19 +249,20 @@ export class AtmosphereSystem {
       this.waterMat.envMapIntensity = 1.35;
     }
 
-    // 3. Soft Daylight Sun + Hemisphere Lighting
-    this.hemiLight = new THREE.HemisphereLight(0xebf5ff, 0x9aa396, 0.94);
+    // 3. Filmic Daylight Sun + Hemisphere Lighting (calibrated for Poly Haven PBR & LOD2 facades)
+    this.hemiLight = new THREE.HemisphereLight(0xd8ecff, 0x636b64, 0.68);
     this.scene.add(this.hemiLight);
 
     this.shadowFrustumHalf = isMobile ? 130 : 175;
-    this.sunLight = new THREE.DirectionalLight(0xfff7e8, 1.68);
+    this.sunLight = new THREE.DirectionalLight(0xfff3df, 2.15);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = this.shadowMapSize;
     this.sunLight.shadow.mapSize.height = this.shadowMapSize;
     this.sunLight.shadow.camera.near = 18;
     this.sunLight.shadow.camera.far = 650;
     this.applyShadowFrustum(this.shadowFrustumHalf);
-    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.045;
     this.scene.add(this.sunLight, this.sunLight.target);
 
     // 4. Instanced Fluffy Multi-Puff Clouds (16 clusters x 4 puffs = 64 instances, 1 draw call)
@@ -496,79 +497,79 @@ export class AtmosphereSystem {
     t.twilight = isNight ? 1.0 : isGolden ? 0.62 : 0.08;
 
     if (isNight) {
-      t.top.setHex(0x0a1326);
-      t.horizon.setHex(0x213554);
-      t.bottom.setHex(0x111a2b);
-      t.fog.setHex(0x1c2d48);
-      t.fogDensity = 0.0007;
-      t.sun.setHex(0x8cb8f5);
-      t.sunIntensity = 0.68;
-      t.hemiSky.setHex(0x3a5480);
-      t.hemiGround.setHex(0x1a202c);
-      t.hemiIntensity = 0.76;
-      t.water.setHex(0x18324c);
-      t.cloudTint.setHex(0x3b4d66);
-      t.envIntensity = 0.34;
+      t.top.setHex(0x070f20);
+      t.horizon.setHex(0x1b2e4d);
+      t.bottom.setHex(0x0e1626);
+      t.fog.setHex(0x172740);
+      t.fogDensity = 0.00068;
+      t.sun.setHex(0x9bc2f7);
+      t.sunIntensity = 0.82;
+      t.hemiSky.setHex(0x334d7a);
+      t.hemiGround.setHex(0x161c28);
+      t.hemiIntensity = 0.56;
+      t.water.setHex(0x162f48);
+      t.cloudTint.setHex(0x364760);
+      t.envIntensity = 0.38;
       this.cloudMesh.visible = false;
     } else if (isGolden) {
-      t.top.setHex(0x4b77b8);
-      t.horizon.setHex(0xf9c396);
-      t.bottom.setHex(0xdca88a);
-      t.fog.setHex(0xf4c49c);
-      t.fogDensity = 0.0006;
-      t.sun.setHex(0xffc98b);
-      t.sunIntensity = 1.92;
-      t.hemiSky.setHex(0xffe1c2);
-      t.hemiGround.setHex(0x8c7b72);
-      t.hemiIntensity = 0.88;
-      t.water.setHex(0x6b8dab);
-      t.cloudTint.setHex(0xffe2c6);
-      t.envIntensity = 0.9;
+      t.top.setHex(0x2f5597);
+      t.horizon.setHex(0xf7b279);
+      t.bottom.setHex(0xc98f74);
+      t.fog.setHex(0xebb78d);
+      t.fogDensity = 0.00056;
+      t.sun.setHex(0xffb970);
+      t.sunIntensity = 2.35;
+      t.hemiSky.setHex(0x9fb8e0);
+      t.hemiGround.setHex(0x594a44);
+      t.hemiIntensity = 0.62;
+      t.water.setHex(0x6183a3);
+      t.cloudTint.setHex(0xffd7b5);
+      t.envIntensity = 0.74;
       this.cloudMesh.visible = true;
     } else if (effective === 'snow') {
-      t.top.setHex(0x9ab3c8);
-      t.horizon.setHex(0xe5eef6);
-      t.bottom.setHex(0xd6e1eb);
-      t.fog.setHex(0xe2ebf2);
-      t.fogDensity = 0.00095;
-      t.sun.setHex(0xf2f7ff);
-      t.sunIntensity = 1.18;
-      t.hemiSky.setHex(0xe8f0f8);
-      t.hemiGround.setHex(0xb8c4cf);
-      t.hemiIntensity = 1.06;
-      t.water.setHex(0x6d90ab);
-      t.cloudTint.setHex(0xeaf0f6);
-      t.envIntensity = 0.8;
+      t.top.setHex(0x8ba7bf);
+      t.horizon.setHex(0xe0ebf5);
+      t.bottom.setHex(0xd0dce6);
+      t.fog.setHex(0xdce6f0);
+      t.fogDensity = 0.0009;
+      t.sun.setHex(0xf0f6ff);
+      t.sunIntensity = 1.32;
+      t.hemiSky.setHex(0xdce8f4);
+      t.hemiGround.setHex(0x9aa9b8);
+      t.hemiIntensity = 0.88;
+      t.water.setHex(0x6487a3);
+      t.cloudTint.setHex(0xe6edf4);
+      t.envIntensity = 0.72;
       this.cloudMesh.visible = true;
     } else if (effective === 'rain') {
-      t.top.setHex(0x55687d);
-      t.horizon.setHex(0x9fb0c2);
-      t.bottom.setHex(0x8393a3);
-      t.fog.setHex(0x9eb0c2);
-      t.fogDensity = 0.00088;
-      t.sun.setHex(0xdbe8f5);
-      t.sunIntensity = 0.95;
-      t.hemiSky.setHex(0xb8cade);
-      t.hemiGround.setHex(0x6c747e);
-      t.hemiIntensity = 0.95;
-      t.water.setHex(0x4b6e8a);
-      t.cloudTint.setHex(0xa8b5c2);
-      t.envIntensity = 0.75;
+      t.top.setHex(0x4b5f75);
+      t.horizon.setHex(0x94a7ba);
+      t.bottom.setHex(0x788899);
+      t.fog.setHex(0x93a6b8);
+      t.fogDensity = 0.00084;
+      t.sun.setHex(0xcfe0f2);
+      t.sunIntensity = 1.08;
+      t.hemiSky.setHex(0x9db4cc);
+      t.hemiGround.setHex(0x4d555e);
+      t.hemiIntensity = 0.74;
+      t.water.setHex(0x446682);
+      t.cloudTint.setHex(0x9caab8);
+      t.envIntensity = 0.68;
       this.cloudMesh.visible = true;
     } else {
-      t.top.setHex(0x4a92dc);
-      t.horizon.setHex(0xdeedf9);
-      t.bottom.setHex(0xd2e0eb);
-      t.fog.setHex(0xdcebf7);
-      t.fogDensity = 0.0005;
-      t.sun.setHex(0xfff8ec);
-      t.sunIntensity = 1.72;
-      t.hemiSky.setHex(0xeef6ff);
-      t.hemiGround.setHex(0x9ca497);
-      t.hemiIntensity = 0.94;
-      t.water.setHex(0x5d98bf);
+      t.top.setHex(0x367fd1);
+      t.horizon.setHex(0xd6e8f8);
+      t.bottom.setHex(0xc8d9e6);
+      t.fog.setHex(0xd5e6f5);
+      t.fogDensity = 0.00046;
+      t.sun.setHex(0xfff3df);
+      t.sunIntensity = 2.15;
+      t.hemiSky.setHex(0xd8ecff);
+      t.hemiGround.setHex(0x636b64);
+      t.hemiIntensity = 0.68;
+      t.water.setHex(0x528fb8);
       t.cloudTint.setHex(0xffffff);
-      t.envIntensity = 0.95;
+      t.envIntensity = 0.78;
       this.cloudMesh.visible = true;
     }
   }

@@ -77,13 +77,72 @@ function createEbikeConsoleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createDiscRotorTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+
+  // Brushed stainless steel radial metallic base
+  const rad = ctx.createRadialGradient(c, c, 12, c, c, 62);
+  rad.addColorStop(0.0, '#475569');
+  rad.addColorStop(0.42, '#64748b');
+  rad.addColorStop(0.48, '#cbd5e1');
+  rad.addColorStop(0.75, '#e2e8f0');
+  rad.addColorStop(1.0, '#94a3b8');
+  ctx.fillStyle = rad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle concentric brake-pad wear rings
+  ctx.strokeStyle = 'rgba(30, 41, 59, 0.16)';
+  ctx.lineWidth = 1.5;
+  for (const r of [36, 44, 52, 58]) {
+    ctx.beginPath();
+    ctx.arc(c, c, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Drilled cooling ventilation slots around outer braking track
+  ctx.fillStyle = '#1e242d';
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const x1 = c + Math.cos(a) * 49;
+    const y1 = c + Math.sin(a) * 49;
+    ctx.beginPath();
+    ctx.arc(x1, y1, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    const a2 = a + Math.PI / 12;
+    const x2 = c + Math.cos(a2) * 41;
+    const y2 = c + Math.sin(a2) * 41;
+    ctx.beginPath();
+    ctx.arc(x2, y2, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 6 dark spider cutout windows in inner carrier
+  ctx.fillStyle = '#181c24';
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(c + Math.cos(a) * 23, c + Math.sin(a) * 23, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
  * Authentic sculpted 3D Montreal BIXI bicycle:
- *  - Classic BIXI: Satin Midnight Grey hydroformed boomerang aluminum frame + crimson BIXI accents
- *  - Electric BIXI (E): Vibrant Electric Blue frame + illuminated 4-LED battery cockpit display
- *  - Authentic frame-mounted open tubular front cargo rack with crossed bungee cords & twin LED headlights
- *  - Swept cruiser handlebars with ribbed grips, animated squeeze brake levers, rotary bell & 3-speed shifter
- *  - Full rear skirt guard with BIXI branding, chainguard, spinning cranks, reflective tires & red LED taillight
+ *  - Classic BIXI: Anodized Midnight Grey hydroformed boomerang aluminum frame + clearcoat sheen + crimson accents
+ *  - Electric BIXI (E): Vibrant Electric Blue clearcoated frame + illuminated 4-LED battery cockpit display
+ *  - Authentic frame-mounted open tubular front cargo rack with crossed bungee cords & convex-lens LED headlamps
+ *  - Swept cruiser handlebars with ribbed grips, squeeze brake levers, curved brake/shifter cables, rotary bell & 3-speed shifter
+ *  - 12 radial wire spokes & metallic disc brake rotors on both wheels, rear skirt guard, chainguard, spinning cranks & taillight
  */
 export class BixiBikeRig {
   readonly root = new THREE.Group();
@@ -97,16 +156,18 @@ export class BixiBikeRig {
   readonly bellRingMesh: THREE.Mesh;
   readonly ebikeConsole: THREE.Mesh;
 
-  readonly frameMat: THREE.MeshStandardMaterial;
+  readonly frameMat: THREE.MeshPhysicalMaterial;
   readonly accentMat: THREE.MeshStandardMaterial;
   readonly bungeeMat: THREE.MeshStandardMaterial;
   readonly badgeMat: THREE.MeshStandardMaterial;
 
   private readonly classicBadgeTex: THREE.CanvasTexture;
   private readonly ebikeBadgeTex: THREE.CanvasTexture;
+  private readonly ownedTextures: THREE.Texture[] = [];
   private wheelAngle = 0;
   private bellJiggle = 0;
   private brakePull = 0;
+  private disposed = false;
 
   constructor() {
     this.root.add(this.bodyLeanGroup);
@@ -123,6 +184,7 @@ export class BixiBikeRig {
     sctx.fillStyle = grad;
     sctx.fillRect(0, 0, 128, 128);
     const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+    this.ownedTextures.push(shadowTex);
     const shadowPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(1.0, 2.15),
       new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
@@ -132,11 +194,13 @@ export class BixiBikeRig {
     this.root.add(shadowPlane);
 
     // 2. Authentic Montreal BIXI PBR Materials
-    // Classic = Midnight Grey satin anodized aluminum; E-Bike = Electric Blue (#0077ed)
-    this.frameMat = new THREE.MeshStandardMaterial({
+    // Classic = Midnight Grey anodized metallic clearcoat; E-Bike = Electric Blue (#0077ed)
+    this.frameMat = new THREE.MeshPhysicalMaterial({
       color: 0x4b5563,
+      metalness: 0.28,
       roughness: 0.34,
-      metalness: 0.62,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.22,
     });
     this.accentMat = new THREE.MeshStandardMaterial({
       color: 0xd92d38, // BIXI signature red (switches to bright electric cyan-blue on E-Bike)
@@ -154,10 +218,28 @@ export class BixiBikeRig {
       roughness: 0.26,
       metalness: 0.82,
     });
+    const stainlessSpokeMat = new THREE.MeshStandardMaterial({
+      color: 0xdde3ea,
+      roughness: 0.2,
+      metalness: 0.9,
+    });
+    const rotorTex = createDiscRotorTexture();
+    this.ownedTextures.push(rotorTex);
+    const discRotorMat = new THREE.MeshStandardMaterial({
+      map: rotorTex,
+      color: 0xdde4ec,
+      roughness: 0.22,
+      metalness: 0.92,
+    });
     const darkAnodizedMat = new THREE.MeshStandardMaterial({
       color: 0x22262e,
       roughness: 0.42,
       metalness: 0.55,
+    });
+    const cableMat = new THREE.MeshStandardMaterial({
+      color: 0x15181e,
+      roughness: 0.46,
+      metalness: 0.16,
     });
     const rubberMat = new THREE.MeshStandardMaterial({
       color: 0x191c21,
@@ -171,18 +253,53 @@ export class BixiBikeRig {
       roughness: 0.3,
       metalness: 0.4,
     });
-    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfffbe6 });
+    const headlampReflectorMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.14,
+      metalness: 0.92,
+    });
+    const headlampLedRingMat = new THREE.MeshStandardMaterial({
+      color: 0xfff9e6,
+      emissive: 0xffe4a0,
+      emissiveIntensity: 2.1,
+      roughness: 0.18,
+      metalness: 0.05,
+    });
+    const headlampGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.06,
+      metalness: 0.04,
+      transmission: 0.72,
+      transparent: true,
+      opacity: 0.86,
+      ior: 1.5,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+    });
     const taillightMat = new THREE.MeshBasicMaterial({ color: 0xff2d2d });
 
     this.classicBadgeTex = createBixiBadgeTexture(false);
     this.ebikeBadgeTex = createBixiBadgeTexture(true);
+    this.ownedTextures.push(this.classicBadgeTex, this.ebikeBadgeTex);
     this.badgeMat = new THREE.MeshStandardMaterial({
       map: this.classicBadgeTex,
       roughness: 0.35,
       metalness: 0.2,
     });
 
-    // 3. Detailed BIXI Wheels (deep urban tires + reflective sidewall rings + brushed rim + 10 spokes)
+    // 3. Detailed BIXI Wheels (deep urban tires + reflective sidewall rings + brushed rim
+    //    + 12 instanced radial wire spokes + metallic disc brake rotor!)
+    const spokeRadius = 0.0022;
+    const spokeInnerR = 0.032;
+    const spokeOuterR = 0.295;
+    const spokeLen = spokeOuterR - spokeInnerR;
+    const spokeGeo = new THREE.CylinderGeometry(spokeRadius, spokeRadius, spokeLen, 5);
+    const rotorGeo = new THREE.CylinderGeometry(0.082, 0.082, 0.0038, 24);
+    rotorGeo.rotateZ(Math.PI / 2);
+    const rotorLockGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.008, 6);
+    rotorLockGeo.rotateZ(Math.PI / 2);
+    const caliperGeo = new THREE.BoxGeometry(0.028, 0.046, 0.036);
+
     const makeWheel = () => {
       const grp = new THREE.Group();
       const tire = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.036, 12, 32), rubberMat);
@@ -206,12 +323,44 @@ export class BixiBikeRig {
       hub.rotation.z = Math.PI / 2;
       grp.add(hub);
 
-      const spokeGeo = new THREE.CylinderGeometry(0.0035, 0.0035, 0.58, 4);
-      for (let i = 0; i < 8; i++) {
-        const spoke = new THREE.Mesh(spokeGeo, satinAlloyMat);
-        spoke.rotation.x = (i * Math.PI) / 8;
-        grp.add(spoke);
+      // 12 radial wire spokes (InstancedMesh, alternating left/right hub flange dish) spinning with wheel
+      const spokeCount = 12;
+      const spokesInst = new THREE.InstancedMesh(spokeGeo, stainlessSpokeMat, spokeCount);
+      const start = new THREE.Vector3();
+      const end = new THREE.Vector3();
+      const mid = new THREE.Vector3();
+      const dir = new THREE.Vector3();
+      const up = new THREE.Vector3(0, 1, 0);
+      const quat = new THREE.Quaternion();
+      const scale = new THREE.Vector3(1, 1, 1);
+      const mat4 = new THREE.Matrix4();
+
+      for (let i = 0; i < spokeCount; i++) {
+        const angle = (i / spokeCount) * Math.PI * 2;
+        const flangeX = i % 2 === 0 ? -0.022 : 0.022;
+        const sy = Math.cos(angle);
+        const sz = Math.sin(angle);
+        start.set(flangeX, sy * spokeInnerR, sz * spokeInnerR);
+        end.set(0, sy * spokeOuterR, sz * spokeOuterR);
+        mid.addVectors(start, end).multiplyScalar(0.5);
+        dir.subVectors(end, start);
+        const len = dir.length();
+        dir.normalize();
+        quat.setFromUnitVectors(up, dir);
+        scale.set(1, len / spokeLen, 1);
+        mat4.compose(mid, quat, scale);
+        spokesInst.setMatrixAt(i, mat4);
       }
+      spokesInst.instanceMatrix.needsUpdate = true;
+      grp.add(spokesInst);
+
+      // Metallic disc brake rotor + 6-bolt hub carrier mounted on left side of hub
+      const rotor = new THREE.Mesh(rotorGeo, discRotorMat);
+      rotor.position.set(-0.044, 0, 0);
+      const rotorLock = new THREE.Mesh(rotorLockGeo, darkAnodizedMat);
+      rotorLock.position.set(-0.045, 0, 0);
+      grp.add(rotor, rotorLock);
+
       return grp;
     };
 
@@ -219,6 +368,12 @@ export class BixiBikeRig {
     this.rearWheel = makeWheel();
     this.rearWheel.position.set(0, 0.335, 0.57);
     this.bodyLeanGroup.add(this.rearWheel);
+
+    // Rear disc brake caliper hugging left rear rotor
+    const rearCaliper = new THREE.Mesh(caliperGeo, darkAnodizedMat);
+    rearCaliper.position.set(-0.052, 0.39, 0.51);
+    rearCaliper.rotation.x = 0.55;
+    this.bodyLeanGroup.add(rearCaliper);
 
     // Sculpted wrap-around rear mudguard + integrated red LED taillight + iconic BIXI skirt guard!
     const rearFender = new THREE.Mesh(
@@ -393,19 +548,39 @@ export class BixiBikeRig {
       new THREE.Mesh(new THREE.TubeGeometry(bungee2, 16, 0.0075, 8, false), this.bungeeMat),
     );
 
-    // Sleek front BIXI brand plate + twin integrated glowing white LED headlights!
+    // Sleek front BIXI brand plate + twin integrated convex glass dome LED headlamps!
     const frontPlate = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.078, 0.016), this.badgeMat);
     frontPlate.position.set(0, 0.048, -0.142);
     rackGroup.add(frontPlate);
 
+    const lampHousingGeo = new THREE.CylinderGeometry(0.021, 0.023, 0.038, 14);
+    lampHousingGeo.rotateX(Math.PI / 2);
+    const lampReflectorGeo = new THREE.CircleGeometry(0.0175, 16);
+    const lampLedRingGeo = new THREE.TorusGeometry(0.0132, 0.0024, 8, 20);
+    const lampLedCoreGeo = new THREE.CircleGeometry(0.0055, 12);
+    const lampDomeGeo = new THREE.SphereGeometry(0.019, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    lampDomeGeo.rotateX(-Math.PI / 2);
+    lampDomeGeo.scale(1, 1, 0.55);
+
     for (const lx of [-0.128, 0.128]) {
-      const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.036, 12), darkAnodizedMat);
-      housing.rotation.x = Math.PI / 2;
+      const housing = new THREE.Mesh(lampHousingGeo, darkAnodizedMat);
       housing.position.set(lx, 0.045, -0.136);
-      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.017, 12), headlightMat);
-      lens.position.set(lx, 0.045, -0.155);
-      lens.rotation.y = Math.PI;
-      rackGroup.add(housing, lens);
+
+      const reflector = new THREE.Mesh(lampReflectorGeo, headlampReflectorMat);
+      reflector.position.set(lx, 0.045, -0.151);
+      reflector.rotation.y = Math.PI;
+
+      const ledRing = new THREE.Mesh(lampLedRingGeo, headlampLedRingMat);
+      ledRing.position.set(lx, 0.045, -0.154);
+
+      const ledCore = new THREE.Mesh(lampLedCoreGeo, headlampLedRingMat);
+      ledCore.position.set(lx, 0.045, -0.153);
+      ledCore.rotation.y = Math.PI;
+
+      const glassDome = new THREE.Mesh(lampDomeGeo, headlampGlassMat);
+      glassDome.position.set(lx, 0.045, -0.154);
+
+      rackGroup.add(housing, reflector, ledRing, ledCore, glassDome);
     }
 
     // =========================================================================
@@ -417,6 +592,12 @@ export class BixiBikeRig {
     this.frontWheel = makeWheel();
     this.frontWheel.position.set(0, 0.335, -0.14);
     this.frontAssembly.add(this.frontWheel);
+
+    // Front disc brake caliper hugging left front rotor
+    const frontCaliper = new THREE.Mesh(caliperGeo, darkAnodizedMat);
+    frontCaliper.position.set(-0.052, 0.375, -0.072);
+    frontCaliper.rotation.x = -0.35;
+    this.frontAssembly.add(frontCaliper);
 
     // Curved front mudguard hugging the front tire
     const frontFender = new THREE.Mesh(
@@ -454,6 +635,7 @@ export class BixiBikeRig {
 
     // E-BIXI 4-bar LED battery console (cleanly revealed when toggled to Electric Blue!)
     const consoleTex = createEbikeConsoleTexture();
+    this.ownedTextures.push(consoleTex);
     const consoleMat = new THREE.MeshStandardMaterial({
       map: consoleTex,
       emissive: 0x10b981,
@@ -531,6 +713,7 @@ export class BixiBikeRig {
     this.frontAssembly.add(shifterCollar);
 
     const shifterTex = createShifterWindowTexture();
+    this.ownedTextures.push(shifterTex);
     const shifterWindow = new THREE.Mesh(
       new THREE.BoxGeometry(0.044, 0.016, 0.028),
       new THREE.MeshStandardMaterial({ map: shifterTex, roughness: 0.3 }),
@@ -556,6 +739,32 @@ export class BixiBikeRig {
     };
     makeBrakeLever(-1, this.leftBrakeLever);
     makeBrakeLever(1, this.rightBrakeLever);
+
+    // Curved flexible black brake & 3-speed shifter housing cables looping gracefully
+    // from both handlebar levers down into the headtube (kept clear of rear cargo rack rail!)
+    const leftBrakeCableCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.186, 1.102, 0.082),
+      new THREE.Vector3(-0.132, 1.036, 0.036),
+      new THREE.Vector3(-0.072, 0.92, 0.02),
+      new THREE.Vector3(-0.034, 0.805, 0.012),
+    ]);
+    const rightBrakeCableCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.186, 1.102, 0.082),
+      new THREE.Vector3(0.132, 1.036, 0.036),
+      new THREE.Vector3(0.072, 0.92, 0.02),
+      new THREE.Vector3(0.034, 0.805, 0.012),
+    ]);
+    const shifterCableCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.194, 1.124, 0.088),
+      new THREE.Vector3(0.146, 1.062, 0.048),
+      new THREE.Vector3(0.084, 0.952, 0.028),
+      new THREE.Vector3(0.032, 0.842, 0.018),
+    ]);
+    this.frontAssembly.add(
+      new THREE.Mesh(new THREE.TubeGeometry(leftBrakeCableCurve, 18, 0.0036, 6, false), cableMat),
+      new THREE.Mesh(new THREE.TubeGeometry(rightBrakeCableCurve, 18, 0.0036, 6, false), cableMat),
+      new THREE.Mesh(new THREE.TubeGeometry(shifterCableCurve, 18, 0.0032, 6, false), cableMat),
+    );
   }
 
   setEbike(isEbike: boolean): void {
@@ -619,5 +828,36 @@ export class BixiBikeRig {
     } else {
       this.bellRingMesh.rotation.y = 0.55;
     }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
+    const texs = new Set<THREE.Texture>(this.ownedTextures);
+
+    this.root.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.dispose();
+      }
+      if (obj instanceof THREE.Mesh) {
+        if (obj.geometry) geos.add(obj.geometry);
+        const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of list) {
+          if (!m) continue;
+          mats.add(m);
+          const std = m as THREE.MeshStandardMaterial;
+          if (std.map) texs.add(std.map);
+          if (std.emissiveMap) texs.add(std.emissiveMap);
+          if (std.roughnessMap) texs.add(std.roughnessMap);
+        }
+      }
+    });
+
+    for (const t of texs) t.dispose();
+    for (const m of mats) m.dispose();
+    for (const g of geos) g.dispose();
   }
 }

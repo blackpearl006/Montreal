@@ -199,23 +199,127 @@ export function KeyboardHelpModal({
           </div>
         </div>
 
-        {/* Data & Credits */}
+        {/* Data, Textures & Credits */}
         <div
-          className={`mt-3 rounded-2xl border px-3 py-2.5 text-[11px] leading-relaxed ${
+          className={`mt-3 space-y-1.5 rounded-2xl border px-3 py-2.5 text-[11px] leading-relaxed ${
             isDark
               ? 'border-white/12 bg-white/[0.04] text-slate-300'
               : 'border-black/8 bg-black/[0.03] text-[#52525b]'
           }`}
         >
-          <div className="mb-1 text-[10px] font-semibold tracking-wider uppercase opacity-80">
-            {isFr ? 'Données et crédits' : 'Data & Credits'}
+          <div className="text-[10px] font-semibold tracking-wider uppercase opacity-80">
+            {isFr ? 'Données, textures et crédits' : 'Data, Textures & Credits'}
           </div>
           <p>
-            <span className="font-semibold">{isFr ? 'Données ouvertes :' : 'Open Data:'}</span>{' '}
-            Overture Maps Foundation &amp; OpenStreetMap contributors (ODbL), BIXI Montréal (GBFS), STM (GTFS), Open-Meteo.
+            <span className="font-semibold">
+              {isFr ? 'Ville de Montréal — Données ouvertes :' : 'Ville de Montréal — Open Data:'}
+            </span>{' '}
+            <a
+              href="https://donnees.montreal.ca/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              Maquette numérique 3D (Bâtiments LOD2 avec textures)
+            </a>{' '}
+            — CC-BY 4.0 (
+            {isFr
+              ? 'pipeline expérimental optionnel via ?lod2=1'
+              : 'opt-in experimental pipeline via ?lod2=1'}
+            ,{' '}
+            <a
+              href="https://donnees.montreal.ca/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              donnees.montreal.ca
+            </a>
+            ).
           </p>
-          <p className="mt-0.5">
+          <p>
+            <span className="font-semibold">
+              <a
+                href="https://polyhaven.com/"
+                target="_blank"
+                rel="noreferrer"
+                className="underline decoration-current/40 hover:decoration-current"
+              >
+                Poly Haven
+              </a>
+              {' '}(CC0 1.0):
+            </span>{' '}
+            {isFr ? 'Textures PBR scannées' : 'Scanned PBR textures'} —{' '}
+            <code className="font-mono text-[10px]">asphalt_02</code>,{' '}
+            <code className="font-mono text-[10px]">cobblestone_floor_04</code>,{' '}
+            <code className="font-mono text-[10px]">rocky_trail</code>,{' '}
+            <code className="font-mono text-[10px]">concrete_floor_worn_001</code>,{' '}
+            <code className="font-mono text-[10px]">leafy_grass</code>,{' '}
+            <code className="font-mono text-[10px]">red_brick</code>,{' '}
+            <code className="font-mono text-[10px]">rustic_stone_wall_02</code>,{' '}
+            <code className="font-mono text-[10px]">bark_brown_02</code>,{' '}
+            <code className="font-mono text-[10px]">pine_bark</code>,{' '}
+            <code className="font-mono text-[10px]">castle_wall_slates</code> (
+            <a
+              href="https://polyhaven.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              polyhaven.com
+            </a>
+            ).
+          </p>
+          <p>
+            <span className="font-semibold">{isFr ? 'Cartes et données en direct :' : 'Maps & Live Feeds:'}</span>{' '}
+            <a
+              href="https://overturemaps.org/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              Overture Maps Foundation
+            </a>{' '}
+            &amp;{' '}
+            <a
+              href="https://www.openstreetmap.org/copyright"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              OpenStreetMap contributors
+            </a>{' '}
+            (ODbL),{' '}
+            <a
+              href="https://gbfs.velobixi.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              BIXI Montréal
+            </a>{' '}
+            (GBFS Open Data), STM (GTFS),{' '}
+            <a
+              href="https://open-meteo.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              Open-Meteo
+            </a>
+            .
+          </p>
+          <p>
             <span className="font-semibold">{isFr ? 'Inspiré par :' : 'Inspired by:'}</span>{' '}
+            <a
+              href="https://ridecambridge.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              ridecambridge.com
+            </a>
+            ,{' '}
             <a
               href="https://ridearoundsf.com/"
               target="_blank"
@@ -241,15 +345,6 @@ export function KeyboardHelpModal({
               className="underline decoration-current/40 hover:decoration-current"
             >
               bangalore-metro.pages.dev
-            </a>
-            ,{' '}
-            <a
-              href="https://ridecambridge.com/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              ridecambridge.com
             </a>
             , and{' '}
             <a

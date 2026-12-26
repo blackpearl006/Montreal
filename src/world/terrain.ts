@@ -5,6 +5,7 @@ import {
   WATER_THRESHOLD_M,
   type TerrainSurfaceNormal,
 } from './terrainHeight';
+import { createCalibratedPbrDiffTexture, loadPbrMaps } from './textures';
 
 export { TerrainHeightSampler, WATER_THRESHOLD_M, type TerrainSurfaceNormal };
 
@@ -54,15 +55,84 @@ export class TerrainSampler extends TerrainHeightSampler {
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.0,
+      envMapIntensity: 0.32,
+    });
+
+    // Progressive Poly Haven scanned turf PBR maps tiled to real-world ~16m squares (0ms fallback active on frame 1)
+    const repeatX = Math.max(1, Math.round(width / 16));
+    const repeatY = Math.max(1, Math.round(depth / 16));
+    const pbrDisposables: Array<{ dispose: () => void }> = [];
+    let groundDisposed = false;
+    let latestSnowFactor = 0;
+    let grassRoughLoaded = false;
+
+    const syncGroundPbrSnow = () => {
+      const snowClamped = Math.max(0, Math.min(1, latestSnowFactor));
+      if (groundMat.normalMap) {
+        const ns = 0.52 * (1 - snowClamped * 0.65);
+        groundMat.normalScale.set(ns, ns);
+      }
+      if (grassRoughLoaded) {
+        groundMat.roughness = 1.0 - snowClamped * 0.06;
+        groundMat.envMapIntensity = 0.28;
+      }
+    };
+
+    pbrDisposables.push(
+      loadPbrMaps('grass', {
+        repeatX,
+        repeatY,
+        onDiffLoad: (tex) => {
+          if (groundDisposed || !tex.image) return;
+          const calibrated = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
+            repeatX,
+            repeatY,
+            targetMean: 0.90,
+            contrast: 0.62,
+            chromaKeep: 0.18,
+            greenBias: 2,
+          });
+          if (calibrated) {
+            pbrDisposables.push(calibrated);
+            groundMat.map = calibrated;
+          } else {
+            groundMat.map = tex;
+          }
+          groundMat.needsUpdate = true;
+        },
+        onNorLoad: (tex) => {
+          if (groundDisposed) return;
+          groundMat.normalMap = tex;
+          syncGroundPbrSnow();
+          groundMat.needsUpdate = true;
+        },
+        onRoughLoad: (tex) => {
+          if (groundDisposed) return;
+          grassRoughLoaded = true;
+          groundMat.roughnessMap = tex;
+          syncGroundPbrSnow();
+          groundMat.needsUpdate = true;
+        },
+      }),
+    );
+
+    groundMat.addEventListener('dispose', () => {
+      groundDisposed = true;
+      for (const d of pbrDisposables) {
+        d.dispose();
+      }
+      pbrDisposables.length = 0;
     });
 
     const groundMesh = new THREE.Mesh(geo, groundMat);
     groundMesh.receiveShadow = true;
 
     const updateGroundColors = (snowFactor: number, isNight: boolean) => {
+      latestSnowFactor = Math.max(0, Math.min(1, snowFactor));
+      syncGroundPbrSnow();
       const colAttr = geo.attributes.color as THREE.BufferAttribute;
       const urbanBase = new THREE.Color(isNight ? 0x262d38 : 0xdad7cf);
-      const parkHill = new THREE.Color(isNight ? 0x1e3028 : 0x89a978);
+      const parkHill = new THREE.Color(isNight ? 0x1e3028 : 0x6a9458);
       const snowColor = new THREE.Color(isNight ? 0x627387 : 0xeef3f7);
       const riverBed = new THREE.Color(isNight ? 0x162436 : 0x99b3c4);
       const tmp = new THREE.Color();
@@ -72,9 +142,9 @@ export class TerrainSampler extends TerrainHeightSampler {
         if (h < WATER_THRESHOLD_M) {
           tmp.copy(riverBed);
         } else {
-          // Higher slopes on Mount Royal smoothly shift toward hillside park green
-          const hillT = Math.max(0, Math.min(1, (h - 52) / 70));
-          tmp.copy(urbanBase).lerp(parkHill, hillT * 0.85);
+          // Higher slopes on Mount Royal smoothly shift toward lush scanned hillside park grass
+          const hillT = Math.max(0, Math.min(1, (h - 46) / 26));
+          tmp.copy(urbanBase).lerp(parkHill, hillT * 0.92);
           if (snowFactor > 0.01) {
             tmp.lerp(snowColor, snowFactor * (0.55 + hillT * 0.35));
           }

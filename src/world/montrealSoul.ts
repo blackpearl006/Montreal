@@ -382,6 +382,304 @@ function mergeTexturedGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeo
 }
 
 /**
+ * Merge multiple BufferGeometries (pos + normal) into a single non-indexed BufferGeometry.
+ * Disposes every input geometry after copying so transient buffers never leak.
+ */
+function mergePlainGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const nonIndexed: THREE.BufferGeometry[] = [];
+  for (const raw of parts) {
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    totalVerts += g.attributes.position.count;
+    nonIndexed.push(g);
+    if (g !== raw) raw.dispose();
+  }
+
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+
+  let offset = 0;
+  for (const g of nonIndexed) {
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    pos.set(p.array as Float32Array, offset * 3);
+    norm.set(n.array as Float32Array, offset * 3);
+    offset += p.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * Sculpted tapered Montreal coat/jacket torso with natural shoulder slope & subtle turned-up collar.
+ * Local origin at torso center (hem y=-0.35, shoulders y=+0.24..0.30, collar y=+0.29..0.36).
+ */
+function buildSculptedTorsoGeo(): THREE.BufferGeometry {
+  const coatProfile = [
+    new THREE.Vector2(0.001, -0.35),
+    new THREE.Vector2(0.188, -0.345),
+    new THREE.Vector2(0.182, -0.22),
+    new THREE.Vector2(0.164, -0.05),
+    new THREE.Vector2(0.194, 0.1),
+    new THREE.Vector2(0.214, 0.2),
+    new THREE.Vector2(0.196, 0.258),
+    new THREE.Vector2(0.132, 0.292),
+    new THREE.Vector2(0.084, 0.304),
+    new THREE.Vector2(0.001, 0.306),
+  ];
+  const body = new THREE.LatheGeometry(coatProfile, 12);
+  body.scale(1.0, 1.0, 0.72);
+
+  // Subtle sculpted standing jacket collar hugging the neck
+  const collarProfile = [
+    new THREE.Vector2(0.082, 0.285),
+    new THREE.Vector2(0.104, 0.295),
+    new THREE.Vector2(0.112, 0.348),
+    new THREE.Vector2(0.094, 0.355),
+    new THREE.Vector2(0.076, 0.31),
+  ];
+  const collar = new THREE.LatheGeometry(collarProfile, 12);
+  collar.scale(0.96, 1.0, 0.88);
+  collar.rotateX(-0.08);
+  collar.translate(0, 0, -0.008);
+
+  return mergePlainGeometries([body, collar]);
+}
+
+/**
+ * Sculpted ovoid human head with gently tapered lower jawline & chin.
+ */
+function buildSculptedHeadGeo(): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(0.138, 12, 10);
+  geo.scale(0.92, 1.08, 0.98);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    if (y < -0.01) {
+      // Gentle natural jawline taper below cheekbones
+      const jawT = Math.min(1, (-y - 0.01) / 0.14);
+      const narrowX = 1 - jawT * 0.22;
+      const chinZ = z > 0 ? 1 + jawT * 0.06 : 1 - jawT * 0.14;
+      pos.setXYZ(i, x * narrowX, y, z * chinZ);
+    }
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * 4 varied sculpted Montreal hair silhouettes (short crop, layered bob, high bun, curly crown),
+ * all authored in headGroup local space around (0, 0, 0).
+ */
+function buildSculptedHairGeos(): THREE.BufferGeometry[] {
+  // 0: Short cropped / wavy hair cap with subtle nape
+  const shortCrown = new THREE.SphereGeometry(0.145, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
+  shortCrown.scale(0.95, 1.04, 1.02);
+  shortCrown.translate(0, 0.016, -0.014);
+  const shortNape = new THREE.SphereGeometry(0.105, 8, 6);
+  shortNape.scale(1.04, 0.78, 0.76);
+  shortNape.translate(0, -0.032, -0.066);
+  const shortGeo = mergePlainGeometries([shortCrown, shortNape]);
+
+  // 1: Layered shoulder-length Montreal bob framing sides & back (face completely open)
+  const bobCrown = new THREE.SphereGeometry(0.148, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6);
+  bobCrown.scale(0.97, 1.05, 1.03);
+  bobCrown.translate(0, 0.02, -0.012);
+  const bobBack = new THREE.CapsuleGeometry(0.088, 0.14, 4, 8);
+  bobBack.scale(1.22, 1.0, 0.72);
+  bobBack.translate(0, -0.068, -0.072);
+  const bobLeft = new THREE.CapsuleGeometry(0.044, 0.135, 4, 6);
+  bobLeft.rotateZ(0.1);
+  bobLeft.translate(-0.112, -0.052, -0.008);
+  const bobRight = new THREE.CapsuleGeometry(0.044, 0.135, 4, 6);
+  bobRight.rotateZ(-0.1);
+  bobRight.translate(0.112, -0.052, -0.008);
+  const bobGeo = mergePlainGeometries([bobCrown, bobBack, bobLeft, bobRight]);
+
+  // 2: Sleek pulled-back crown + sculpted high bun
+  const bunCrown = new THREE.SphereGeometry(0.144, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
+  bunCrown.scale(0.94, 1.03, 1.01);
+  bunCrown.translate(0, 0.016, -0.012);
+  const bunKnot = new THREE.SphereGeometry(0.064, 9, 7);
+  bunKnot.scale(1.0, 0.92, 1.0);
+  bunKnot.translate(0, 0.142, -0.088);
+  const bunGeo = mergePlainGeometries([bunCrown, bunKnot]);
+
+  // 3: Voluminous curly crown silhouette
+  const curlyMain = new THREE.SphereGeometry(0.162, 10, 8);
+  curlyMain.scale(1.02, 1.0, 1.0);
+  curlyMain.translate(0, 0.046, -0.026);
+  const curlyLeft = new THREE.SphereGeometry(0.086, 8, 6);
+  curlyLeft.translate(-0.095, 0.015, -0.025);
+  const curlyRight = new THREE.SphereGeometry(0.086, 8, 6);
+  curlyRight.translate(0.095, 0.015, -0.025);
+  const curlyGeo = mergePlainGeometries([curlyMain, curlyLeft, curlyRight]);
+
+  return [shortGeo, bobGeo, bunGeo, curlyGeo];
+}
+
+/**
+ * Cozy Montreal knit beanie (tuque!) with folded cuff, soft knit dome & top pom-pom.
+ */
+function buildSculptedTuqueGeo(): THREE.BufferGeometry {
+  const cuff = new THREE.TorusGeometry(0.132, 0.025, 7, 16);
+  cuff.rotateX(Math.PI / 2);
+  cuff.scale(0.95, 1.0, 1.04);
+  cuff.translate(0, 0.056, -0.008);
+
+  const domeProfile = [
+    new THREE.Vector2(0.138, 0.05),
+    new THREE.Vector2(0.144, 0.1),
+    new THREE.Vector2(0.122, 0.15),
+    new THREE.Vector2(0.068, 0.184),
+    new THREE.Vector2(0.001, 0.194),
+  ];
+  const dome = new THREE.LatheGeometry(domeProfile, 12);
+  dome.scale(0.95, 1.0, 1.03);
+  dome.rotateX(-0.14);
+  dome.translate(0, 0.004, -0.014);
+
+  const pom = new THREE.SphereGeometry(0.04, 8, 6);
+  pom.translate(0, 0.205, -0.045);
+
+  return mergePlainGeometries([cuff, dome, pom]);
+}
+
+/**
+ * Casual sculpted baseball cap with curved forward visor brim.
+ */
+function buildBaseballCapGeo(): THREE.BufferGeometry {
+  const crown = new THREE.SphereGeometry(0.145, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.54);
+  crown.scale(0.95, 0.96, 1.03);
+  crown.translate(0, 0.046, -0.006);
+
+  const brim = new THREE.CylinderGeometry(0.124, 0.128, 0.014, 12, 1, false, -Math.PI * 0.42, Math.PI * 0.84);
+  brim.scale(0.96, 1.0, 1.24);
+  brim.rotateX(0.14);
+  brim.translate(0, 0.052, 0.072);
+
+  return mergePlainGeometries([crown, brim]);
+}
+
+/**
+ * Tapered trouser leg authored from hip pivot y=0 down to ankle cuff y=-0.715.
+ */
+function buildTaperedLegGeo(): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(0.001, 0.032),
+    new THREE.Vector2(0.068, 0.022),
+    new THREE.Vector2(0.077, -0.14),
+    new THREE.Vector2(0.064, -0.35),
+    new THREE.Vector2(0.057, -0.53),
+    new THREE.Vector2(0.048, -0.71),
+    new THREE.Vector2(0.001, -0.715),
+  ];
+  const geo = new THREE.LatheGeometry(profile, 10);
+  geo.scale(0.96, 1.0, 1.04);
+  return geo;
+}
+
+/**
+ * Distinct rounded sculpted shoe with sole strictly grounded at local y = 0.000.
+ * Attached at y = -0.78 inside a hip-pivot leg at y = 0.78 -> exact y = 0.000 ground contact.
+ */
+function buildRoundedShoeGeo(): THREE.BufferGeometry {
+  const sole = new THREE.CylinderGeometry(0.052, 0.054, 0.022, 10);
+  sole.scale(1.0, 1.0, 2.05);
+  sole.translate(0, 0.011, 0.042);
+
+  const heel = new THREE.SphereGeometry(0.05, 8, 6);
+  heel.scale(0.98, 0.82, 1.15);
+  heel.translate(0, 0.048, -0.012);
+
+  const vamp = new THREE.SphereGeometry(0.051, 10, 7);
+  vamp.scale(0.98, 0.66, 1.72);
+  vamp.translate(0, 0.043, 0.056);
+
+  const merged = mergePlainGeometries([sole, heel, vamp]);
+  const pos = merged.attributes.position as THREE.BufferAttribute;
+  let minY = Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < minY) minY = y;
+  }
+  if (Number.isFinite(minY) && Math.abs(minY) > 1e-6) {
+    merged.translate(0, -minY, 0);
+  }
+  return merged;
+}
+
+/**
+ * Tapered coat sleeve authored from shoulder pivot y=0 down to wrist cuff y=-0.495.
+ */
+function buildTaperedArmGeo(): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(0.001, 0.032),
+    new THREE.Vector2(0.058, 0.018),
+    new THREE.Vector2(0.056, -0.14),
+    new THREE.Vector2(0.048, -0.28),
+    new THREE.Vector2(0.04, -0.49),
+    new THREE.Vector2(0.001, -0.495),
+  ];
+  return new THREE.LatheGeometry(profile, 8);
+}
+
+/**
+ * Vertex-colored Montreal takeaway coffee cup (white paper cup + warm kraft sleeve + dome lid).
+ */
+function buildMontrealCoffeeCupGeo(): THREE.BufferGeometry {
+  return mergeColoredGeometries([
+    makeColoredPart(new THREE.CylinderGeometry(0.041, 0.029, 0.122, 8), 0xf8fafc, {
+      pos: [0, 0, 0],
+    }),
+    makeColoredPart(new THREE.CylinderGeometry(0.039, 0.034, 0.054, 8), 0xb88652, {
+      pos: [0, -0.004, 0],
+    }),
+    makeColoredPart(new THREE.CylinderGeometry(0.044, 0.044, 0.018, 8), 0x1e242c, {
+      pos: [0, 0.068, 0],
+    }),
+  ]);
+}
+
+/**
+ * Sculpted soft-edged crossbody tote bag + diagonal shoulder strap in upperBody local space.
+ */
+function buildCrossbodyBagParts(): {
+  bagGeo: THREE.BufferGeometry;
+  strapGeo: THREE.BufferGeometry;
+} {
+  const bagCore = new THREE.BoxGeometry(0.095, 0.26, 0.25);
+  const bagBottom = new THREE.CylinderGeometry(0.048, 0.048, 0.25, 8);
+  bagBottom.rotateX(Math.PI / 2);
+  bagBottom.translate(0, -0.13, 0);
+  const bagGeo = mergePlainGeometries([bagCore, bagBottom]);
+
+  // Diagonal crossbody strap looping from left shoulder across chest/back to right hip bag
+  const strapCurve = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(-0.14, 0.59, 0.02),
+      new THREE.Vector3(0.02, 0.34, 0.165),
+      new THREE.Vector3(0.22, 0.06, 0.04),
+      new THREE.Vector3(0.22, 0.04, -0.06),
+      new THREE.Vector3(0.04, 0.32, -0.165),
+      new THREE.Vector3(-0.14, 0.57, -0.04),
+    ],
+    true,
+  );
+  const strapGeo = new THREE.TubeGeometry(strapCurve, 22, 0.013, 5, true);
+  return { bagGeo, strapGeo };
+}
+
+/**
  * Merge multiple BufferGeometries with per-part solid vertex colors into a single draw call.
  * Disposes every input geometry after copying so transient buffers never leak.
  */
@@ -857,11 +1155,17 @@ function createMuralTexture(variant: number): THREE.CanvasTexture {
 
 interface PedestrianAgent {
   group: THREE.Group;
+  upperBody: THREE.Group;
+  headGroup: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   tuque: THREE.Mesh;
+  cap: THREE.Mesh | null;
+  hair: THREE.Mesh;
+  hairHidesUnderHat: boolean;
+  alwaysTuque: boolean;
   hasCup: boolean;
   seg: RoadSegmentIndex;
   t: number;
@@ -869,6 +1173,8 @@ interface PedestrianAgent {
   speedMs: number;
   sideSign: 1 | -1;
   sidestep: number;
+  walkPhase: number;
+  breathPhase: number;
   waveTimer: number;
   cooldownUntil: number;
 }
@@ -931,9 +1237,15 @@ interface SquirrelInstancedAssets {
 
 interface CrowdAgent {
   group: THREE.Group;
+  upperBody: THREE.Group;
+  headGroup: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   tuque: THREE.Mesh;
+  cap: THREE.Mesh | null;
+  hair: THREE.Mesh;
+  hairHidesUnderHat: boolean;
+  alwaysTuque: boolean;
   baseX: number;
   baseY: number;
   baseZ: number;
@@ -944,6 +1256,21 @@ interface CrowdAgent {
   hasCup: boolean;
   hasDrum: boolean;
   waveTimer: number;
+}
+
+interface SculptedPersonRig {
+  group: THREE.Group;
+  upperBody: THREE.Group;
+  headGroup: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  tuque: THREE.Mesh;
+  cap: THREE.Mesh | null;
+  hair: THREE.Mesh;
+  hairHidesUnderHat: boolean;
+  alwaysTuque: boolean;
 }
 
 export class MontrealSoulManager {
@@ -958,19 +1285,28 @@ export class MontrealSoulManager {
   private readonly isLowQuality: boolean;
   private readonly muralMats: THREE.MeshStandardMaterial[];
   private readonly sharedPed: {
-    headGeo: THREE.SphereGeometry;
-    tuqueGeo: THREE.SphereGeometry;
-    torsoGeo: THREE.CapsuleGeometry;
-    limbGeo: THREE.CapsuleGeometry;
-    legGeo: THREE.CapsuleGeometry;
-    shoeGeo: THREE.BoxGeometry;
+    headGeo: THREE.BufferGeometry;
+    neckGeo: THREE.CylinderGeometry;
+    hairGeos: THREE.BufferGeometry[];
+    tuqueGeo: THREE.BufferGeometry;
+    capGeo: THREE.BufferGeometry;
+    torsoGeo: THREE.BufferGeometry;
+    limbGeo: THREE.BufferGeometry;
+    handGeo: THREE.SphereGeometry;
+    legGeo: THREE.BufferGeometry;
+    shoeGeo: THREE.BufferGeometry;
     scarfGeo: THREE.TorusGeometry;
+    crossbodyBagGeo: THREE.BufferGeometry;
+    crossbodyStrapGeo: THREE.BufferGeometry;
     dogBodyGeo: THREE.BoxGeometry;
     dogHeadGeo: THREE.SphereGeometry;
-    cupGeo: THREE.CylinderGeometry;
-    skinMat: THREE.MeshStandardMaterial;
-    pantsMat: THREE.MeshStandardMaterial;
-    shoeMat: THREE.MeshStandardMaterial;
+    cupGeo: THREE.BufferGeometry;
+    skinMats: THREE.MeshStandardMaterial[];
+    hairMats: THREE.MeshStandardMaterial[];
+    capMats: THREE.MeshStandardMaterial[];
+    pantsMats: THREE.MeshStandardMaterial[];
+    shoeMats: THREE.MeshStandardMaterial[];
+    bagMats: THREE.MeshStandardMaterial[];
     dogMat: THREE.MeshStandardMaterial;
     cupMat: THREE.MeshStandardMaterial;
     coatMats: THREE.MeshStandardMaterial[];
@@ -1057,34 +1393,57 @@ export class MontrealSoulManager {
         }),
     );
 
-    const coatColors = [0x1e3a5f, 0x991b1b, 0x2f5d50, 0xc98a2e, 0x334155, 0x6d28d9, 0xbe185d, 0x9a3412];
-    const scarfColors = [0xf43f5e, 0xfbbf24, 0x38bdf8, 0xf8fafc, 0x10b981];
-    // Joint-origin limb geometries: shoulder/hip pivot sits at local y = 0
-    const limbGeo = new THREE.CapsuleGeometry(0.068, 0.48, 3, 5);
-    limbGeo.translate(0, -0.24, 0);
-    const legGeo = new THREE.CapsuleGeometry(0.072, 0.58, 3, 5);
-    legGeo.translate(0, -0.29, 0);
-    const scarfGeo = new THREE.TorusGeometry(0.16, 0.048, 6, 12);
+    const coatColors = [
+      0x1e3a5f, // Montreal navy wool
+      0x8f2424, // Deep burgundy overcoat
+      0x2c5649, // Evergreen parka
+      0xba8238, // Warm camel coat
+      0x343f4f, // Charcoal blazer/jacket
+      0x5b3a78, // Aubergine wool
+      0x9e3053, // Berry trench
+      0x914624, // Rust autumn jacket
+    ];
+    const scarfColors = [0xd9465f, 0xe8ad38, 0x3b96c8, 0xf1ece2, 0x268b6d, 0xb85239];
+    const skinColors = [0xf2ccb0, 0xe4b594, 0xd0976e, 0xb2764c, 0x8c5636, 0x5d3724];
+    const hairColors = [0x1c1917, 0x3b2618, 0x6e351e, 0x8a6139, 0xc49c5a, 0x8e959e];
+    const capColors = [0x1d3557, 0x7f1d1d, 0x2a4d3e, 0x2b2d34];
+    const pantsColors = [0x1f2937, 0x273c5e, 0x5b4d3e, 0x2f3c33, 0x181c22];
+    const shoeColors = [0x181a1f, 0x634027, 0xe2e6eb, 0x451b21];
+    const bagColors = [0xe8dcc4, 0x2a3b4f, 0x6e4228, 0x2d4a3e];
+
+    const scarfGeo = new THREE.TorusGeometry(0.118, 0.036, 7, 14);
     scarfGeo.rotateX(Math.PI / 2);
+    const handGeo = new THREE.SphereGeometry(0.039, 8, 6);
+    handGeo.scale(0.82, 1.18, 0.96);
+    const crossbody = buildCrossbodyBagParts();
 
     this.sharedPed = {
-      headGeo: new THREE.SphereGeometry(0.18, 8, 6),
-      tuqueGeo: new THREE.SphereGeometry(0.19, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.55),
-      torsoGeo: new THREE.CapsuleGeometry(0.21, 0.52, 4, 6),
-      limbGeo,
-      legGeo,
-      shoeGeo: new THREE.BoxGeometry(0.13, 0.09, 0.22),
+      headGeo: buildSculptedHeadGeo(),
+      neckGeo: new THREE.CylinderGeometry(0.048, 0.06, 0.115, 8),
+      hairGeos: buildSculptedHairGeos(),
+      tuqueGeo: buildSculptedTuqueGeo(),
+      capGeo: buildBaseballCapGeo(),
+      torsoGeo: buildSculptedTorsoGeo(),
+      limbGeo: buildTaperedArmGeo(),
+      handGeo,
+      legGeo: buildTaperedLegGeo(),
+      shoeGeo: buildRoundedShoeGeo(),
       scarfGeo,
+      crossbodyBagGeo: crossbody.bagGeo,
+      crossbodyStrapGeo: crossbody.strapGeo,
       dogBodyGeo: new THREE.BoxGeometry(0.24, 0.24, 0.52),
       dogHeadGeo: new THREE.SphereGeometry(0.13, 6, 5),
-      cupGeo: new THREE.CylinderGeometry(0.045, 0.035, 0.13, 6),
-      skinMat: new THREE.MeshStandardMaterial({ color: 0xe6bfa0, roughness: 0.75 }),
-      pantsMat: new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.9 }),
-      shoeMat: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 }),
+      cupGeo: buildMontrealCoffeeCupGeo(),
+      skinMats: skinColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.72 })),
+      hairMats: hairColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.82 })),
+      capMats: capColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.78 })),
+      pantsMats: pantsColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.88 })),
+      shoeMats: shoeColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.72 })),
+      bagMats: bagColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.84 })),
       dogMat: new THREE.MeshStandardMaterial({ color: 0xb6814c, roughness: 0.85 }),
-      cupMat: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 }),
-      coatMats: coatColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.75 })),
-      scarfMats: scarfColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 })),
+      cupMat: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48 }),
+      coatMats: coatColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.78 })),
+      scarfMats: scarfColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.84 })),
     };
 
     // 8-Draw-Call Instanced Chonky Montreal Squirrels (46 squirrels collapsed from 622 DCs -> 8 DCs!)
@@ -1598,6 +1957,153 @@ export class MontrealSoulManager {
   }
 
   /**
+   * Build an organic articulated Montreal human character with sculpted tapered coat & collar,
+   * ovoid head, diverse skin tones, varied hair/knit tuque/baseball cap, tapered trouser legs
+   * with strictly grounded shoes at y = 0.000, and tapered swinging arms with sculpted hands.
+   */
+  private createSculptedPerson(opts: {
+    seed: number;
+    coatMat: THREE.MeshStandardMaterial;
+    scarfMat: THREE.MeshStandardMaterial;
+    includeScarf: boolean;
+    includeCrossbodyBag: boolean;
+    hasCup: boolean;
+    allowCap: boolean;
+  }): SculptedPersonRig {
+    const sp = this.sharedPed;
+    const { seed, coatMat, scarfMat, includeScarf, includeCrossbodyBag, hasCup, allowCap } = opts;
+
+    const skinMat = sp.skinMats[(seed * 5 + 1) % sp.skinMats.length];
+    const hairMat = sp.hairMats[(seed * 3 + 2) % sp.hairMats.length];
+    const pantsMat = sp.pantsMats[(seed * 7 + 3) % sp.pantsMats.length];
+    const shoeMat = sp.shoeMats[(seed * 11 + 1) % sp.shoeMats.length];
+    const hairIdx = (seed * 3) % sp.hairGeos.length;
+
+    const grp = new THREE.Group();
+    // Subtle organic human stature variation (0.94..1.05) — uniform scale from y=0 preserves exact shoe grounding
+    const heightScale = 0.94 + ((seed * 19) % 12) * 0.01;
+    grp.scale.setScalar(heightScale);
+
+    // Hip pivots at y = 0.78: tapered trouser leg + distinct rounded shoe strictly grounded at y = 0.000
+    const leftLeg = new THREE.Group();
+    leftLeg.position.set(-0.095, 0.78, 0);
+    const leftLegMesh = new THREE.Mesh(sp.legGeo, pantsMat);
+    const leftShoe = new THREE.Mesh(sp.shoeGeo, shoeMat);
+    leftShoe.position.set(0, -0.78, 0);
+    leftLeg.add(leftLegMesh, leftShoe);
+
+    const rightLeg = new THREE.Group();
+    rightLeg.position.set(0.095, 0.78, 0);
+    const rightLegMesh = new THREE.Mesh(sp.legGeo, pantsMat);
+    const rightShoe = new THREE.Mesh(sp.shoeGeo, shoeMat);
+    rightShoe.position.set(0, -0.78, 0);
+    rightLeg.add(rightLegMesh, rightShoe);
+
+    // Upper body pivots at pelvis/waist y = 0.78 for natural breathing, torso twist & groove sway
+    const upperBody = new THREE.Group();
+    upperBody.position.set(0, 0.78, 0);
+
+    const torso = new THREE.Mesh(sp.torsoGeo, coatMat);
+    torso.position.set(0, 0.3, 0);
+    torso.castShadow = !this.isLowQuality;
+    upperBody.add(torso);
+
+    const neck = new THREE.Mesh(sp.neckGeo, skinMat);
+    neck.position.set(0, 0.64, -0.006);
+    upperBody.add(neck);
+
+    if (includeScarf) {
+      const scarf = new THREE.Mesh(sp.scarfGeo, scarfMat);
+      scarf.position.set(0, 0.625, 0.004);
+      upperBody.add(scarf);
+    }
+
+    if (includeCrossbodyBag) {
+      const bagMat = sp.bagMats[(seed * 5) % sp.bagMats.length];
+      const bag = new THREE.Mesh(sp.crossbodyBagGeo, bagMat);
+      bag.position.set(0.22, 0.05, -0.02);
+      const strap = new THREE.Mesh(sp.crossbodyStrapGeo, bagMat);
+      upperBody.add(bag, strap);
+    }
+
+    // Shoulder pivots at (±0.228, 0.56, 0) inside upperBody (world local y = 1.34)
+    const leftArm = new THREE.Group();
+    leftArm.position.set(-0.228, 0.56, 0);
+    leftArm.rotation.z = -0.06;
+    const leftArmMesh = new THREE.Mesh(sp.limbGeo, coatMat);
+    const leftHand = new THREE.Mesh(sp.handGeo, skinMat);
+    leftHand.position.set(0, -0.525, 0.006);
+    leftArm.add(leftArmMesh, leftHand);
+
+    const rightArm = new THREE.Group();
+    rightArm.position.set(0.228, 0.56, 0);
+    rightArm.rotation.z = 0.06;
+    const rightArmMesh = new THREE.Mesh(sp.limbGeo, coatMat);
+    const rightHand = new THREE.Mesh(sp.handGeo, skinMat);
+    rightHand.position.set(0, -0.525, 0.006);
+    rightArm.add(rightArmMesh, rightHand);
+
+    if (hasCup) {
+      const cup = new THREE.Mesh(sp.cupGeo, sp.cupMat);
+      cup.position.set(0.008, -0.52, 0.065);
+      cup.rotation.x = 0.55;
+      leftArm.add(cup);
+      leftArm.rotation.x = -0.58;
+    }
+
+    upperBody.add(leftArm, rightArm);
+
+    // Sculpted ovoid head with varied hair, cozy knit tuque & optional baseball cap
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.78, 0);
+    const head = new THREE.Mesh(sp.headGeo, skinMat);
+    headGroup.add(head);
+
+    const hair = new THREE.Mesh(sp.hairGeos[hairIdx], hairMat);
+    headGroup.add(hair);
+
+    const alwaysTuque = seed % 5 === 1;
+    const hasCap = allowCap && !alwaysTuque && seed % 5 === 3;
+    const hairHidesUnderHat = hairIdx !== 1; // Bob hair peeks cleanly beneath tuques & caps
+
+    let cap: THREE.Mesh | null = null;
+    if (hasCap) {
+      const capMat = sp.capMats[seed % sp.capMats.length];
+      cap = new THREE.Mesh(sp.capGeo, capMat);
+      headGroup.add(cap);
+    }
+
+    const tuque = new THREE.Mesh(sp.tuqueGeo, scarfMat);
+    tuque.visible = alwaysTuque;
+    headGroup.add(tuque);
+
+    if (alwaysTuque) {
+      if (cap) cap.visible = false;
+      if (hairHidesUnderHat) hair.visible = false;
+    } else if (cap) {
+      if (hairHidesUnderHat) hair.visible = false;
+    }
+
+    upperBody.add(headGroup);
+    grp.add(leftLeg, rightLeg, upperBody);
+
+    return {
+      group: grp,
+      upperBody,
+      headGroup,
+      leftLeg,
+      rightLeg,
+      leftArm,
+      rightArm,
+      tuque,
+      cap,
+      hair,
+      hairHidesUnderHat,
+      alwaysTuque,
+    };
+  }
+
+  /**
    * Populate vibrant mingling & swaying Montreal crowd clusters across Quartier des Spectacles,
    * Saint-Laurent, Rue Crescent, Palais des congrès, Old Port Startupfest, Lachine Canal, and Tam-Tams.
    */
@@ -1623,72 +2129,48 @@ export class MontrealSoulManager {
         const coatMat = coatPool[personIdx % coatPool.length];
         const scarfMat = sp.scarfMats[personIdx % sp.scarfMats.length];
 
-        const grp = new THREE.Group();
+        const hasDrum = cluster.theme === 'tamtams' && i < 2;
+        const hasCup =
+          !hasDrum &&
+          (cluster.theme === 'canal' ||
+            (cluster.theme === 'conference' && i % 2 === 1) ||
+            (cluster.theme === 'nightlife' && i % 2 === 0));
+
+        const rig = this.createSculptedPerson({
+          seed: personIdx + 17,
+          coatMat,
+          scarfMat,
+          includeScarf: cluster.theme !== 'conference',
+          includeCrossbodyBag: cluster.theme === 'canal' && i % 2 === 0,
+          hasCup,
+          allowCap: cluster.theme !== 'nightlife',
+        });
+
+        const { group: grp, upperBody, headGroup, leftArm, rightArm, tuque, cap, hair, hairHidesUnderHat, alwaysTuque } = rig;
         grp.position.set(px, py, pz);
         grp.rotation.y = baseRotY;
 
-        // Grounded hip-pivot legs (shoe soles cleanly at y = 0.000)
-        const leftLeg = new THREE.Group();
-        leftLeg.position.set(-0.1, 0.72, 0);
-        leftLeg.add(new THREE.Mesh(sp.legGeo, sp.pantsMat));
-        const leftShoe = new THREE.Mesh(sp.shoeGeo, sp.shoeMat);
-        leftShoe.position.set(0, -0.675, 0.04);
-        leftLeg.add(leftShoe);
-
-        const rightLeg = new THREE.Group();
-        rightLeg.position.set(0.1, 0.72, 0);
-        rightLeg.add(new THREE.Mesh(sp.legGeo, sp.pantsMat));
-        const rightShoe = new THREE.Mesh(sp.shoeGeo, sp.shoeMat);
-        rightShoe.position.set(0, -0.675, 0.04);
-        rightLeg.add(rightShoe);
-
-        const torso = new THREE.Mesh(sp.torsoGeo, coatMat);
-        torso.position.set(0, 1.04, 0);
-        torso.castShadow = true;
-
-        const leftArm = new THREE.Group();
-        leftArm.position.set(-0.26, 1.32, 0);
-        leftArm.add(new THREE.Mesh(sp.limbGeo, coatMat));
-
-        const rightArm = new THREE.Group();
-        rightArm.position.set(0.26, 1.32, 0);
-        rightArm.add(new THREE.Mesh(sp.limbGeo, coatMat));
-
-        const head = new THREE.Mesh(sp.headGeo, sp.skinMat);
-        head.position.set(0, 1.6, 0);
-        const tuque = new THREE.Mesh(sp.tuqueGeo, scarfMat);
-        tuque.position.set(0, 1.65, 0);
-        tuque.visible = false;
-
-        grp.add(leftLeg, rightLeg, torso, leftArm, rightArm, head, tuque);
-
         if (cluster.theme === 'conference') {
-          // Conference lanyard + crisp name badge on chest
+          // Conference lanyard + crisp name badge on chest (in upperBody space)
           const lanyardMat = sc.lanyardMats[personIdx % sc.lanyardMats.length];
           const lanyard = new THREE.Mesh(sc.lanyardGeo, lanyardMat);
-          lanyard.position.set(0, 1.36, 0.05);
+          lanyard.position.set(0, 0.56, 0.045);
           const badge = new THREE.Mesh(sc.badgeGeo, sc.badgeMat);
-          badge.position.set(0, 1.15, 0.22);
-          grp.add(lanyard, badge);
+          badge.position.set(0, 0.36, 0.168);
+          upperBody.add(lanyard, badge);
 
           // Conference canvas tote bag hanging at side on alternating attendees
           if (i % 2 === 0) {
             const toteMat = sc.toteMats[personIdx % sc.toteMats.length];
             const tote = new THREE.Mesh(sc.toteGeo, toteMat);
-            tote.position.set(-0.07, -0.52, 0.02);
+            tote.position.set(-0.06, -0.56, 0.02);
             const strap = new THREE.Mesh(sc.toteStrapGeo, toteMat);
-            strap.position.set(-0.07, -0.35, 0.02);
+            strap.position.set(-0.06, -0.4, 0.02);
             strap.rotation.y = Math.PI / 2;
             leftArm.add(tote, strap);
           }
-        } else {
-          // Stylish Montreal scarf accent on non-conference crowds
-          const scarf = new THREE.Mesh(sp.scarfGeo, scarfMat);
-          scarf.position.set(0, 1.44, 0);
-          grp.add(scarf);
         }
 
-        const hasDrum = cluster.theme === 'tamtams' && i < 2;
         if (hasDrum) {
           const drumBody = new THREE.Mesh(sc.drumBodyGeo, sc.drumMat);
           drumBody.position.set(0, 0.84, 0.34);
@@ -1699,25 +2181,18 @@ export class MontrealSoulManager {
           grp.add(drumBody, drumHead);
         }
 
-        const hasCup =
-          !hasDrum &&
-          (cluster.theme === 'canal' ||
-            (cluster.theme === 'conference' && i % 2 === 1) ||
-            (cluster.theme === 'nightlife' && i % 2 === 0));
-        if (hasCup) {
-          const cup = new THREE.Mesh(sp.cupGeo, sp.cupMat);
-          cup.position.set(0, -0.46, 0.08);
-          cup.rotation.x = 0.55;
-          leftArm.add(cup);
-          leftArm.rotation.x = -0.55;
-        }
-
         this.crowdGroup.add(grp);
         this.crowd.push({
           group: grp,
+          upperBody,
+          headGroup,
           leftArm,
           rightArm,
           tuque,
+          cap,
+          hair,
+          hairHidesUnderHat,
+          alwaysTuque,
           baseX: px,
           baseY: py,
           baseZ: pz,
@@ -1735,8 +2210,8 @@ export class MontrealSoulManager {
   }
 
   /**
-   * Populate lively stylized Montreal pedestrians (some walking cute little dogs!)
-   * concentrated right along the sidewalks within 8m–145m of the rider!
+   * Populate lively sculpted Montreal pedestrians (some with takeaway coffee, crossbody totes,
+   * or walking cute little dogs!) concentrated right along sidewalks within 8m–145m of the rider!
    */
   syncPedestrians(roads: RoadSegmentIndex[], riderX: number, riderZ: number): void {
     const TARGET = 30;
@@ -1764,60 +2239,36 @@ export class MontrealSoulManager {
     while (this.peds.length < TARGET && guard++ < 60) {
       const seg = nearbyRoads[Math.floor(Math.random() * nearbyRoads.length)];
       const idx = this.peds.length;
-      const coatMat = sp.coatMats[idx % sp.coatMats.length];
-      const scarfMat = sp.scarfMats[idx % sp.scarfMats.length];
-
-      const grp = new THREE.Group();
-
-      // Hip pivots at y = 0.72: leg spans down to ~0.07, shoe sole sits cleanly at y = 0.000
-      const leftLeg = new THREE.Group();
-      leftLeg.position.set(-0.1, 0.72, 0);
-      const leftLegMesh = new THREE.Mesh(sp.legGeo, sp.pantsMat);
-      const leftShoe = new THREE.Mesh(sp.shoeGeo, sp.shoeMat);
-      leftShoe.position.set(0, -0.675, 0.04);
-      leftLeg.add(leftLegMesh, leftShoe);
-
-      const rightLeg = new THREE.Group();
-      rightLeg.position.set(0.1, 0.72, 0);
-      const rightLegMesh = new THREE.Mesh(sp.legGeo, sp.pantsMat);
-      const rightShoe = new THREE.Mesh(sp.shoeGeo, sp.shoeMat);
-      rightShoe.position.set(0, -0.675, 0.04);
-      rightLeg.add(rightLegMesh, rightShoe);
-
-      const torso = new THREE.Mesh(sp.torsoGeo, coatMat);
-      torso.position.set(0, 1.04, 0);
-      torso.castShadow = true;
-
-      const scarf = new THREE.Mesh(sp.scarfGeo, scarfMat);
-      scarf.position.set(0, 1.44, 0);
-
-      // Shoulder pivots at y = 1.32 so walking strides & waves pivot naturally from the shoulder
-      const leftArm = new THREE.Group();
-      leftArm.position.set(-0.26, 1.32, 0);
-      const leftArmMesh = new THREE.Mesh(sp.limbGeo, coatMat);
-      leftArm.add(leftArmMesh);
-
-      const rightArm = new THREE.Group();
-      rightArm.position.set(0.26, 1.32, 0);
-      const rightArmMesh = new THREE.Mesh(sp.limbGeo, coatMat);
-      rightArm.add(rightArmMesh);
-
-      const head = new THREE.Mesh(sp.headGeo, sp.skinMat);
-      head.position.set(0, 1.6, 0);
-      const tuque = new THREE.Mesh(sp.tuqueGeo, scarfMat);
-      tuque.position.set(0, 1.65, 0);
-      tuque.visible = false;
-
-      grp.add(leftLeg, rightLeg, torso, scarf, leftArm, rightArm, head, tuque);
-
+      const seed = idx + Math.floor(Math.abs(seg.x1 + seg.z1));
+      const coatMat = sp.coatMats[seed % sp.coatMats.length];
+      const scarfMat = sp.scarfMats[seed % sp.scarfMats.length];
       const hasCup = idx % 3 === 0;
-      if (hasCup) {
-        const cup = new THREE.Mesh(sp.cupGeo, sp.cupMat);
-        cup.position.set(0, -0.46, 0.08);
-        cup.rotation.x = 0.55;
-        leftArm.add(cup);
-        leftArm.rotation.x = -0.55;
-      }
+      const includeCrossbodyBag = !hasCup && idx % 3 === 1;
+
+      const rig = this.createSculptedPerson({
+        seed,
+        coatMat,
+        scarfMat,
+        includeScarf: idx % 4 !== 2,
+        includeCrossbodyBag,
+        hasCup,
+        allowCap: true,
+      });
+
+      const {
+        group: grp,
+        upperBody,
+        headGroup,
+        leftLeg,
+        rightLeg,
+        leftArm,
+        rightArm,
+        tuque,
+        cap,
+        hair,
+        hairHidesUnderHat,
+        alwaysTuque,
+      } = rig;
 
       if (idx % 5 === 0) {
         const dogBody = new THREE.Mesh(sp.dogBodyGeo, sp.dogMat);
@@ -1831,11 +2282,17 @@ export class MontrealSoulManager {
 
       this.peds.push({
         group: grp,
+        upperBody,
+        headGroup,
         leftLeg,
         rightLeg,
         leftArm,
         rightArm,
         tuque,
+        cap,
+        hair,
+        hairHidesUnderHat,
+        alwaysTuque,
         hasCup,
         seg,
         t: Math.random(),
@@ -1843,6 +2300,8 @@ export class MontrealSoulManager {
         speedMs: 1.1 + Math.random() * 0.45,
         sideSign: Math.random() > 0.5 ? 1 : -1,
         sidestep: 0,
+        walkPhase: Math.random() * Math.PI * 2,
+        breathPhase: Math.random() * Math.PI * 2,
         waveTimer: 0,
         cooldownUntil: 0,
       });
@@ -1927,6 +2386,8 @@ export class MontrealSoulManager {
       return { id: `mtl-${this.bubbleSeq}`, fr, en, speaker, createdAt: now };
     };
 
+    const t = now * 0.001;
+
     for (const p of this.peds) {
       const dx = p.seg.x2 - p.seg.x1;
       const dz = p.seg.z2 - p.seg.z1;
@@ -1953,27 +2414,44 @@ export class MontrealSoulManager {
       const pz = p.seg.z1 + dz * p.t + segRightZ * (sideOffset * p.sideSign);
       const py = this.terrain.getHeight(px, pz) + 0.22;
 
+      // Distance-synchronized natural stride phase + biomechanical mid-stance bounce (shoes stay >= ground!)
+      p.walkPhase += p.speedMs * dt * 3.2;
+      const strideSin = Math.sin(p.walkPhase);
+      const stride = strideSin * 0.44;
+      const walkBob = (1 - Math.abs(strideSin)) * 0.022;
+      const breath = Math.sin(t * 2.1 + p.breathPhase) * 0.007;
+
       p.group.position.set(px, py, pz);
-      p.tuque.visible = isSnowing;
+      const showTuque = isSnowing || p.alwaysTuque;
+      p.tuque.visible = showTuque;
+      if (p.cap) p.cap.visible = !showTuque;
+      if (p.hairHidesUnderHat) p.hair.visible = !showTuque && !p.cap;
 
       const distToRider = Math.hypot(px - riderX, pz - riderZ);
 
-      // Walk stride animation (natural hip/shoulder pivots)
-      const stride = Math.sin(now * 0.008 + p.t * 30) * 0.42;
+      // Smooth articulated hip swing + subtle torso counter-twist & breathing bounce
       p.leftLeg.rotation.x = stride;
       p.rightLeg.rotation.x = -stride;
-      p.leftArm.rotation.x = p.hasCup ? -0.55 : -stride * 0.55;
+      p.upperBody.position.y = 0.78 + walkBob + breath;
+      p.upperBody.rotation.y = -stride * 0.14;
+      p.upperBody.rotation.z = strideSin * 0.022;
+      p.leftArm.rotation.x = p.hasCup ? -0.58 + stride * 0.1 : -stride * 0.6;
 
       if (p.waveTimer > 0) {
         p.waveTimer = Math.max(0, p.waveTimer - dt);
         // Face rider: warm friendly wave in Gentle mode, dramatic scolding wave in Real Montreal
         p.group.rotation.y = Math.atan2(riderX - px, riderZ - pz);
+        p.upperBody.rotation.y = 0;
+        p.headGroup.rotation.y = Math.sin(now * 0.008) * 0.1;
+        p.headGroup.rotation.x = -0.05;
         p.rightArm.rotation.x = this.realMontreal
           ? -2.4 + Math.sin(now * 0.025) * 0.45
           : -2.05 + Math.sin(now * 0.015) * 0.28;
       } else {
         p.group.rotation.y = Math.atan2(fwdX, fwdZ);
-        p.rightArm.rotation.x = stride * 0.55;
+        p.headGroup.rotation.y = Math.sin(t * 0.9 + p.breathPhase) * 0.12;
+        p.headGroup.rotation.x = Math.sin(p.walkPhase * 2) * 0.025;
+        p.rightArm.rotation.x = stride * 0.6;
       }
 
       // Trigger warm greetings (Gentle) or spicy French scolding (Real Montreal) near pedestrians
@@ -2003,7 +2481,6 @@ export class MontrealSoulManager {
       }
     }
 
-    const t = now * 0.001;
     const lx = listenerX ?? riderX;
     const lz = listenerZ ?? riderZ;
 
@@ -2232,7 +2709,15 @@ export class MontrealSoulManager {
       const dist = Math.hypot(c.baseX - riderX, c.baseZ - riderZ);
       if (dist > 165) continue;
 
-      c.tuque.visible = isSnowing;
+      const showTuque = isSnowing || c.alwaysTuque;
+      c.tuque.visible = showTuque;
+      if (c.cap) c.cap.visible = !showTuque;
+      if (c.hairHidesUnderHat) c.hair.visible = !showTuque && !c.cap;
+
+      // Subtle organic breathing rise on upper body (keeps grounded shoes strictly planted at y = 0!)
+      const breath = Math.sin(t * 2.0 + c.phase) * 0.008;
+      c.upperBody.position.y = 0.78 + breath;
+
       if (bellJustRung && dist < 24) {
         c.waveTimer = 2.4;
       }
@@ -2243,9 +2728,11 @@ export class MontrealSoulManager {
         const diff = Math.atan2(Math.sin(faceRider - c.currentRotY), Math.cos(faceRider - c.currentRotY));
         c.currentRotY += diff * Math.min(1, dt * 6);
         c.group.rotation.y = c.currentRotY;
-        c.group.rotation.z = 0;
+        c.upperBody.rotation.z = 0;
+        c.headGroup.rotation.y = Math.sin(now * 0.008 + c.phase) * 0.1;
+        c.headGroup.rotation.x = -0.04;
         c.rightArm.rotation.x = -2.35 + Math.sin(now * 0.022 + c.phase) * 0.4;
-        c.leftArm.rotation.x = c.hasCup ? -0.55 : -0.15;
+        c.leftArm.rotation.x = c.hasCup ? -0.58 : -0.15;
         continue;
       }
 
@@ -2256,31 +2743,40 @@ export class MontrealSoulManager {
       if (c.theme === 'festival' || c.theme === 'nightlife') {
         // Grooving & swaying to Quartier des Spectacles / Saint-Laurent / Crescent beats
         const groove = Math.sin(t * 4.2 + c.phase);
-        c.group.rotation.z = groove * 0.055;
+        c.upperBody.rotation.z = groove * 0.065;
+        c.upperBody.position.y = 0.78 + Math.abs(groove) * 0.018 + breath;
+        c.headGroup.rotation.x = Math.abs(groove) * 0.08;
+        c.headGroup.rotation.y = groove * 0.14;
         c.rightArm.rotation.x = -0.85 - Math.abs(groove) * 0.55;
-        c.leftArm.rotation.x = c.hasCup ? -0.55 + groove * 0.12 : -0.45 + groove * 0.35;
+        c.leftArm.rotation.x = c.hasCup ? -0.58 + groove * 0.12 : -0.45 + groove * 0.35;
       } else if (c.theme === 'tamtams') {
         const beat = Math.sin(t * 5.2 + c.phase);
-        c.group.rotation.z = Math.sin(t * 2.6 + c.phase) * 0.05;
+        c.upperBody.rotation.z = Math.sin(t * 2.6 + c.phase) * 0.055;
+        c.headGroup.rotation.x = Math.abs(beat) * 0.09;
+        c.headGroup.rotation.y = Math.sin(t * 1.3 + c.phase) * 0.16;
         if (c.hasDrum) {
           c.leftArm.rotation.x = -0.78 + beat * 0.24;
           c.rightArm.rotation.x = -0.78 - beat * 0.24;
         } else {
           c.rightArm.rotation.x = -0.7 + beat * 0.35;
-          c.leftArm.rotation.x = c.hasCup ? -0.55 : -0.4 - beat * 0.25;
+          c.leftArm.rotation.x = c.hasCup ? -0.58 : -0.4 - beat * 0.25;
         }
       } else if (c.theme === 'conference') {
         // Lively networking & demo-day pitch gestures
         const talk = Math.sin(t * 2.8 + c.phase);
-        c.group.rotation.z = Math.sin(t * 1.4 + c.phase) * 0.02;
+        c.upperBody.rotation.z = Math.sin(t * 1.4 + c.phase) * 0.025;
+        c.headGroup.rotation.y = Math.sin(t * 1.6 + c.phase) * 0.18;
+        c.headGroup.rotation.x = Math.sin(t * 3.2 + c.phase) * 0.04;
         c.rightArm.rotation.x = -0.55 + talk * 0.28;
-        c.leftArm.rotation.x = c.hasCup ? -0.55 : -0.12 + talk * 0.08;
+        c.leftArm.rotation.x = c.hasCup ? -0.58 : -0.12 + talk * 0.08;
       } else {
         // Relaxed Lachine Canal lounging & chatting
         const sway = Math.sin(t * 1.7 + c.phase);
-        c.group.rotation.z = sway * 0.025;
+        c.upperBody.rotation.z = sway * 0.03;
+        c.headGroup.rotation.y = Math.sin(t * 0.9 + c.phase) * 0.2;
+        c.headGroup.rotation.x = sway * 0.03;
         c.rightArm.rotation.x = -0.22 + sway * 0.18;
-        c.leftArm.rotation.x = c.hasCup ? -0.55 + sway * 0.08 : -0.15;
+        c.leftArm.rotation.x = c.hasCup ? -0.58 + sway * 0.08 : -0.15;
       }
     }
 
@@ -2371,18 +2867,27 @@ export class MontrealSoulManager {
     // Dispose shared pedestrian geometries & materials
     const sp = this.sharedPed;
     sp.headGeo.dispose();
+    sp.neckGeo.dispose();
+    for (const g of sp.hairGeos) g.dispose();
     sp.tuqueGeo.dispose();
+    sp.capGeo.dispose();
     sp.torsoGeo.dispose();
     sp.limbGeo.dispose();
+    sp.handGeo.dispose();
     sp.legGeo.dispose();
     sp.shoeGeo.dispose();
     sp.scarfGeo.dispose();
+    sp.crossbodyBagGeo.dispose();
+    sp.crossbodyStrapGeo.dispose();
     sp.dogBodyGeo.dispose();
     sp.dogHeadGeo.dispose();
     sp.cupGeo.dispose();
-    sp.skinMat.dispose();
-    sp.pantsMat.dispose();
-    sp.shoeMat.dispose();
+    for (const m of sp.skinMats) m.dispose();
+    for (const m of sp.hairMats) m.dispose();
+    for (const m of sp.capMats) m.dispose();
+    for (const m of sp.pantsMats) m.dispose();
+    for (const m of sp.shoeMats) m.dispose();
+    for (const m of sp.bagMats) m.dispose();
     sp.dogMat.dispose();
     sp.cupMat.dispose();
     for (const m of sp.coatMats) m.dispose();

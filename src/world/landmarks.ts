@@ -12,6 +12,7 @@ import {
   type LachineCanalStation,
 } from './lachineCanal';
 import type { TerrainSampler } from './terrain';
+import { createCalibratedPbrDiffTexture, loadPbrMaps } from './textures';
 
 export { LACHINE_CANAL_CTRL, sampleLachineCanalCopingY };
 
@@ -64,6 +65,38 @@ function mergeGeometries(parts: THREE.BufferGeometry[], includeUv = false): THRE
   if (uv) merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   merged.computeBoundingSphere();
   return merged;
+}
+
+/**
+ * Generate uniform local/world-scale box-projected UVs from vertex positions & normals
+ * so merged masonry geometries receive unstretched real-world PBR stone/slate tiling.
+ */
+function assignBoxUVs(geo: THREE.BufferGeometry, tileSizeM: number): THREE.BufferGeometry {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const norm = geo.attributes.normal as THREE.BufferAttribute;
+  const uv = new Float32Array(pos.count * 2);
+  const inv = 1 / Math.max(0.1, tileSizeM);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const ax = Math.abs(norm.getX(i));
+    const ay = Math.abs(norm.getY(i));
+    const az = Math.abs(norm.getZ(i));
+    if (ay >= ax && ay >= az) {
+      uv[i * 2] = x * inv;
+      uv[i * 2 + 1] = z * inv;
+    } else if (ax >= az) {
+      uv[i * 2] = z * inv;
+      uv[i * 2 + 1] = y * inv;
+    } else {
+      uv[i * 2] = x * inv;
+      uv[i * 2 + 1] = y * inv;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return geo;
 }
 
 /**
@@ -449,6 +482,10 @@ export class MontrealLandmarks {
   private readonly boatDummy = new THREE.Object3D();
   private readonly potholes: PotholeSpot[] = [];
   private readonly disposables: { dispose: () => void }[] = [];
+  private readonly stonePbrTargets: Array<{ mat: THREE.MeshStandardMaterial; normalScale: number }> = [];
+  private readonly slatePbrTargets: THREE.MeshStandardMaterial[] = [];
+  private landmarksDisposed = false;
+  private currentSnowFactor = 0;
   private elapsed = 0;
 
   private static readonly ORATORY_HILL_GREEN = new THREE.Color(0x7c9b6b);
@@ -606,6 +643,167 @@ export class MontrealLandmarks {
     this.buildConferenceHubs();
     this.buildNightlifeDistricts();
     this.buildMontrealPotholes();
+    this.attachProgressivePbrMaps();
+  }
+
+  /**
+   * Non-blocking progressive Poly Haven PBR upgrade for landmark park turf,
+   * Lachine Canal greystone retaining walls, Marché Bonsecours, Notre-Dame,
+   * church masonry, and Saint Joseph's Oratory.
+   */
+  private attachProgressivePbrMaps(): void {
+    // 1. Lachine Canal park banks (world-space 14m UVs baked on bankGeo -> repeat 1x1)
+    this.disposables.push(
+      loadPbrMaps('grass', {
+        repeatX: 1,
+        repeatY: 1,
+        onDiffLoad: (tex) => {
+          if (this.landmarksDisposed || !tex.image) return;
+          const turf = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
+            repeatX: 1,
+            repeatY: 1,
+            targetMean: 0.90,
+            contrast: 0.85,
+            chromaKeep: 0.24,
+            greenBias: 6,
+          });
+          if (turf) {
+            this.disposables.push(turf);
+            this.canalParkMat.map = turf;
+          } else {
+            this.canalParkMat.map = tex;
+          }
+          this.canalParkMat.needsUpdate = true;
+        },
+        onNorLoad: (tex) => {
+          if (this.landmarksDisposed) return;
+          this.canalParkMat.normalMap = tex;
+          const t = Math.max(0, Math.min(1, this.currentSnowFactor * 0.85));
+          const ns = 0.58 * (1 - t * 0.62);
+          this.canalParkMat.normalScale.set(ns, ns);
+          this.canalParkMat.needsUpdate = true;
+        },
+        onRoughLoad: (tex) => {
+          if (this.landmarksDisposed) return;
+          this.canalParkMat.roughnessMap = tex;
+          this.canalParkMat.roughness = 1.0;
+          this.canalParkMat.envMapIntensity = 0.28;
+          this.canalParkMat.needsUpdate = true;
+        },
+      }),
+    );
+
+    // 2. Saint Joseph's Oratory hillside skirt (CylinderGeometry UVs -> repeat 48x14)
+    this.disposables.push(
+      loadPbrMaps('grass', {
+        repeatX: 48,
+        repeatY: 14,
+        onDiffLoad: (tex) => {
+          if (this.landmarksDisposed || !tex.image) return;
+          const turf = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
+            repeatX: 48,
+            repeatY: 14,
+            targetMean: 0.88,
+            contrast: 0.80,
+            chromaKeep: 0.22,
+            greenBias: 5,
+          });
+          if (turf) {
+            this.disposables.push(turf);
+            this.oratoryHillMat.map = turf;
+          } else {
+            this.oratoryHillMat.map = tex;
+          }
+          this.oratoryHillMat.needsUpdate = true;
+        },
+        onNorLoad: (tex) => {
+          if (this.landmarksDisposed) return;
+          this.oratoryHillMat.normalMap = tex;
+          const t = Math.max(0, Math.min(1, this.currentSnowFactor * 0.85));
+          const ns = 0.54 * (1 - t * 0.62);
+          this.oratoryHillMat.normalScale.set(ns, ns);
+          this.oratoryHillMat.needsUpdate = true;
+        },
+        onRoughLoad: (tex) => {
+          if (this.landmarksDisposed) return;
+          this.oratoryHillMat.roughnessMap = tex;
+          this.oratoryHillMat.roughness = 1.0;
+          this.oratoryHillMat.envMapIntensity = 0.28;
+          this.oratoryHillMat.needsUpdate = true;
+        },
+      }),
+    );
+
+    // 3. Shared Montreal dressed greystone & limestone masonry across Canal walls, Churches, Marché Bonsecours & Oratory
+    if (this.stonePbrTargets.length > 0) {
+      this.disposables.push(
+        loadPbrMaps('stone', {
+          repeatX: 1,
+          repeatY: 1,
+          onDiffLoad: (tex) => {
+            if (this.landmarksDisposed || !tex.image) return;
+            const stoneTex = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
+              repeatX: 1,
+              repeatY: 1,
+              targetMean: 0.85,
+              contrast: 0.95,
+              chromaKeep: 0.30,
+            });
+            const finalTex = stoneTex ?? tex;
+            if (stoneTex) this.disposables.push(stoneTex);
+            for (const target of this.stonePbrTargets) {
+              target.mat.map = finalTex;
+              target.mat.needsUpdate = true;
+            }
+          },
+          onNorLoad: (tex) => {
+            if (this.landmarksDisposed) return;
+            for (const target of this.stonePbrTargets) {
+              target.mat.normalMap = tex;
+              target.mat.normalScale.set(target.normalScale, target.normalScale);
+              target.mat.needsUpdate = true;
+            }
+          },
+          onRoughLoad: (tex) => {
+            if (this.landmarksDisposed) return;
+            for (const target of this.stonePbrTargets) {
+              target.mat.roughnessMap = tex;
+              target.mat.roughness = 1.0;
+              target.mat.envMapIntensity = 0.38;
+              target.mat.needsUpdate = true;
+            }
+          },
+        }),
+      );
+    }
+
+    // 4. Shared church slate roofs (normal + roughness only, preserving crisp dark slate tint)
+    if (this.slatePbrTargets.length > 0) {
+      this.disposables.push(
+        loadPbrMaps('roof_slate', {
+          loadDiff: false,
+          repeatX: 1,
+          repeatY: 1,
+          onNorLoad: (tex) => {
+            if (this.landmarksDisposed) return;
+            for (const mat of this.slatePbrTargets) {
+              mat.normalMap = tex;
+              mat.normalScale.set(0.45, 0.45);
+              mat.needsUpdate = true;
+            }
+          },
+          onRoughLoad: (tex) => {
+            if (this.landmarksDisposed) return;
+            for (const mat of this.slatePbrTargets) {
+              mat.roughnessMap = tex;
+              mat.roughness = 0.95;
+              mat.envMapIntensity = 0.42;
+              mat.needsUpdate = true;
+            }
+          },
+        }),
+      );
+    }
   }
 
   /**
@@ -1012,12 +1210,13 @@ export class MontrealLandmarks {
       stoneParts.push(pil);
     }
 
-    const stoneGeo = mergeGeometries(stoneParts);
+    const stoneGeo = assignBoxUVs(mergeGeometries(stoneParts), 8.0);
     const stoneMat = new THREE.MeshStandardMaterial({
       color: 0xd8d3c8,
       roughness: 0.88,
       metalness: 0.04,
     });
+    this.stonePbrTargets.push({ mat: stoneMat, normalScale: 0.36 });
     grp.add(new THREE.Mesh(stoneGeo, stoneMat));
 
     // DC 3: Oxidized verdigris copper dome (r = 19.5 m, y = 64..92 m)
@@ -1383,7 +1582,9 @@ export class MontrealLandmarks {
       const maxVerts = Math.max(1, segCount - 1) * 2 * longSteps * transSteps * 6;
       const bankPos = new Float32Array(maxVerts * 3);
       const bankNorm = new Float32Array(maxVerts * 3);
+      const bankUv = new Float32Array(maxVerts * 2);
       let bp = 0;
+      let bu = 0;
       const pushBVert = (x: number, y: number, z: number): void => {
         bankPos[bp] = x;
         bankPos[bp + 1] = y;
@@ -1392,6 +1593,9 @@ export class MontrealLandmarks {
         bankNorm[bp + 1] = 1;
         bankNorm[bp + 2] = 0;
         bp += 3;
+        bankUv[bu] = x / 14;
+        bankUv[bu + 1] = z / 14;
+        bu += 2;
       };
 
       const sampleBankPoint = (
@@ -1465,6 +1669,7 @@ export class MontrealLandmarks {
       const bankGeo = new THREE.BufferGeometry();
       bankGeo.setAttribute('position', new THREE.BufferAttribute(bankPos.subarray(0, bp), 3));
       bankGeo.setAttribute('normal', new THREE.BufferAttribute(bankNorm.subarray(0, bp), 3));
+      bankGeo.setAttribute('uv', new THREE.BufferAttribute(bankUv.subarray(0, bu), 2));
       bankGeo.computeBoundingSphere();
       const bankMesh = new THREE.Mesh(bankGeo, this.canalParkMat);
       bankMesh.receiveShadow = true;
@@ -1599,10 +1804,11 @@ export class MontrealLandmarks {
     }
 
     const greystoneMat = new THREE.MeshStandardMaterial({
-      color: 0x8d8980,
+      color: 0x9b978e,
       roughness: 0.9,
       metalness: 0.04,
     });
+    this.stonePbrTargets.push({ mat: greystoneMat, normalScale: 0.65 });
     const copingMat = new THREE.MeshStandardMaterial({
       color: 0xb1ada3,
       roughness: 0.84,
@@ -1614,7 +1820,7 @@ export class MontrealLandmarks {
       metalness: 0.72,
     });
 
-    const wallGeo = mergeGeometries(stoneWallParts);
+    const wallGeo = assignBoxUVs(mergeGeometries(stoneWallParts), 4.5);
     const copingGeo = mergeGeometries(stoneCopingParts);
     const wallMesh = new THREE.Mesh(wallGeo, greystoneMat);
     wallMesh.receiveShadow = true;
@@ -1714,7 +1920,7 @@ export class MontrealLandmarks {
         roughness: 0.9,
         metalness: 0.05,
       });
-      const lsGeo = mergeGeometries(lockStoneParts);
+      const lsGeo = assignBoxUVs(mergeGeometries(lockStoneParts), 4.5);
       const ltGeo = mergeGeometries(timberParts);
       const liGeo = mergeGeometries(lockIronParts);
       lockGrp.add(
@@ -2469,12 +2675,12 @@ export class MontrealLandmarks {
    */
   private buildMontrealChurches(): void {
     const greystoneMat = new THREE.MeshStandardMaterial({
-      color: 0xb7b1a4,
+      color: 0xc2bcb0,
       roughness: 0.88,
       metalness: 0.04,
     });
     const warmLimestoneMat = new THREE.MeshStandardMaterial({
-      color: 0xd4cec1,
+      color: 0xd9d3c6,
       roughness: 0.86,
       metalness: 0.04,
     });
@@ -2493,6 +2699,11 @@ export class MontrealLandmarks {
       roughness: 0.78,
       metalness: 0.14,
     });
+    this.stonePbrTargets.push(
+      { mat: greystoneMat, normalScale: 0.55 },
+      { mat: warmLimestoneMat, normalScale: 0.42 },
+    );
+    this.slatePbrTargets.push(slateRoofMat);
     const darkLouverMat = new THREE.MeshStandardMaterial({
       color: 0x1d222a,
       roughness: 0.82,
@@ -2679,9 +2890,9 @@ export class MontrealLandmarks {
       const roseMesh = new THREE.Mesh(roseGeo, roseMat);
       grp.add(roseMesh);
 
-      const sGeo = mergeGeometries(stoneParts);
+      const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
       const lGeo = mergeGeometries(louverParts);
-      const slGeo = mergeGeometries(slateParts);
+      const slGeo = assignBoxUVs(mergeGeometries(slateParts), 6.0);
       const pGeo = mergeGeometries(portalParts);
       const gGeo = mergeGeometries(goldParts);
       grp.add(
@@ -2806,7 +3017,7 @@ export class MontrealLandmarks {
         stoneParts.push(statue);
       }
 
-      const sGeo = mergeGeometries(stoneParts);
+      const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
       const wGeo = mergeGeometries(winParts);
       const cGeo = mergeGeometries(copperParts);
       const gGeo = mergeGeometries(goldParts);
@@ -2899,9 +3110,9 @@ export class MontrealLandmarks {
       copperParts.push(needleSpire);
       addCross(goldParts, 0, 69.8, 0, 2.8);
 
-      const sGeo = mergeGeometries(stoneParts);
+      const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
       const cGeo = mergeGeometries(copperParts);
-      const slGeo = mergeGeometries(slateParts);
+      const slGeo = assignBoxUVs(mergeGeometries(slateParts), 6.0);
       const glGeo = mergeGeometries(glassParts);
       const gGeo = mergeGeometries(goldParts);
       grp.add(
@@ -2990,7 +3201,7 @@ export class MontrealLandmarks {
         clockParts.push(dial);
       }
 
-      const sGeo = mergeGeometries(stoneParts);
+      const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
       const cGeo = mergeGeometries(copperParts);
       const glGeo = mergeGeometries(glassParts);
       const gGeo = mergeGeometries(goldParts);
@@ -3092,7 +3303,7 @@ export class MontrealLandmarks {
       frontWin.translate(0, 18.2, 26.6);
       glassParts.push(frontWin);
 
-      const sGeo = mergeGeometries(stoneParts);
+      const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
       const cGeo = mergeGeometries(copperParts);
       const glGeo = mergeGeometries(glassParts);
       const gGeo = mergeGeometries(goldParts);
@@ -3565,10 +3776,11 @@ export class MontrealLandmarks {
       const bannerGeo = mergeGeometries([frontBanner, backBanner], true);
 
       const stoneMat = new THREE.MeshStandardMaterial({
-        color: 0xc9c4b8,
+        color: 0xd2cdc1,
         roughness: 0.84,
         metalness: 0.04,
       });
+      this.stonePbrTargets.push({ mat: stoneMat, normalScale: 0.48 });
       const silverMat = new THREE.MeshStandardMaterial({
         color: 0xdde5ee,
         roughness: 0.24,
@@ -3583,7 +3795,7 @@ export class MontrealLandmarks {
       });
       this.twilightGlowMats.push({ mat: winMat, base: 0.26, boost: 1.6 });
 
-      const stoneGeo = mergeGeometries(stoneParts);
+      const stoneGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.0);
       const silverGeo = mergeGeometries(silverParts);
       const winGeo = mergeGeometries(winParts);
       grp.add(
@@ -4672,6 +4884,7 @@ export class MontrealLandmarks {
    * Optional weather sync for Saint Joseph's Oratory hillside skirt & Lachine Canal bank lawns.
    */
   setSnowFactor(snowFactor: number): void {
+    this.currentSnowFactor = snowFactor;
     const t = Math.max(0, Math.min(1, snowFactor * 0.85));
     this.oratoryHillMat.color
       .copy(MontrealLandmarks.ORATORY_HILL_GREEN)
@@ -4679,6 +4892,14 @@ export class MontrealLandmarks {
     this.canalParkMat.color
       .copy(MontrealLandmarks.CANAL_PARK_GREEN)
       .lerp(MontrealLandmarks.CANAL_PARK_SNOW, t);
+    if (this.oratoryHillMat.normalMap) {
+      const ons = 0.54 * (1 - t * 0.62);
+      this.oratoryHillMat.normalScale.set(ons, ons);
+    }
+    if (this.canalParkMat.normalMap) {
+      const cns = 0.58 * (1 - t * 0.62);
+      this.canalParkMat.normalScale.set(cns, cns);
+    }
   }
 
   /**
@@ -4787,6 +5008,7 @@ export class MontrealLandmarks {
   }
 
   dispose(): void {
+    this.landmarksDisposed = true;
     this.pvmBeamMat.dispose();
     this.crossMat.dispose();
     this.fiveRosesMat.dispose();

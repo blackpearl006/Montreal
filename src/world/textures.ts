@@ -2,6 +2,207 @@ import * as THREE from 'three';
 
 export const ROOF_PALETTE = [0x9e8c82, 0xb8b3aa, 0x8ea0b2, 0xc7c1b8, 0x86746b, 0x67727e] as const;
 
+export interface PbrMapOptions {
+  /** Whether a `{prefix}_rough.webp` map exists (default: true). */
+  hasRough?: boolean;
+  /** Whether to load `{prefix}_diff.webp` (default: true; set false when only normal/roughness are needed). */
+  loadDiff?: boolean;
+  repeatX?: number;
+  repeatY?: number;
+  onDiffLoad?: (tex: THREE.Texture) => void;
+  onNorLoad?: (tex: THREE.Texture) => void;
+  onRoughLoad?: (tex: THREE.Texture) => void;
+  onAllLoaded?: (maps: PbrMapSet) => void;
+}
+
+export interface PbrMapSet {
+  diff: THREE.Texture | null;
+  nor: THREE.Texture | null;
+  rough: THREE.Texture | null;
+  loaded: {
+    diff: boolean;
+    nor: boolean;
+    rough: boolean;
+  };
+  dispose: () => void;
+}
+
+let sharedPbrLoader: THREE.TextureLoader | null = null;
+
+function configurePbrTexture(
+  tex: THREE.Texture,
+  colorSpace: THREE.ColorSpace,
+  repeatX: number,
+  repeatY: number,
+): THREE.Texture {
+  tex.colorSpace = colorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Non-blocking progressive PBR WebP loader relative to `./textures/pbr/${prefix}_{diff,nor,rough}.webp`.
+ * Guards safely when running headless (Vitest / SSR) so tests never crash, keeps all loaded GPU
+ * textures tracked for clean disposal, and invokes callbacks only once each WebP is decoded.
+ */
+export function loadPbrMaps(prefix: string, opts?: PbrMapOptions): PbrMapSet {
+  const maps: PbrMapSet = {
+    diff: null,
+    nor: null,
+    rough: null,
+    loaded: { diff: false, nor: false, rough: false },
+    dispose: () => {},
+  };
+
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return maps;
+  }
+
+  const hasRough = opts?.hasRough !== false;
+  const loadDiff = opts?.loadDiff !== false;
+  const repeatX = opts?.repeatX ?? 1;
+  const repeatY = opts?.repeatY ?? 1;
+
+  if (!sharedPbrLoader) {
+    sharedPbrLoader = new THREE.TextureLoader();
+  }
+  const loader = sharedPbrLoader;
+  const tracked: THREE.Texture[] = [];
+  let disposed = false;
+  let pending = (loadDiff ? 1 : 0) + 1 + (hasRough ? 1 : 0);
+
+  const checkAllDone = () => {
+    pending--;
+    if (pending <= 0 && !disposed) {
+      opts?.onAllLoaded?.(maps);
+    }
+  };
+
+  const loadOne = (
+    suffix: 'diff' | 'nor' | 'rough',
+    colorSpace: THREE.ColorSpace,
+    cb?: (tex: THREE.Texture) => void,
+  ) => {
+    const url = `./textures/pbr/${prefix}_${suffix}.webp`;
+    const handle = loader.load(
+      url,
+      (loadedTex) => {
+        if (disposed) {
+          loadedTex.dispose();
+          return;
+        }
+        configurePbrTexture(loadedTex, colorSpace, repeatX, repeatY);
+        maps[suffix] = loadedTex;
+        maps.loaded[suffix] = true;
+        cb?.(loadedTex);
+        checkAllDone();
+      },
+      undefined,
+      () => {
+        // Keep 0ms procedural fallback cleanly if network/file is unavailable
+        checkAllDone();
+      },
+    );
+    configurePbrTexture(handle, colorSpace, repeatX, repeatY);
+    tracked.push(handle);
+  };
+
+  if (loadDiff) {
+    loadOne('diff', THREE.SRGBColorSpace, opts?.onDiffLoad);
+  }
+  loadOne('nor', THREE.NoColorSpace, opts?.onNorLoad);
+  if (hasRough) {
+    loadOne('rough', THREE.NoColorSpace, opts?.onRoughLoad);
+  }
+
+  maps.dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const t of tracked) {
+      t.dispose();
+    }
+    tracked.length = 0;
+    maps.diff = null;
+    maps.nor = null;
+    maps.rough = null;
+  };
+
+  return maps;
+}
+
+/**
+ * Progressive PBR loader for Old Montreal cobblestone accents (`cobble_{diff,nor,rough}.webp`).
+ */
+export function loadCobblePbrMaps(opts?: PbrMapOptions): PbrMapSet {
+  return loadPbrMaps('cobble', opts);
+}
+
+/**
+ * Calibrate a scanned Poly Haven diffuse WebP into a bright, neutral-balanced sRGB CanvasTexture
+ * so real photographic grain & micro-variation multiply cleanly with material colors (and winter snow)
+ * without over-darkening light concrete, Montreal greystone, or snow-covered park turf.
+ */
+export function createCalibratedPbrDiffTexture(
+  img: CanvasImageSource,
+  opts: {
+    repeatX: number;
+    repeatY: number;
+    targetMean?: number;
+    contrast?: number;
+    chromaKeep?: number;
+    greenBias?: number;
+    warmBias?: number;
+  },
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.drawImage(img, 0, 0, size, size);
+  const imgData = ctx.getImageData(0, 0, size, size);
+  const data = imgData.data;
+
+  // Compute source mean luminance so calibration adapts cleanly to any scan
+  let lumSum = 0;
+  const pxCount = size * size;
+  for (let i = 0; i < data.length; i += 4) {
+    lumSum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  }
+  const srcMean = Math.max(1, lumSum / pxCount);
+
+  const targetMean = (opts.targetMean ?? 0.84) * 255;
+  const contrast = opts.contrast ?? 1.0;
+  const chromaKeep = opts.chromaKeep ?? 0.35;
+  const greenBias = opts.greenBias ?? 0;
+  const warmBias = opts.warmBias ?? 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const base = targetMean + (lum - srcMean) * contrast;
+    const nr = base + (r - lum) * chromaKeep + warmBias;
+    const ng = base + (g - lum) * chromaKeep + greenBias;
+    const nb = base + (b - lum) * chromaKeep - warmBias * 0.6;
+    data[i] = nr < 0 ? 0 : nr > 255 ? 255 : nr;
+    data[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : ng;
+    data[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : nb;
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  configurePbrTexture(tex, THREE.SRGBColorSpace, opts.repeatX, opts.repeatY);
+  return tex;
+}
+
 export interface MoodUpdateOptions {
   isNight: boolean;
   isGolden: boolean;
@@ -297,48 +498,67 @@ function createStorefrontTexture(nightGlow: boolean): THREE.CanvasTexture {
   return tex;
 }
 
-function createAsphaltTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
+function drawAsphaltCanvas(
+  ctx: CanvasRenderingContext2D,
+  diffImg?: CanvasImageSource,
+): void {
   ctx.fillStyle = '#4e555f';
   ctx.fillRect(0, 0, 512, 256);
 
-  // Consistent deterministic aggregate grain across both bands + 32px safety gutter
-  let s = 1337;
-  const rnd = () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-  for (let i = 0; i < 8400; i++) {
-    const x = Math.floor(rnd() * 512);
-    const y = Math.floor(rnd() * 256);
-    ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.045)';
-    ctx.fillRect(x, y, 1.5, 1.5);
+  if (diffImg) {
+    // Composite real scanned weathered Poly Haven asphalt softly beneath crisp road markings
+    ctx.save();
+    ctx.globalAlpha = 0.84;
+    ctx.drawImage(diffImg, 0, 0, 256, 256);
+    ctx.drawImage(diffImg, 256, 0, 256, 256);
+    ctx.globalAlpha = 0.14;
+    ctx.fillStyle = '#707b8a';
+    ctx.fillRect(0, 0, 512, 256);
+    ctx.restore();
+  } else {
+    // Consistent deterministic aggregate grain across both bands + 32px safety gutter
+    let s = 1337;
+    const rnd = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    for (let i = 0; i < 8400; i++) {
+      const x = Math.floor(rnd() * 512);
+      const y = Math.floor(rnd() * 256);
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.045)';
+      ctx.fillRect(x, y, 1.5, 1.5);
+    }
   }
 
   // Left band (px 0..240, U in [0.0, 0.46875]): Marked urban road with symmetric dashes & edge lines
   // Right band (px 272..512, U in [0.53125, 1.0]): Clean unmarked asphalt for junction & dead-end caps
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.05)';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.06)';
   ctx.fillRect(42, 0, 32, 256);
   ctx.fillRect(166, 0, 32, 256);
 
-  ctx.fillStyle = 'rgba(248, 250, 252, 0.45)';
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.50)';
   ctx.fillRect(6, 0, 3, 256);
   ctx.fillRect(231, 0, 3, 256);
 
   // Symmetric periodic yellow center dashes (88px dash, 40px gap; exact 128px half-period)
-  ctx.fillStyle = 'rgba(250, 204, 21, 0.78)';
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.84)';
   ctx.fillRect(118, 16, 4, 88);
   ctx.fillRect(118, 144, 4, 88);
+}
+
+function createAsphaltTexture(): { tex: THREE.CanvasTexture; ctx: CanvasRenderingContext2D } {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  drawAsphaltCanvas(ctx);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  return tex;
+  return { tex, ctx };
 }
 
 /**
@@ -456,7 +676,7 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
   let nightTextures: THREE.CanvasTexture[] | null = null;
   const storeDayTex = createStorefrontTexture(false);
   let storeNightTex: THREE.CanvasTexture | null = null;
-  const roadTex = createAsphaltTexture();
+  const { tex: roadTex, ctx: roadCtx } = createAsphaltTexture();
   const parkPathTex = createParkPathTexture();
   const revTex = createRevBikeTexture();
 
@@ -655,8 +875,345 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
   const tmpBlend = new THREE.Color();
   let prevWallNight: boolean | null = null;
   let prevStoreLit: boolean | null = null;
+  let isDisposed = false;
+  let latestMood: MoodUpdateOptions = {
+    isNight: false,
+    isGolden: false,
+    snowFactor: 0,
+    isRain: false,
+  };
+
+  // Track progressive PBR textures & loaders so dispose() frees every loaded GPU texture cleanly
+  const pbrDisposables: Array<{ dispose: () => void }> = [];
+  let roadRoughLoaded = false;
+  let gravelRoughLoaded = false;
+  let sidewalkRoughLoaded = false;
+  let grassRoughLoaded = false;
+
+  const applyPbrWeatherCalibration = () => {
+    const rainActive = Boolean(latestMood.isRain);
+    const snowClamped = Math.max(0, Math.min(1, latestMood.snowFactor));
+
+    // Road asphalt: wet rain gleams realistically via roughnessMap * calibrated scalar
+    roadMat.roughness = roadRoughLoaded
+      ? rainActive
+        ? 0.34
+        : 1.0 - snowClamped * 0.14
+      : rainActive
+        ? 0.26
+        : 0.92 - snowClamped * 0.12;
+    roadMat.envMapIntensity = rainActive ? 0.98 : 0.45;
+    if (roadMat.normalMap) {
+      const ns = 0.65 * (1 - snowClamped * 0.55);
+      roadMat.normalScale.set(ns, ns);
+    }
+
+    // Crushed-limestone park paths (Mount Royal poussière de roche)
+    parkPathMat.roughness = gravelRoughLoaded
+      ? rainActive
+        ? 0.86
+        : 1.0 - snowClamped * 0.06
+      : rainActive
+        ? 0.78
+        : 0.96 - snowClamped * 0.06;
+    parkPathMat.envMapIntensity = rainActive ? 0.36 : 0.24;
+    if (parkPathMat.normalMap) {
+      const ns = 0.75 * (1 - snowClamped * 0.60);
+      parkPathMat.normalScale.set(ns, ns);
+    }
+
+    // Concrete sidewalks
+    sidewalkMat.roughness = sidewalkRoughLoaded
+      ? rainActive
+        ? 0.56
+        : 1.0 - snowClamped * 0.06
+      : rainActive
+        ? 0.38
+        : 0.95 - snowClamped * 0.05;
+    sidewalkMat.envMapIntensity = rainActive ? 0.68 : 0.28;
+    if (sidewalkMat.normalMap) {
+      const ns = 0.55 * (1 - snowClamped * 0.60);
+      sidewalkMat.normalScale.set(ns, ns);
+    }
+
+    // Parks & Mount Royal woods turf
+    if (grassRoughLoaded) {
+      parkMat.roughness = 1.0 - snowClamped * 0.05;
+      parkMat.envMapIntensity = 0.28;
+      forestMat.roughness = 1.0 - snowClamped * 0.05;
+      forestMat.envMapIntensity = 0.25;
+    }
+    if (parkMat.normalMap) {
+      const gns = 0.55 * (1 - snowClamped * 0.62);
+      parkMat.normalScale.set(gns, gns);
+      forestMat.normalScale.set(gns * 1.1, gns * 1.1);
+    }
+  };
+
+  // --- Non-blocking progressive real scanned Poly Haven PBR upgrades (0ms procedural fallbacks active on frame 1) ---
+
+  // 1. Road Asphalt: composite real scanned asphalt_diff underneath razor-sharp road markings + nor/rough
+  pbrDisposables.push(
+    loadPbrMaps('asphalt', {
+      repeatX: 4,
+      repeatY: 4,
+      onDiffLoad: (tex) => {
+        if (isDisposed || !tex.image) return;
+        drawAsphaltCanvas(roadCtx, tex.image as CanvasImageSource);
+        roadTex.needsUpdate = true;
+      },
+      onNorLoad: (tex) => {
+        if (isDisposed) return;
+        roadMat.normalMap = tex;
+        roadMat.normalScale.set(0.65, 0.65);
+        applyPbrWeatherCalibration();
+        roadMat.needsUpdate = true;
+      },
+      onRoughLoad: (tex) => {
+        if (isDisposed) return;
+        roadRoughLoaded = true;
+        roadMat.roughnessMap = tex;
+        applyPbrWeatherCalibration();
+        roadMat.needsUpdate = true;
+      },
+    }),
+  );
+
+  // 2. Park Paths (Chemin Olmsted / Boucle du Sommet): warm crushed limestone gravel (zero yellow dashes)
+  pbrDisposables.push(
+    loadPbrMaps('gravel', {
+      repeatX: 1.5,
+      repeatY: 4,
+      onDiffLoad: (tex) => {
+        if (isDisposed || !tex.image) return;
+        const lifted = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
+          repeatX: 1.5,
+          repeatY: 4,
+          targetMean: 0.72,
+          contrast: 0.95,
+          chromaKeep: 0.85,
+          warmBias: 5,
+        });
+        if (lifted) {
+          pbrDisposables.push(lifted);
+          parkPathMat.map = lifted;
+        } else {
+          parkPathMat.map = tex;
+        }
+        parkPathMat.needsUpdate = true;
+      },
+      onNorLoad: (tex) => {
+        if (isDisposed) return;
+        parkPathMat.normalMap = tex;
+        parkPathMat.normalScale.set(0.75, 0.75);
+        applyPbrWeatherCalibration();
+        parkPathMat.needsUpdate = true;
+      },
+      onRoughLoad: (tex) => {
+        if (isDisposed) return;
+        gravelRoughLoaded = true;
+        parkPathMat.roughnessMap = tex;
+        applyPbrWeatherCalibration();
+        parkPathMat.needsUpdate = true;
+      },
+    }),
+  );
+
+  // 3. Concrete Sidewalks & Curbs: weathered Montreal concrete (calibrated to light concrete albedo)
+  pbrDisposables.push(
+    loadPbrMaps('sidewalk', {
+      repeatX: 1,
+      repeatY: 6,
+      onDiffLoad: (tex) => {
+        if (isDisposed || !tex.image) return;
+        const lifted = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
+          repeatX: 1,
+          repeatY: 6,
+          targetMean: 0.86,
+          contrast: 1.15,
+          chromaKeep: 0.25,
+        });
+        if (lifted) {
+          pbrDisposables.push(lifted);
+          sidewalkMat.map = lifted;
+        } else {
+          sidewalkMat.map = tex;
+        }
+        sidewalkMat.needsUpdate = true;
+      },
+      onNorLoad: (tex) => {
+        if (isDisposed) return;
+        sidewalkMat.normalMap = tex;
+        sidewalkMat.normalScale.set(0.55, 0.55);
+        applyPbrWeatherCalibration();
+        sidewalkMat.needsUpdate = true;
+      },
+      onRoughLoad: (tex) => {
+        if (isDisposed) return;
+        sidewalkRoughLoaded = true;
+        sidewalkMat.roughnessMap = tex;
+        applyPbrWeatherCalibration();
+        sidewalkMat.needsUpdate = true;
+      },
+    }),
+  );
+
+  // 4. Parks & Mount Royal Forests: real scanned grass turf (UVs = x*0.02 -> 1 unit = 50m, repeat 4 -> 12.5m/tile)
+  pbrDisposables.push(
+    loadPbrMaps('grass', {
+      repeatX: 4,
+      repeatY: 4,
+      onDiffLoad: (tex) => {
+        if (isDisposed || !tex.image) return;
+        const turf = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
+          repeatX: 4,
+          repeatY: 4,
+          targetMean: 0.88,
+          contrast: 0.82,
+          chromaKeep: 0.22,
+          greenBias: 4,
+        });
+        if (turf) {
+          pbrDisposables.push(turf);
+          parkMat.map = turf;
+          forestMat.map = turf;
+        } else {
+          parkMat.map = tex;
+          forestMat.map = tex;
+        }
+        parkMat.needsUpdate = true;
+        forestMat.needsUpdate = true;
+      },
+      onNorLoad: (tex) => {
+        if (isDisposed) return;
+        parkMat.normalMap = tex;
+        forestMat.normalMap = tex;
+        applyPbrWeatherCalibration();
+        parkMat.needsUpdate = true;
+        forestMat.needsUpdate = true;
+      },
+      onRoughLoad: (tex) => {
+        if (isDisposed) return;
+        grassRoughLoaded = true;
+        parkMat.roughnessMap = tex;
+        forestMat.roughnessMap = tex;
+        applyPbrWeatherCalibration();
+        parkMat.needsUpdate = true;
+        forestMat.needsUpdate = true;
+      },
+    }),
+  );
+
+  // 5. Procedural Building Masonry & Roofs: subtle scanned normal + roughness preserving window facades & snow shaders
+  pbrDisposables.push(
+    loadPbrMaps('brick', {
+      loadDiff: false,
+      repeatX: 3,
+      repeatY: 3,
+      onNorLoad: (tex) => {
+        if (isDisposed) return;
+        // 0: Red Brick, 4: Plateau Brownstone
+        wallMaterials[0].normalMap = tex;
+        wallMaterials[0].normalScale.set(0.38, 0.38);
+        wallMaterials[0].needsUpdate = true;
+        wallMaterials[4].normalMap = tex;
+        wallMaterials[4].normalScale.set(0.36, 0.36);
+        wallMaterials[4].needsUpdate = true;
+      },
+      onRoughLoad: (tex) => {
+        if (isDisposed) return;
+        wallMaterials[0].roughnessMap = tex;
+        wallMaterials[0].roughness = 0.96;
+        wallMaterials[0].needsUpdate = true;
+        wallMaterials[4].roughnessMap = tex;
+        wallMaterials[4].roughness = 0.96;
+        wallMaterials[4].needsUpdate = true;
+      },
+    }),
+  );
+
+  pbrDisposables.push(
+    loadPbrMaps('stone', {
+      loadDiff: false,
+      repeatX: 3,
+      repeatY: 3,
+      onNorLoad: (tex) => {
+        if (isDisposed) return;
+        // 1: Old Montreal Greystone, 3: Warm Cream Limestone
+        wallMaterials[1].normalMap = tex;
+        wallMaterials[1].normalScale.set(0.42, 0.42);
+        wallMaterials[1].needsUpdate = true;
+        wallMaterials[3].normalMap = tex;
+        wallMaterials[3].normalScale.set(0.20, 0.20);
+        wallMaterials[3].needsUpdate = true;
+      },
+      onRoughLoad: (tex) => {
+        if (isDisposed) return;
+        wallMaterials[1].roughnessMap = tex;
+        wallMaterials[1].roughness = 1.0;
+        wallMaterials[1].needsUpdate = true;
+        wallMaterials[3].roughnessMap = tex;
+        wallMaterials[3].roughness = 1.0;
+        wallMaterials[3].needsUpdate = true;
+      },
+    }),
+  );
+
+  pbrDisposables.push(
+    loadPbrMaps('roof_slate', {
+      loadDiff: false,
+      repeatX: 3,
+      repeatY: 3,
+      onNorLoad: (tex) => {
+        if (isDisposed) return;
+        mergedRoofMat.normalMap = tex;
+        mergedRoofMat.normalScale.set(0.42, 0.42);
+        mergedRoofMat.needsUpdate = true;
+        for (const rm of roofMaterials) {
+          rm.normalMap = tex;
+          rm.normalScale.set(0.42, 0.42);
+          rm.needsUpdate = true;
+        }
+      },
+      onRoughLoad: (tex) => {
+        if (isDisposed) return;
+        mergedRoofMat.roughnessMap = tex;
+        mergedRoofMat.roughness = 1.0;
+        mergedRoofMat.envMapIntensity = 0.38;
+        mergedRoofMat.needsUpdate = true;
+        for (const rm of roofMaterials) {
+          rm.roughnessMap = tex;
+          rm.roughness = 1.0;
+          rm.envMapIntensity = 0.38;
+          rm.needsUpdate = true;
+        }
+      },
+    }),
+  );
+
+  // 6. Tree Trunks: real scanned maple bark diffuse + normal
+  pbrDisposables.push(
+    loadPbrMaps('bark_maple', {
+      hasRough: false,
+      repeatX: 2,
+      repeatY: 3,
+      onDiffLoad: (tex) => {
+        if (isDisposed) return;
+        treeTrunkMat.map = tex;
+        treeTrunkMat.color.setHex(0xd8cbb8);
+        treeTrunkMat.needsUpdate = true;
+      },
+      onNorLoad: (tex) => {
+        if (isDisposed) return;
+        treeTrunkMat.normalMap = tex;
+        treeTrunkMat.normalScale.set(0.65, 0.65);
+        treeTrunkMat.needsUpdate = true;
+      },
+    }),
+  );
 
   const updateMood = ({ isNight, isGolden, snowFactor, isRain = false }: MoodUpdateOptions) => {
+    latestMood = { isNight, isGolden, snowFactor, isRain };
     const rainActive = Boolean(isRain);
     const snowClamped = Math.max(0, Math.min(1, snowFactor));
 
@@ -711,16 +1268,12 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
     tmpBlend.setHex(isNight ? 0x6b7a8c : 0xcfd9e3);
     tmpBase.lerp(tmpBlend, snowClamped * 0.85);
     roadMat.color.copy(tmpBase);
-    roadMat.roughness = rainActive ? 0.26 : 0.92 - snowClamped * 0.12;
-    roadMat.envMapIntensity = rainActive ? 0.95 : 0.45;
 
     // Warm crushed-limestone park trails (Mount Royal Chemin Olmsted / Boucle du Sommet)
     tmpBase.setHex(isNight ? 0x56595e : rainActive ? 0x8f8a80 : isGolden ? 0xffe8cb : 0xffffff);
     tmpBlend.setHex(isNight ? 0x68788a : 0xdfe8f0);
     tmpBase.lerp(tmpBlend, snowClamped * 0.85);
     parkPathMat.color.copy(tmpBase);
-    parkPathMat.roughness = rainActive ? 0.78 : 0.96 - snowClamped * 0.06;
-    parkPathMat.envMapIntensity = rainActive ? 0.42 : 0.30;
 
     // REV bike lanes
     tmpBase.setHex(isNight ? 0x698a7e : rainActive ? 0xa8c2b8 : isGolden ? 0xf5eadc : 0xffffff);
@@ -735,8 +1288,9 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
     tmpBlend.setHex(isNight ? 0x6a7888 : 0xe5edf5);
     tmpBase.lerp(tmpBlend, snowClamped * 0.85);
     sidewalkMat.color.copy(tmpBase);
-    sidewalkMat.roughness = rainActive ? 0.38 : 0.95 - snowClamped * 0.05;
-    sidewalkMat.envMapIntensity = rainActive ? 0.72 : 0.35;
+
+    // Sync PBR roughnessMap & normalScale calibration across road, gravel, sidewalk & turf
+    applyPbrWeatherCalibration();
 
     // Crisp off-white zebra crosswalk stripes
     tmpBase.setHex(isNight ? 0x8c96a6 : rainActive ? 0xc6d0dc : isGolden ? 0xf7efe4 : 0xf4f6f9);
@@ -777,6 +1331,11 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
   };
 
   const dispose = () => {
+    isDisposed = true;
+    for (const d of pbrDisposables) {
+      d.dispose();
+    }
+    pbrDisposables.length = 0;
     for (const t of [
       ...dayTextures,
       ...(nightTextures ?? []),

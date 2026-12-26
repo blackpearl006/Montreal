@@ -13,3 +13,7 @@ dist/
 .env
 .env.local
 .env.*.local
+
+# Offline-converted experimental CityGML LOD2 aerial photo atlases (~35 MB; opt-in via ?lod2=1)
+public/lod2/
+

@@ -162,6 +162,12 @@ export interface ChunkBuildOptions {
   clipToChunkOwnership?: boolean;
   /** World chunk edge length in meters (default: CHUNK_SIZE_M = 600). */
   chunkSizeM?: number;
+  /**
+   * Optional City of Montréal LOD2 footprint AABBs `[minX, minZ, maxX, maxZ]`.
+   * Overture buildings whose centroid falls inside any box expanded by 1.5 m skip
+   * visual wall/storefront/roof emission while preserving colliders and murals.
+   */
+  lod2Footprints?: ReadonlyArray<readonly [number, number, number, number]>;
 }
 
 const ROAD_RIBBON_UMIN = 0.0;
@@ -2845,6 +2851,7 @@ export function buildChunkBuffers(
   const key = `${data.gx}_${data.gz}`;
   const clipToChunkOwnership = options?.clipToChunkOwnership ?? true;
   const chunkSizeM = options?.chunkSizeM ?? CHUNK_SIZE_M;
+  const lod2Footprints = options?.lod2Footprints;
   const ownsPoint = clipToChunkOwnership
     ? (x: number, z: number) => ownsPointInChunk(x, z, data.gx, data.gz, chunkSizeM)
     : undefined;
@@ -3646,6 +3653,22 @@ export function buildChunkBuffers(
       insertIntoBuildingGrid(buildingGrid, { minX, maxX, minZ, maxZ, flat });
     }
 
+    let suppressedByLod2 = false;
+    if (lod2Footprints && lod2Footprints.length > 0) {
+      for (let f = 0; f < lod2Footprints.length; f++) {
+        const fp = lod2Footprints[f];
+        if (
+          cx >= fp[0] - 1.5 &&
+          cx <= fp[2] + 1.5 &&
+          cz >= fp[1] - 1.5 &&
+          cz <= fp[3] + 1.5
+        ) {
+          suppressedByLod2 = true;
+          break;
+        }
+      }
+    }
+
     const baseY = minH > 0.2 ? maxY + minH : minY - 3.5;
     const eaveY = maxY + maxH;
     let mIdx = Math.max(0, Math.min(5, matCode));
@@ -3685,6 +3708,7 @@ export function buildChunkBuffers(
 
     // Check Plateau/Mile End wrought-iron exterior stair eligibility for this building
     const stairEligible =
+      !suppressedByLod2 &&
       stairTransforms.len / 4 < MAX_STAIRS_PER_CHUNK &&
       minH <= 0.2 &&
       !hasStorefront &&
@@ -3816,6 +3840,8 @@ export function buildChunkBuffers(
         }
       }
 
+      if (suppressedByLod2) continue;
+
       const u0 = uCursor / 12.0;
       uCursor += edgeLen;
       const u1 = uCursor / 12.0;
@@ -3867,6 +3893,8 @@ export function buildChunkBuffers(
         colR, colG, colB,
       );
     }
+
+    if (suppressedByLod2) continue;
 
     // Merged vertex-colored roofs (with pitched star-convex guard, parapet rims & mechanical penthouses)
     const [roofR, roofG, roofB] = ROOF_PALETTE_LINEAR[mIdx];
