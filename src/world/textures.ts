@@ -134,13 +134,6 @@ export function loadPbrMaps(prefix: string, opts?: PbrMapOptions): PbrMapSet {
 }
 
 /**
- * Progressive PBR loader for Old Montreal cobblestone accents (`cobble_{diff,nor,rough}.webp`).
- */
-export function loadCobblePbrMaps(opts?: PbrMapOptions): PbrMapSet {
-  return loadPbrMaps('cobble', opts);
-}
-
-/**
  * Calibrate a scanned Poly Haven diffuse WebP into a bright, neutral-balanced sRGB CanvasTexture
  * so real photographic grain & micro-variation multiply cleanly with material colors (and winter snow)
  * without over-darkening light concrete, Montreal greystone, or snow-covered park turf.

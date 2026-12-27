@@ -44,6 +44,8 @@ interface RoadClearanceSeg {
   z1: number;
   x2: number;
   z2: number;
+  ux: number;
+  uz: number;
   halfW: number;
 }
 
@@ -55,6 +57,7 @@ interface IntersectionCorner {
   a: VertexSegRef;
   b: VertexSegRef;
   hasMinor: boolean;
+  hasSignalized: boolean;
 }
 
 const MAX_CORNERS_PER_CHUNK = 16;
@@ -127,14 +130,18 @@ function buildRoadClearanceGrid(
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
     const halfW = (r.widthM ?? defaultRoadWidth(r.kind)) * 0.5;
+    const len = Math.hypot(r.x2 - r.x1, r.z2 - r.z1);
+    if (len < 1e-3) continue;
     const seg: RoadClearanceSeg = {
       x1: r.x1,
       z1: r.z1,
       x2: r.x2,
       z2: r.z2,
+      ux: (r.x2 - r.x1) / len,
+      uz: (r.z2 - r.z1) / len,
       halfW,
     };
-    const pad = halfW + 2.5;
+    const pad = halfW + 14.0;
     const cx0 = Math.floor((Math.min(r.x1, r.x2) - pad) / ROAD_GRID_CELL_M);
     const cx1 = Math.floor((Math.max(r.x1, r.x2) + pad) / ROAD_GRID_CELL_M);
     const cz0 = Math.floor((Math.min(r.z1, r.z2) - pad) / ROAD_GRID_CELL_M);
@@ -186,6 +193,62 @@ function isInsideAnyRoadCorridor(
           return true;
         }
       }
+    }
+  }
+  return false;
+}
+
+/**
+ * True when `(x, z)` sits on a narrow median strip between two nearly-parallel
+ * opposite carriageways (e.g. Avenue McGill College or Boulevard René-Lévesque).
+ */
+function isOnRoadMedian(
+  x: number,
+  z: number,
+  roadGrid: Map<string, RoadClearanceSeg[]>,
+  maxEdgeGapM = 12.0,
+): boolean {
+  const gx = Math.floor(x / ROAD_GRID_CELL_M);
+  const gz = Math.floor(z / ROAD_GRID_CELL_M);
+  const near: { nx: number; nz: number; ux: number; uz: number }[] = [];
+  const seen = new Set<RoadClearanceSeg>();
+
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      const segs = roadGrid.get(`${gx + ox},${gz + oz}`);
+      if (!segs) continue;
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        if (seen.has(s)) continue;
+        seen.add(s);
+        const dx = s.x2 - s.x1;
+        const dz = s.z2 - s.z1;
+        const lenSq = dx * dx + dz * dz;
+        let t = 0;
+        if (lenSq > 1e-6) {
+          t = ((x - s.x1) * dx + (z - s.z1) * dz) / lenSq;
+          if (t < 0 || t > 1) continue;
+        }
+        const cx = s.x1 + dx * t;
+        const cz = s.z1 + dz * t;
+        const vx = cx - x;
+        const vz = cz - z;
+        const dist = Math.hypot(vx, vz);
+        if (dist <= 0.05) return true;
+        if (dist - s.halfW > maxEdgeGapM) continue;
+        near.push({ nx: vx / dist, nz: vz / dist, ux: s.ux, uz: s.uz });
+      }
+    }
+  }
+
+  for (let i = 0; i < near.length; i++) {
+    for (let j = i + 1; j < near.length; j++) {
+      const a = near[i];
+      const b = near[j];
+      const parallelDot = Math.abs(a.ux * b.ux + a.uz * b.uz);
+      if (parallelDot < 0.72) continue;
+      // Opposite sides of point (x, z)
+      if (a.nx * b.nx + a.nz * b.nz < -0.35) return true;
     }
   }
   return false;
@@ -1010,6 +1073,7 @@ export class StreetFurnitureManager {
       }
       if (!foundPole) continue;
 
+      const hasSignalized = cell.segs.some((s) => s.kind <= 1);
       candidates.push({
         x: jx,
         z: jz,
@@ -1018,6 +1082,7 @@ export class StreetFurnitureManager {
         a: { ...first, ux: uAx, uz: uAz },
         b: { ...pickedB, ux: uBx, uz: uBz },
         hasMinor: first.kind === 2 || pickedB.kind === 2,
+        hasSignalized,
         priority: first.kind + pickedB.kind,
       });
     }
@@ -1103,8 +1168,8 @@ export class StreetFurnitureManager {
         addBlade(c.a, 3.28);
         addBlade(c.b, 3.54);
 
-        // Iconic red octagonal ARRÊT sign on residential intersections facing oncoming traffic
-        if (c.hasMinor) {
+        // Iconic red octagonal ARRÊT sign on unsignalized residential intersections only
+        if (c.hasMinor && !c.hasSignalized) {
           const approach = c.a.kind === 2 ? c.a : c.b;
           dummy.position.set(
             c.poleX + approach.ux * 0.075,
@@ -1256,6 +1321,7 @@ export class StreetFurnitureManager {
           !tooCloseToCorner(hx, hz, 8) &&
           !isInsideCollider(hx, hz, colliders, 0.45) &&
           !isInsideAnyRoadCorridor(hx, hz, roadGrid, 0.85) &&
+          !isOnRoadMedian(hx, hz, roadGrid) &&
           hydrantPlacements.every((h) => Math.hypot(hx - h.x, hz - h.z) > 48)
         ) {
           hydrantPlacements.push({
@@ -1276,6 +1342,7 @@ export class StreetFurnitureManager {
           !tooCloseToCorner(bx, bz, 10) &&
           !isInsideCollider(bx, bz, colliders, 0.7) &&
           !isInsideAnyRoadCorridor(bx, bz, roadGrid, 1.15) &&
+          !isOnRoadMedian(bx, bz, roadGrid) &&
           benchPlacements.every((b) => Math.hypot(bx - b.x, bz - b.z) > 42)
         ) {
           benchPlacements.push({

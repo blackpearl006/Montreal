@@ -1116,16 +1116,26 @@ export class BixiBikeRig {
     this.bellJiggle = 1.0;
   }
 
+  private readonly _armUpAxis = new THREE.Vector3(0, 1, 0);
+  private readonly _armDir = new THREE.Vector3();
+  private readonly _armShoulder = new THREE.Vector3();
+  private readonly _armGrip = new THREE.Vector3();
+  private readonly _armElbow = new THREE.Vector3();
+
   private updateRiderArms(steerAngle: number): void {
-    const upAxis = new THREE.Vector3(0, 1, 0);
+    const upAxis = this._armUpAxis;
+    const dir = this._armDir;
+    const shoulder = this._armShoulder;
+    const grip = this._armGrip;
+    const elbow = this._armElbow;
     const cosS = Math.cos(steerAngle);
     const sinS = Math.sin(steerAngle);
     const placeSeg = (mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3, baseLen: number) => {
-      const dir = new THREE.Vector3().subVectors(b, a);
+      dir.subVectors(b, a);
       const len = dir.length();
       mesh.position.addVectors(a, b).multiplyScalar(0.5);
       if (len > 1e-4) {
-        mesh.quaternion.setFromUnitVectors(upAxis, dir.normalize());
+        mesh.quaternion.setFromUnitVectors(upAxis, dir.divideScalar(len));
         mesh.scale.set(1, len / baseLen, 1);
       }
     };
@@ -1134,15 +1144,15 @@ export class BixiBikeRig {
       [1, this.rightArm, this.rightElbow, this.rightForearm, this.rightHand],
     ];
     for (const [side, upper, elbowMesh, fore, hand] of pairs) {
-      const shoulder = new THREE.Vector3(side * 0.172, 1.385, 0.175);
+      shoulder.set(side * 0.172, 1.385, 0.175);
       // Grip midpoint inside frontAssembly (origin at 0, 0, -0.44): (side * 0.295, 1.104, 0.175)
       const gx = side * 0.295;
       const gz = 0.175;
       const rotX = gx * cosS + gz * sinS;
       const rotZ = -gx * sinS + gz * cosS;
-      const grip = new THREE.Vector3(rotX, 1.116, -0.44 + rotZ);
+      grip.set(rotX, 1.116, -0.44 + rotZ);
       // Natural slightly bent outward-downward elbow between shoulder and grip
-      const elbow = new THREE.Vector3().lerpVectors(shoulder, grip, 0.52);
+      elbow.lerpVectors(shoulder, grip, 0.52);
       elbow.x += side * 0.042;
       elbow.y -= 0.055;
       elbow.z += 0.015;

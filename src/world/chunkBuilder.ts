@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CafeEntry, ChunkData, WorldSeason } from './types';
+import type { CafeEntry, WorldSeason } from './types';
 import type { TerrainHeightSampler } from './terrainHeight';
 import type { ArchitecturalMaterialSet } from './textures';
 import type { MuralWallCandidate } from './montrealSoul';
@@ -12,7 +12,6 @@ import {
 } from './realisticTrees';
 import {
   AWNING_PALETTE,
-  buildChunkBuffers,
   CAFE_ATLAS_COLS,
   CAFE_ATLAS_H,
   CAFE_ATLAS_ROWS,
@@ -1304,16 +1303,4 @@ export function buildChunkMeshFromBuffers(
       for (const d of disposables) d.dispose();
     },
   };
-}
-
-/**
- * Backward-compatible synchronous chunk builder (builds buffers and hydrates Three.js meshes).
- */
-export function buildChunkMesh(
-  data: ChunkData,
-  terrain: TerrainHeightSampler,
-  materials: ArchitecturalMaterialSet,
-): BuiltChunk {
-  const payload = buildChunkBuffers(data, terrain);
-  return buildChunkMeshFromBuffers(payload, terrain, materials);
 }

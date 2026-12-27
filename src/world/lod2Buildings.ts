@@ -30,19 +30,12 @@ export interface ParsedLod2Submesh {
 export interface Lod2BuildingManagerOptions {
   fetchImpl?: typeof fetch;
   onChunkVisualAttached?: (chunkKey: string) => void;
-  /**
-   * When true (default), renders the real 1,898 Ville de Montréal LOD2 3D building & roof meshes
-   * with a crisp world-space triplanar architectural shader (limestone/brick/slate/glass + warm evening rooms)
-   * instead of the blurry 2013 aerial-oblique orthophoto wall slivers.
-   */
-  useArchitecturalPbr?: boolean;
 }
 
 interface AttachedLod2Chunk {
   group: THREE.Group;
   geometries: THREE.BufferGeometry[];
   materials: THREE.MeshStandardMaterial[];
-  textures: THREE.Texture[];
 }
 
 interface InFlightLod2Load {
@@ -124,88 +117,16 @@ export function parseLod2Binary(buffer: ArrayBuffer): ParsedLod2Submesh[] {
   return submeshes;
 }
 
-function loadWebpTexture(
-  url: string,
-  fetchImpl: typeof fetch,
-  signal: AbortSignal,
-): Promise<THREE.Texture | null> {
-  if (typeof Image === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    return Promise.resolve(null);
-  }
-
-  return fetchImpl(url, { signal })
-    .then((res) => {
-      if (!res.ok || signal.aborted) return null;
-      return res.blob();
-    })
-    .then((blob) => {
-      if (!blob || signal.aborted) return null;
-      return new Promise<THREE.Texture | null>((resolve) => {
-        const objectUrl = URL.createObjectURL(blob);
-        const img = new Image();
-        img.decoding = 'async';
-
-        const cleanup = () => {
-          URL.revokeObjectURL(objectUrl);
-          signal.removeEventListener('abort', onAbort);
-        };
-
-        const onAbort = () => {
-          img.onload = null;
-          img.onerror = null;
-          cleanup();
-          resolve(null);
-        };
-
-        if (signal.aborted) {
-          cleanup();
-          resolve(null);
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-
-        img.onload = () => {
-          cleanup();
-          if (signal.aborted) {
-            resolve(null);
-            return;
-          }
-          const tex = new THREE.Texture(img);
-          // City of Montreal LOD2 mega-atlas UVs are baked for flipY = true
-          tex.flipY = true;
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = 4;
-          tex.wrapS = THREE.ClampToEdgeWrapping;
-          tex.wrapT = THREE.ClampToEdgeWrapping;
-          tex.minFilter = THREE.LinearMipmapLinearFilter;
-          tex.magFilter = THREE.LinearFilter;
-          tex.generateMipmaps = true;
-          tex.needsUpdate = true;
-          resolve(tex);
-        };
-
-        img.onerror = () => {
-          cleanup();
-          resolve(null);
-        };
-
-        img.src = objectUrl;
-      });
-    })
-    .catch(() => null);
-}
-
 /**
- * Streams and manages official City of Montréal LOD2 photographed 3D buildings
- * (`public/lod2/index.json`, `{key}.bin`, `{key}_a*.webp`), with full cancellation,
- * mood tinting, and deterministic GPU disposal.
+ * Streams and manages official City of Montréal LOD2 3D buildings
+ * (`public/lod2/index.json`, `{key}.bin`) using a crisp world-space triplanar architectural PBR shader,
+ * with full cancellation, mood tinting, and deterministic GPU disposal.
  */
 export class Lod2BuildingManager {
   readonly root = new THREE.Group();
 
   private readonly fetchImpl: typeof fetch | null;
   private readonly onChunkVisualAttached?: (chunkKey: string) => void;
-  private readonly useArchitecturalPbr: boolean;
   private readonly archUniforms = {
     uLod2Glow: { value: 0.0 },
     uLod2Snow: { value: 0.0 },
@@ -221,21 +142,16 @@ export class Lod2BuildingManager {
   private nextToken = 1;
   private disposed = false;
 
-  // Shared mood state applied to both live and newly attached LOD2 materials
+  // Shared mood state applied to live LOD2 architectural shaders
   private moodIsNight = false;
   private moodIsGolden = false;
   private moodSnowFactor = 0;
-  private readonly tintColor = new THREE.Color(0xffffff);
-  private readonly emissiveColor = new THREE.Color(0x000000);
-  private emissiveIntensity = 0;
 
   constructor(opts?: Lod2BuildingManagerOptions) {
     this.root.name = 'lod2-buildings';
     this.fetchImpl =
       opts?.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
     this.onChunkVisualAttached = opts?.onChunkVisualAttached;
-    this.useArchitecturalPbr = opts?.useArchitecturalPbr ?? true;
-    this.recomputeMoodColors();
   }
 
   get isLoaded(): boolean {
@@ -304,30 +220,20 @@ export class Lod2BuildingManager {
     const token = this.nextToken++;
     const fetchFn = this.fetchImpl;
     const binUrl = `${this.baseUrl}${entry.bin}`;
-    const atlasUrls = entry.atlases.map((name) => `${this.baseUrl}${name}`);
 
     const promise = (async () => {
-      const createdTextures: THREE.Texture[] = [];
       const createdGeos: THREE.BufferGeometry[] = [];
       const createdMats: THREE.MeshStandardMaterial[] = [];
 
       const disposeDraft = () => {
         for (const g of createdGeos) g.dispose();
         for (const m of createdMats) m.dispose();
-        for (const t of createdTextures) t.dispose();
       };
 
       try {
-        const [binRes, atlasResults] = await Promise.all([
-          fetchFn(binUrl, { signal: ac.signal }).then((r) => (r.ok ? r.arrayBuffer() : null)),
-          this.useArchitecturalPbr
-            ? Promise.resolve(atlasUrls.map(() => null as THREE.Texture | null))
-            : Promise.all(atlasUrls.map((u) => loadWebpTexture(u, fetchFn, ac.signal))),
-        ]);
-
-        for (const tex of atlasResults) {
-          if (tex) createdTextures.push(tex);
-        }
+        const binRes = await fetchFn(binUrl, { signal: ac.signal }).then((r) =>
+          r.ok ? r.arrayBuffer() : null,
+        );
 
         const currentFlight = this.inFlight.get(chunkKey);
         if (
@@ -351,26 +257,21 @@ export class Lod2BuildingManager {
         const chunkGroup = new THREE.Group();
         chunkGroup.name = `lod2-${chunkKey}`;
 
-        // One material per atlas slot (sharp world-space triplanar architectural PBR by default!)
+        // One material per atlas slot using world-space triplanar architectural PBR
         const matByAtlas = new Map<number, THREE.MeshStandardMaterial>();
         const getMaterialForAtlas = (atlasIdx: number): THREE.MeshStandardMaterial => {
           const cached = matByAtlas.get(atlasIdx);
           if (cached) return cached;
-          const tex = this.useArchitecturalPbr ? null : (atlasResults[atlasIdx] ?? null);
           const mat = new THREE.MeshStandardMaterial({
-            map: tex,
-            color: this.useArchitecturalPbr ? 0xffffff : this.tintColor.clone(),
-            roughness: this.useArchitecturalPbr ? 0.62 : 0.85,
-            metalness: this.useArchitecturalPbr ? 0.14 : 0.04,
-            envMapIntensity: this.useArchitecturalPbr ? 0.92 : 0.55,
-            side: this.useArchitecturalPbr ? THREE.DoubleSide : THREE.FrontSide,
-            emissive: this.useArchitecturalPbr ? new THREE.Color(0x000000) : this.emissiveColor.clone(),
-            emissiveMap: tex,
-            emissiveIntensity: tex ? this.emissiveIntensity : 0,
+            color: 0xffffff,
+            roughness: 0.62,
+            metalness: 0.14,
+            envMapIntensity: 0.92,
+            side: THREE.DoubleSide,
+            emissive: new THREE.Color(0x000000),
           });
-          if (this.useArchitecturalPbr) {
-            mat.customProgramCacheKey = () => 'mtl-lod2-arch-pbr-v1';
-            mat.onBeforeCompile = (shader) => {
+          mat.customProgramCacheKey = () => 'mtl-lod2-arch-pbr-v1';
+          mat.onBeforeCompile = (shader) => {
               shader.uniforms.uLod2Glow = this.archUniforms.uLod2Glow;
               shader.uniforms.uLod2Snow = this.archUniforms.uLod2Snow;
               shader.vertexShader = shader.vertexShader
@@ -440,8 +341,7 @@ if (abs(vL2Norm.y) < 0.52 && uLod2Glow > 0.01) {
   totalEmissiveRadiance += warm * inWin * lit * uLod2Glow * 0.62;
 }`,
                 );
-            };
-          }
+          };
           matByAtlas.set(atlasIdx, mat);
           createdMats.push(mat);
           return mat;
@@ -499,7 +399,7 @@ if (abs(vL2Norm.y) < 0.52 && uLod2Glow > 0.01) {
           const sm = submeshes[i];
           if (sm.vertCount === 0 || sm.indexCount === 0) continue;
 
-          const filteredIdx = this.useArchitecturalPbr ? filterSubmeshIndices(sm) : sm.indices;
+          const filteredIdx = filterSubmeshIndices(sm);
           if (filteredIdx.length === 0) continue;
 
           const geo = new THREE.BufferGeometry();
@@ -527,7 +427,6 @@ if (abs(vL2Norm.y) < 0.52 && uLod2Glow > 0.01) {
           group: chunkGroup,
           geometries: createdGeos,
           materials: createdMats,
-          textures: createdTextures,
         });
         this.root.add(chunkGroup);
         this.onChunkVisualAttached?.(chunkKey);
@@ -560,30 +459,6 @@ if (abs(vL2Norm.y) < 0.52 && uLod2Glow > 0.01) {
 
     for (const g of entry.geometries) g.dispose();
     for (const m of entry.materials) m.dispose();
-    for (const t of entry.textures) t.dispose();
-  }
-
-  private recomputeMoodColors(): void {
-    const snow = Math.max(0, Math.min(1, this.moodSnowFactor));
-    if (this.moodIsNight) {
-      // Cool dim dusk-blue with subtle self-luminance floor via emissiveMap so real facades stay legible
-      this.tintColor.setHex(0x8298ba);
-      this.emissiveColor.setHex(0x4a6084);
-      this.emissiveIntensity = 0.28 + snow * 0.06;
-    } else if (this.moodIsGolden) {
-      // Warm late-afternoon Montreal golden glow
-      this.tintColor.setHex(0xffe9cf);
-      this.emissiveColor.setHex(0x422a16);
-      this.emissiveIntensity = 0.06;
-    } else {
-      // Crisp daylight with subtle cool winter lift under snow
-      this.tintColor.setHex(0xffffff);
-      if (snow > 0.01) {
-        this.tintColor.lerp(new THREE.Color(0xf2f6fc), snow * 0.35);
-      }
-      this.emissiveColor.setHex(0x000000);
-      this.emissiveIntensity = 0;
-    }
   }
 
   updateMood(isNight: boolean, isGolden: boolean, snowFactor: number): void {
@@ -601,17 +476,6 @@ if (abs(vL2Norm.y) < 0.52 && uLod2Glow > 0.01) {
     this.moodSnowFactor = snowFactor;
     this.archUniforms.uLod2Glow.value = isNight ? 1.0 : isGolden ? 0.45 : 0.0;
     this.archUniforms.uLod2Snow.value = Math.max(0, Math.min(1, snowFactor));
-    this.recomputeMoodColors();
-
-    if (this.useArchitecturalPbr) return;
-    for (const entry of this.attached.values()) {
-      for (let i = 0; i < entry.materials.length; i++) {
-        const mat = entry.materials[i];
-        mat.color.copy(this.tintColor);
-        mat.emissive.copy(this.emissiveColor);
-        mat.emissiveIntensity = mat.emissiveMap ? this.emissiveIntensity : 0;
-      }
-    }
   }
 
   dispose(): void {

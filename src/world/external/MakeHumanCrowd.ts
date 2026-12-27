@@ -20,7 +20,7 @@ import {
  * so rendering works uniformly across every WebGL2 GPU and SwiftShader.
  */
 
-const ATLAS_SIZE = 512;
+const DEFAULT_ATLAS_SIZE = 512;
 const NB = 30; // 0..21 skeleton, 22..23 held props, 24..27 fingers, 28..29 eyes
 const TEX_WIDTH = NB * 3 + 13; // 90 bone rows + 2 transform rows + 11 palette rows = 103
 const PLACE_ROW_A = NB * 3; // 90: (x, y, z, scale)
@@ -33,6 +33,7 @@ const MAX_UNDER_OVALS = DEFAULT_MAX_PEOPLE * 3;
 interface BodyJson {
   id: string;
   as: string;
+  T?: number;
   H: number;
   lo: [number, number, number];
   span: number;
@@ -1055,7 +1056,7 @@ function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-async function decodeAtlasPixels(b64: string, height: number): Promise<Uint8Array<ArrayBuffer>> {
+async function decodeAtlasPixels(b64: string, width: number, height: number): Promise<Uint8Array<ArrayBuffer>> {
   const blob = new Blob([fromBase64(b64)], { type: 'image/webp' });
   const bm = await createImageBitmap(blob, {
     colorSpaceConversion: 'none',
@@ -1064,25 +1065,25 @@ async function decodeAtlasPixels(b64: string, height: number): Promise<Uint8Arra
   try {
     let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
     if (typeof OffscreenCanvas !== 'undefined') {
-      const c = new OffscreenCanvas(ATLAS_SIZE, height);
+      const c = new OffscreenCanvas(width, height);
       ctx = c.getContext('2d', { willReadFrequently: true });
     } else {
       const c = document.createElement('canvas');
-      c.width = ATLAS_SIZE;
+      c.width = width;
       c.height = height;
       ctx = c.getContext('2d', { willReadFrequently: true });
     }
     if (!ctx) throw new Error('2D canvas context unavailable for atlas decode');
-    ctx.drawImage(bm, 0, 0);
-    const img = ctx.getImageData(0, 0, ATLAS_SIZE, height);
+    ctx.drawImage(bm, 0, 0, width, height);
+    const img = ctx.getImageData(0, 0, width, height);
     return new Uint8Array(img.data.slice().buffer);
   } finally {
     bm.close();
   }
 }
 
-function packAuxAtlas(stacked: Uint8Array): Uint8Array<ArrayBuffer> {
-  const n = ATLAS_SIZE * ATLAS_SIZE * 4;
+function packAuxAtlas(stacked: Uint8Array, atlasSize: number): Uint8Array<ArrayBuffer> {
+  const n = atlasSize * atlasSize * 4;
   const out = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     out[i] = stacked[(i & 3) * n + (i & ~3)];
@@ -1243,7 +1244,7 @@ function nowSec(): number {
 // Public Bridge Class
 // ---------------------------------------------------------------------------
 
-export class MumbaiCrowdBridge {
+export class MakeHumanCrowd {
   readonly root = new THREE.Group();
 
   private readonly maxPeople: number;
@@ -1402,13 +1403,17 @@ export class MumbaiCrowdBridge {
     MeshoptDecoder.decodeGltfBuffer(vertBytes, j.n, 24, fromBase64(j.v), 'ATTRIBUTES');
     MeshoptDecoder.decodeGltfBuffer(idxBytes, totalIdx, 4, fromBase64(j.i), 'TRIANGLES');
 
+    const atlasSize =
+      typeof j.T === 'number' && Number.isFinite(j.T) && j.T > 0
+        ? Math.round(j.T)
+        : DEFAULT_ATLAS_SIZE;
     const [albedoRaw, auxStacked] = await Promise.all([
-      decodeAtlasPixels(j.a, ATLAS_SIZE),
-      decodeAtlasPixels(j.x, ATLAS_SIZE * 4),
+      decodeAtlasPixels(j.a, atlasSize, atlasSize),
+      decodeAtlasPixels(j.x, atlasSize, atlasSize * 4),
     ]);
     if (this.disposed) return null;
 
-    const auxRaw = packAuxAtlas(auxStacked);
+    const auxRaw = packAuxAtlas(auxStacked, atlasSize);
 
     const pos = new Float32Array(j.n * 3);
     const norm = new Int8Array(j.n * 3);
@@ -1458,7 +1463,7 @@ export class MumbaiCrowdBridge {
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
     geo.boundingBox = new THREE.Box3(new THREE.Vector3(-1e6, -50, -1e6), new THREE.Vector3(1e6, 200, 1e6));
 
-    const albedoTex = new THREE.DataTexture(albedoRaw, ATLAS_SIZE, ATLAS_SIZE, THREE.RGBAFormat);
+    const albedoTex = new THREE.DataTexture(albedoRaw, atlasSize, atlasSize, THREE.RGBAFormat);
     albedoTex.colorSpace = THREE.SRGBColorSpace;
     albedoTex.minFilter = THREE.LinearMipmapLinearFilter;
     albedoTex.magFilter = THREE.LinearFilter;
@@ -1467,7 +1472,7 @@ export class MumbaiCrowdBridge {
     albedoTex.flipY = false;
     albedoTex.needsUpdate = true;
 
-    const auxTex = new THREE.DataTexture(auxRaw, ATLAS_SIZE, ATLAS_SIZE, THREE.RGBAFormat);
+    const auxTex = new THREE.DataTexture(auxRaw, atlasSize, atlasSize, THREE.RGBAFormat);
     auxTex.minFilter = THREE.LinearMipmapLinearFilter;
     auxTex.magFilter = THREE.LinearFilter;
     auxTex.generateMipmaps = true;

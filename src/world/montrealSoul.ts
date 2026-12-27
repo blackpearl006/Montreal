@@ -6,7 +6,7 @@ import { sampleLachineCanalCopingY } from './lachineCanal';
 import { computeStereoPan } from './ambientZones';
 import { HumanModelLibrary, type RealisticHumanRig } from './humanModels';
 import { DOG_BREEDS, type DogBreed } from './dogModels';
-import { MumbaiCrowdBridge, stride, type CrowdPersonSpec } from './external/MumbaiCrowdBridge';
+import { MakeHumanCrowd, stride, type CrowdPersonSpec } from './external/MakeHumanCrowd';
 import { ProceduralDogBridge, type ProceduralDogHandle } from './external/ProceduralDogBridge';
 import { YukaCrowdSteering, type SteeringSyncEntry } from './external/YukaCrowdSteering';
 import { HERO_MONTREAL_SHOPS } from './montrealShops';
@@ -1060,7 +1060,7 @@ export class MontrealSoulManager {
   private readonly terrain: TerrainSampler;
   private readonly isLowQuality: boolean;
   private readonly humanLib: HumanModelLibrary;
-  private readonly makeHumanCrowd: MumbaiCrowdBridge;
+  private readonly makeHumanCrowd: MakeHumanCrowd;
   private readonly proceduralDogs: ProceduralDogBridge;
   private readonly crowdSteering: YukaCrowdSteering;
   private readonly sidewalkGraph = new SidewalkGraph();
@@ -1147,7 +1147,7 @@ export class MontrealSoulManager {
     );
 
     this.humanLib = new HumanModelLibrary({ isLowQuality: this.isLowQuality });
-    this.makeHumanCrowd = new MumbaiCrowdBridge({ maxPeople: 180 });
+    this.makeHumanCrowd = new MakeHumanCrowd({ maxPeople: 180 });
     this.proceduralDogs = new ProceduralDogBridge({ isLowQuality: this.isLowQuality });
     this.crowdSteering = new YukaCrowdSteering();
     this.shopPois = HERO_MONTREAL_SHOPS.map((s) => ({ x: s.x, z: s.z }));
@@ -2079,17 +2079,58 @@ export class MontrealSoulManager {
     });
     if (nearbyEdges.length === 0) return;
 
+    const isPointOnRoadOrMedian = (px: number, pz: number): boolean => {
+      const edges = this.sidewalkGraph.edges;
+      const near: { nx: number; nz: number; ux: number; uz: number }[] = [];
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        const dx = e.seg.x2 - e.seg.x1;
+        const dz = e.seg.z2 - e.seg.z1;
+        const lenSq = dx * dx + dz * dz;
+        if (lenSq < 1e-6) continue;
+        const t = ((px - e.seg.x1) * dx + (pz - e.seg.z1) * dz) / lenSq;
+        if (t < 0 || t > 1) continue;
+        const cx = e.seg.x1 + dx * t;
+        const cz = e.seg.z1 + dz * t;
+        const vx = cx - px;
+        const vz = cz - pz;
+        const dist = Math.hypot(vx, vz);
+        if (dist < e.halfW + 0.55) return true;
+        if (dist - e.halfW <= 12.0) {
+          near.push({ nx: vx / dist, nz: vz / dist, ux: e.dirX, uz: e.dirZ });
+        }
+      }
+      for (let i = 0; i < near.length; i++) {
+        for (let j = i + 1; j < near.length; j++) {
+          const a = near[i];
+          const b = near[j];
+          if (Math.abs(a.ux * b.ux + a.uz * b.uz) >= 0.72 && a.nx * b.nx + a.nz * b.nz < -0.35) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
     let guard = 0;
-    while (this.peds.length < TARGET && guard++ < 70) {
+    while (this.peds.length < TARGET && guard++ < 90) {
       const edge = nearbyEdges[Math.floor(Math.random() * nearbyEdges.length)];
       const seg = edge.seg;
       const tInit = 0.1 + Math.random() * 0.8;
       let sideSign: 1 | -1 = Math.random() > 0.5 ? 1 : -1;
       let pt1 = sampleSidewalkEdgePoint(edge, tInit, sideSign);
-      if (isInOldPortWater(pt1.x, pt1.z, this.terrain.getHeight(pt1.x, pt1.z))) {
+      const blocked1 =
+        isInOldPortWater(pt1.x, pt1.z, this.terrain.getHeight(pt1.x, pt1.z)) ||
+        isPointOnRoadOrMedian(pt1.x, pt1.z);
+      if (blocked1) {
         sideSign = (sideSign * -1) as 1 | -1;
         pt1 = sampleSidewalkEdgePoint(edge, tInit, sideSign);
-        if (isInOldPortWater(pt1.x, pt1.z, this.terrain.getHeight(pt1.x, pt1.z))) continue;
+        if (
+          isInOldPortWater(pt1.x, pt1.z, this.terrain.getHeight(pt1.x, pt1.z)) ||
+          isPointOnRoadOrMedian(pt1.x, pt1.z)
+        ) {
+          continue;
+        }
       }
 
       const seq = this.pedSpawnSeq++;

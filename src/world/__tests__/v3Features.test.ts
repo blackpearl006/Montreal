@@ -27,8 +27,8 @@ import {
   canLoadBakedCars,
   disposeBakedCarCaches,
   getCachedBakedCar,
-} from '../traffic/MumbaiCarLoader';
-import { MumbaiCrowdBridge } from '../external/MumbaiCrowdBridge';
+} from '../traffic/BakedCarLoader';
+import { MakeHumanCrowd } from '../external/MakeHumanCrowd';
 import { ProceduralDogBridge } from '../external/ProceduralDogBridge';
 import { YukaCrowdSteering } from '../external/YukaCrowdSteering';
 import type { VehicleCollider } from '../collision';
@@ -156,23 +156,16 @@ describe('v3 Hyper-Realism, Look-Inside Shops, Landmarks & OpenCities Picker', (
     oldPort.dispose();
   });
 
-  it('builds all 6 unmistakable real car models with unique badges & dimensions', () => {
+  it('builds fallback vehicle archetypes cleanly (sedan, taxi, van, bus, police, snowplow)', () => {
     const lib = new VehicleModelLibrary();
-    const expected = [
-      'Porsche 911',
-      'Honda City',
-      'BMW M3',
-      'Mercedes-Benz G 63',
-      'Tesla Model 3',
-      'Toyota RAV4',
-    ];
-    const names = expected.map((_, idx) => lib.createVehicle('car', idx).modelName);
-    expect(names).toEqual(expected);
-    // Porsche 911 and G-Wagon have distinct wheel radii / footprints
-    const p911 = lib.createVehicle('car', 0);
-    const g63 = lib.createVehicle('car', 3);
-    expect(p911.halfL).toBeLessThan(g63.halfL);
-    expect(g63.wheelRadius).toBeGreaterThan(p911.wheelRadius);
+    const car = lib.createVehicle('car', 0);
+    const bus = lib.createVehicle('bus', 0);
+    const taxi = lib.createVehicle('taxi', 0);
+    expect(car.modelName).toBe('Sedan');
+    expect(bus.modelName).toBe('STM Nova Bus LFS');
+    expect(taxi.modelName).toBe('Bonjour Taxi');
+    expect(car.halfL).toBeLessThan(bus.halfL);
+    expect(bus.wheelRadius).toBeGreaterThan(car.wheelRadius);
     lib.dispose();
   });
 
@@ -293,13 +286,13 @@ describe('v3 Hyper-Realism, Look-Inside Shops, Landmarks & OpenCities Picker', (
     nav.dispose();
   });
 
-  it('keeps MumbaiCarLoader, MumbaiCrowdBridge, ProceduralDogBridge & YukaCrowdSteering Node-safe', () => {
+  it('keeps BakedCarLoader, MakeHumanCrowd, ProceduralDogBridge & YukaCrowdSteering Node-safe', () => {
     expect(BAKED_CAR_IDS.length).toBe(8);
     expect(canLoadBakedCars()).toBe(false);
     expect(getCachedBakedCar('car_saloon')).toBeUndefined();
     disposeBakedCarCaches();
 
-    const crowd = new MumbaiCrowdBridge({ maxPeople: 16 });
+    const crowd = new MakeHumanCrowd({ maxPeople: 16 });
     expect(crowd.isReady).toBe(false);
     expect(
       crowd.submitPerson({ x: 0, y: 0, z: 0, yaw: 0, seed: 1, walkPhase: 0, speedMs: 1.2 }),

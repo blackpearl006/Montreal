@@ -256,9 +256,7 @@ export class MontrealWorldEngine {
     const lod2Param =
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lod2') : null;
     const enableLod2 = lod2Param !== '0';
-    const usePhotoLod2 = lod2Param === 'photo';
     this.lod2 = new Lod2BuildingManager({
-      useArchitecturalPbr: !usePhotoLod2,
       onChunkVisualAttached: () => {
         this.shadowForceDirty = true;
       },

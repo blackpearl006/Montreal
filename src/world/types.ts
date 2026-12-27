@@ -91,19 +91,6 @@ export const MONTREAL_TOUR_MOMENTS: TourMomentDef[] = [
 ];
 
 /**
- * Gentle-mode (`realMontreal === false`) presentation of Tour slot #3 (reuses canonical `'pothole'` ID
- * so persisted `mtl-tour-v1` progress stays 100% backward-compatible).
- */
-export const GENTLE_SLOT3_MOMENT: TourMomentDef = {
-  id: 'pothole',
-  titleEn: 'Bagel Squirrel',
-  titleFr: 'Écureuil au bagel',
-  hintEn: 'Spot a chonky Montreal squirrel up close',
-  hintFr: 'Repérez un gros écureuil montréalais de près',
-  spotId: 'downtown',
-};
-
-/**
  * Return the 6-stop Montreal Tour definitions adapted to Real Montreal vs Gentle Montreal mode.
  */
 export function getTourMoments(realMontreal: boolean): TourMomentDef[] {
@@ -583,8 +570,8 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     shortFr: 'McGill',
     subtitleEn: 'Greystone Arts Building, autumn maples & campus crowds',
     subtitleFr: 'Pavillon des Arts en pierre grise, érables et étudiants',
-    x: -513.0,
-    z: 140.0,
+    x: -515.8,
+    z: 143.6,
     headingDeg: 305.1,
   },
   {

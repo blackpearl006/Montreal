@@ -536,9 +536,13 @@ export class CityPropsManager {
 
   private spawnVehicle(kind: VehicleKind, riderX: number, riderZ: number): boolean {
     const isHeavy = kind === 'bus' || kind === 'snowplow';
+    const isBus = kind === 'bus';
     const spawn = this.roadGraph.pickRandomSpawn(riderX, riderZ, 16, 210, {
       preferArterial: isHeavy,
-      minWidthM: kind === 'snowplow' ? 7.5 : 0,
+      maxKind: isBus ? 1 : undefined,
+      strictMaxKind: isBus,
+      excludeOldMontreal: isBus,
+      minWidthM: kind === 'snowplow' ? 7.5 : isBus ? 8.5 : 0,
     });
     if (!spawn) return false;
 

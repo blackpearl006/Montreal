@@ -23,11 +23,6 @@ export function isOldMontrealCobbles(x: number, z: number): boolean {
 }
 
 /**
- * Alias for Old Montreal historic bounds.
- */
-export const isInOldMontreal = isOldMontrealCobbles;
-
-/**
  * Infers the bilingual (EN/FR) Montreal neighborhood name for world XZ coordinates.
  */
 export function inferNeighborhood(x: number, z: number): NeighborhoodLabel {

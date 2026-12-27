@@ -6,6 +6,8 @@
  * plus T-junction interior edge splitting, merges short collinear fragments, and provides smooth quadratic Bézier turn arcs.
  */
 
+import { isOldMontrealCobbles } from '../neighborhoods';
+
 export interface RoadSegmentLike {
   x1: number;
   z1: number;
@@ -101,9 +103,31 @@ export interface RoadGraphBuildOptions {
 export interface SpawnPickOptions {
   preferArterial?: boolean;
   maxKind?: number;
+  strictMaxKind?: boolean;
+  excludeOldMontreal?: boolean;
   minWidthM?: number;
   minLengthM?: number;
   rng?: () => number;
+}
+
+const OLD_MONTREAL_BUS_EXCL_RE = /saint-paul|st-paul|jacques-cartier/i;
+
+/**
+ * True when an edge should never carry STM transit buses (narrow collectors,
+ * Old Montréal cobblestones, or Rue Saint-Paul / Place Jacques-Cartier).
+ */
+export function isExcludedFromBusRoute(
+  edge: Pick<RoadEdge, 'x1' | 'z1' | 'x2' | 'z2' | 'name' | 'kind'>,
+): boolean {
+  if (edge.kind > 1) return true;
+  if (edge.name && OLD_MONTREAL_BUS_EXCL_RE.test(edge.name)) return true;
+  const mx = (edge.x1 + edge.x2) * 0.5;
+  const mz = (edge.z1 + edge.z2) * 0.5;
+  return (
+    isOldMontrealCobbles(mx, mz) ||
+    isOldMontrealCobbles(edge.x1, edge.z1) ||
+    isOldMontrealCobbles(edge.x2, edge.z2)
+  );
 }
 
 export interface ChooseNextOptions {
@@ -683,6 +707,8 @@ export class RoadGraph {
     if (this.edges.length === 0) return null;
     const rng = options?.rng ?? Math.random;
     const maxKind = options?.maxKind ?? 2;
+    const strictMaxKind = options?.strictMaxKind ?? false;
+    const excludeOldMontreal = options?.excludeOldMontreal ?? false;
     const minWidthM = options?.minWidthM ?? 0;
     const preferLen = options?.minLengthM ?? 22;
     const preferArterial = options?.preferArterial ?? false;
@@ -694,6 +720,7 @@ export class RoadGraph {
       const e = this.edges[i];
       if (e.kind > maxKind) continue;
       if (e.widthM < minWidthM) continue;
+      if (excludeOldMontreal && isExcludedFromBusRoute(e)) continue;
 
       const mx = (e.x1 + e.x2) * 0.5;
       const mz = (e.z1 + e.z2) * 0.5;
@@ -703,10 +730,10 @@ export class RoadGraph {
       if (e.length >= preferLen) {
         if (!preferArterial || e.kind <= 1) {
           primary.push(e);
-        } else {
+        } else if (!strictMaxKind) {
           fallback.push(e);
         }
-      } else {
+      } else if (!strictMaxKind || e.kind <= maxKind) {
         fallback.push(e);
       }
     }
@@ -746,7 +773,8 @@ export class RoadGraph {
 
     const inX = currentEdge.dx * dir;
     const inZ = currentEdge.dz * dir;
-    const isHeavy = options?.vehicleKind === 'bus' || options?.vehicleKind === 'snowplow';
+    const isBus = options?.vehicleKind === 'bus';
+    const isHeavy = isBus || options?.vehicleKind === 'snowplow';
     const rng = options?.rng ?? Math.random;
 
     const candidates: { choice: NextEdgeChoice; weight: number }[] = [];
@@ -757,6 +785,7 @@ export class RoadGraph {
       if (eid === currentEdge.id) continue;
       const cand = this.edges[eid];
       if (!cand) continue;
+      if (isBus && isExcludedFromBusRoute(cand)) continue;
 
       const nextDir: 1 | -1 = cand.startNode === nodeId ? 1 : -1;
       const startT = nextDir === 1 ? 0 : 1;

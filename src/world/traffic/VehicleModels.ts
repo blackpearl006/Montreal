@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import type { VehicleCollider } from '../collision';
-import { buildRealCarModels, type RealCarModelDef } from './RealCarModels';
 import {
   buildBakedVehicleVisual,
   canLoadBakedCars,
@@ -11,7 +10,7 @@ import {
   type BakedCarData,
   type BakedCarId,
   type BakedVehicleVisual,
-} from './MumbaiCarLoader';
+} from './BakedCarLoader';
 
 export type VehicleKind = VehicleCollider['kind'];
 
@@ -1249,7 +1248,6 @@ export class VehicleModelLibrary {
   private readonly vanGeos: ArchetypeGeos;
   private readonly busGeos: ArchetypeGeos;
   private readonly plowGeos: ArchetypeGeos;
-  private readonly realCars: RealCarModelDef[];
 
   private readonly carWheelGeo: THREE.BufferGeometry;
   private readonly suvVanWheelGeo: THREE.BufferGeometry;
@@ -1309,7 +1307,6 @@ export class VehicleModelLibrary {
     this.vanGeos = buildVanGeos();
     this.busGeos = buildStmBusGeos();
     this.plowGeos = buildSnowplowGeos();
-    this.realCars = buildRealCarModels();
 
     this.carWheelGeo = buildWheelGeometry(0.33, 0.22);
     this.suvVanWheelGeo = buildWheelGeometry(0.36, 0.24);
@@ -1548,7 +1545,6 @@ export class VehicleModelLibrary {
     let geos: ArchetypeGeos;
     let bodyMat: THREE.Material;
     let wheelGeo: THREE.BufferGeometry;
-    let realCarDef: RealCarModelDef | null = null;
     let modelName: string | undefined;
 
     switch (kind) {
@@ -1584,14 +1580,10 @@ export class VehicleModelLibrary {
         break;
       case 'car':
       default: {
-        realCarDef = this.realCars[vIdx % this.realCars.length];
-        geos = realCarDef;
-        bodyMat = realCarDef.paintMats[Math.floor(vIdx / this.realCars.length) % realCarDef.paintMats.length];
-        wheelGeo =
-          realCarDef.id === 'mercedesg63' || realCarDef.id === 'toyotarav4'
-            ? this.suvVanWheelGeo
-            : this.carWheelGeo;
-        modelName = realCarDef.displayName;
+        geos = this.sedanGeos;
+        bodyMat = this.carMats[vIdx % this.carMats.length];
+        wheelGeo = this.carWheelGeo;
+        modelName = 'Sedan';
         break;
       }
     }
@@ -1615,25 +1607,8 @@ export class VehicleModelLibrary {
     let plateMesh: THREE.Mesh | null = null;
     if (kind !== 'bus' && kind !== 'snowplow') {
       plateMesh = new THREE.Mesh(this.plateGeo, this.plateMat);
-      plateMesh.position.set(
-        0,
-        realCarDef ? realCarDef.plateY : 0.56,
-        realCarDef?.plateZ ?? geos.halfL + 0.015,
-      );
+      plateMesh.position.set(0, 0.56, geos.halfL + 0.015);
       group.add(plateMesh);
-    }
-
-    // Distinct real-car flush front grille/emblem (only when not built as 3D sculpted grille) & rear Make/Model trunk badge!
-    if (realCarDef) {
-      if (!realCarDef.useEmbeddedGrilleAndBadge) {
-        const frontGrille = new THREE.Mesh(realCarDef.frontGrilleGeo, realCarDef.frontGrilleMat);
-        frontGrille.position.set(0, realCarDef.grilleY, realCarDef.grilleZ ?? -geos.halfL - 0.01);
-        frontGrille.rotation.y = Math.PI;
-        fallbackGroup.add(frontGrille);
-      }
-      const rearBadge = new THREE.Mesh(realCarDef.rearBadgeGeo, realCarDef.rearBadgeMat);
-      rearBadge.position.set(0, realCarDef.badgeY, realCarDef.badgeZ ?? geos.halfL + 0.01);
-      fallbackGroup.add(rearBadge);
     }
 
     const trimMesh = new THREE.Mesh(geos.trimGeo, this.trimMat);
@@ -1642,27 +1617,12 @@ export class VehicleModelLibrary {
     const headMesh = new THREE.Mesh(geos.headlightGeo, this.headlightMat);
     fallbackGroup.add(headMesh);
 
-    // Dual-width sculpted automotive extras (reflective tinted glass, chrome, matte flares, crests!)
-    realCarDef?.addExtras?.(fallbackGroup, realCarDef);
-
-    // 4 real spinning rubber wheels + silver hubcaps (scaled cleanly in Y/Z for exact tire contact!)
-    const baseWheelR =
-      wheelGeo === this.busWheelGeo
-        ? 0.48
-        : wheelGeo === this.plowWheelGeo
-          ? 0.46
-          : wheelGeo === this.suvVanWheelGeo
-            ? 0.36
-            : 0.33;
-    const wheelScaleR = realCarDef ? geos.wheelRadius / baseWheelR : 1;
+    // 4 real spinning rubber wheels + silver hubcaps
     const wheels: THREE.Mesh[] = [];
     for (let i = 0; i < geos.axlePositions.length; i++) {
       const [wx, wy, wz] = geos.axlePositions[i];
       const wheel = new THREE.Mesh(wheelGeo, this.wheelMat);
       wheel.position.set(wx, wy, wz);
-      if (wheelScaleR !== 1) {
-        wheel.scale.set(1, wheelScaleR, wheelScaleR);
-      }
       fallbackGroup.add(wheel);
       wheels.push(wheel);
     }
@@ -1944,22 +1904,6 @@ export class VehicleModelLibrary {
     this.stmLiveryRightMat.dispose();
     this.stmSideWindowMat.dispose();
     this.stmFrontGlassMat.dispose();
-    for (const rc of this.realCars) {
-      rc.bodyGeo.dispose();
-      rc.trimGeo.dispose();
-      rc.headlightGeo.dispose();
-      rc.brakeGeoL.dispose();
-      rc.brakeGeoR.dispose();
-      rc.brakeGeoC?.dispose();
-      rc.frontGrilleGeo.dispose();
-      rc.rearBadgeGeo.dispose();
-      rc.frontGrilleMat.dispose();
-      rc.rearBadgeMat.dispose();
-      for (const pm of rc.paintMats) pm.dispose();
-      for (const eg of rc.extraGeos) eg.dispose();
-      for (const em of rc.extraMats) em.dispose();
-      for (const t of rc.textures) t.dispose();
-    }
     for (const t of this.textures) t.dispose();
   }
 }
