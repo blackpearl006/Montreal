@@ -437,7 +437,7 @@ function buildSugarMapleGeometries(): {
   const S = seed * 101;
   const H = (i: number, j: number) => hash2(i + S, j);
 
-  // Sugar Maple recipe calibrated to Montreal chunkBuffers scale (height ~8.6m at scale=1.0)
+  // Sugar Maple recipe calibrated to Montreal chunkBuffers scale (height ~8.6m at scale=1.0, ~470 tris total!)
   const height = 8.6;
   const girth = 0.25;
   const stemMin = 2.25;
@@ -445,13 +445,13 @@ function buildSugarMapleGeometries(): {
   const clearY = 2.55; // clean head & bike clearance below lower maple boughs
   const lean = 0.055;
   const knob = 0.56;
-  const droop = 0.32;
+  const droop = 0.30;
   const gap = 0.20;
   const numLimbs = 5;
-  const numBoughs = 15;
-  const clumpsPerBough = 4;
-  const spread = 1.06;
-  const cardSize = 1.28;
+  const numBoughs = 13;
+  const clumpsPerBough = 3;
+  const spread = 1.12;
+  const cardSize = 1.48;
   const crown = { y: 5.55, r: 2.75, up: 3.05, down: 2.75 };
 
   // Branch skeleton graph
@@ -715,8 +715,8 @@ function buildSugarMapleGeometries(): {
     const out = vUnit(vAdd(vSub(P, t.bough.p), vUnit(vSub(P, mid)), 1.15));
     const nShoots = 4;
     for (let j = 0; j < nShoots; j++) {
-      // Skip 12% interior redundant shoots for crisp airy silhouette & lean ~165-card budget
-      if (j === 3 && H(t.id, 19) < 0.45) continue;
+      // Lean ~110 overlapping larger spray cards (~220 canopy tris) keeping lush maple crown volume!
+      if (j === 3 && H(t.id, 19) < 0.35) continue;
       const a = H(t.id * 7 + j, 20) * TAU;
       const d = vUnit(
         vAdd(
@@ -893,31 +893,27 @@ function buildSugarMapleGeometries(): {
     if (c.length < 2) continue;
     const isTrunk = c[0] === 0;
     const r1 = rad[c[1]];
-    // Skip tiny hidden buried sub-twigs (< 4.5cm) — fine twigs are painted crisply inside the 2K leaf sprays!
-    // Keeps mapleTrunk super lean (~430 tris) while keeping full root flare + 5 primary limbs + secondary forks!
-    if (!isTrunk && r1 < 0.045) continue;
+    // Keep sculptural flared trunk + 5 ascending primary limbs + major visible secondary forks (~250 wood tris!)
+    // Fine twigs are painted crisply inside the 2K leaf sprays, avoiding +1M hidden chunk triangles!
+    if (!isTrunk && r1 < 0.068) continue;
     const P = c.map((i) => X[i]);
     const R0 = c.map((i, j) => (j === 0 && !isTrunk ? Math.min(rad[c[0]] * 0.94, r1 * 1.28) : rad[i]));
-    const seg = isTrunk ? 8 : r1 > 0.10 ? 5 : 4;
-    const nSegs = isTrunk
-      ? Math.max(5, Math.round(P.length * 0.72))
-      : r1 > 0.09
-        ? Math.max(3, Math.round(P.length * 0.42))
-        : 2;
+    const seg = isTrunk ? 7 : r1 > 0.105 ? 4 : 3;
+    const nSegs = isTrunk ? 4 : r1 > 0.105 ? 3 : 2;
     const [pts, radii] = resampleCatmullRom(P, R0, nSegs);
     if (isTrunk) {
-      // Extra ring right at ground line so root flare silhouette is crisp above and below y=0
+      // Extra ring right at ground line so 5-lobed root flare silhouette is crisp above and below y=0
       pts.splice(1, 0, [lx * 0.02, 0.04, lz * 0.02]);
       radii.splice(1, 0, radii[0] * 0.94);
     }
-    const branchRank = isTrunk || r1 > 0.09 ? 0.0 : r1 > 0.06 ? 0.45 : 0.78;
+    const branchRank = isTrunk || r1 > 0.10 ? 0.0 : 0.65;
     appendOrganicBarkTube(woodAcc, pts, radii, {
       seg,
       tile: 1.25,
       round: isTrunk,
       off: H(c[0], 50),
       rank: branchRank,
-      shape: r1 > 0.07 ? mapleBulge : undefined,
+      shape: isTrunk ? mapleBulge : undefined,
       tint: barkTintAt,
       sway: swayAt,
     });
@@ -964,7 +960,7 @@ function buildMountRoyalPineGeometries(): {
   // 1. Tall gently organic pine trunk polyline (buried to y=-0.45m for steep Mount Royal hills)
   const trunkPts: Vec3[] = [];
   const trunkRad: number[] = [];
-  const trunkSteps = 6;
+  const trunkSteps = 5;
   const leanX = (H(1, 3) - 0.5) * 0.22;
   const leanZ = (H(2, 3) - 0.5) * 0.22;
   for (let i = 0; i <= trunkSteps; i++) {
@@ -988,8 +984,8 @@ function buildMountRoyalPineGeometries(): {
     ];
   };
 
-  // 2. Eight irregular lush tiered whorls of horizontal / gently-upswept Eastern White Pine limbs
-  // Tighter vertical rhythm + fuller inner-to-outer feather plumes give stately Mount Royal presence!
+  // 2. Seven irregular lush tiered whorls of horizontal / gently-upswept Eastern White Pine limbs
+  // Lean ~128 fuller overlapping pine plume cards (~256 canopy tris) + ~200 wood tris = ~460 tris/pine!
   interface PineLimb {
     pts: Vec3[];
     rad: number[];
@@ -1001,14 +997,13 @@ function buildMountRoyalPineGeometries(): {
   }
 
   const whorls = [
-    { y: 2.52, count: 5, len: 2.76, droop: 0.14, lift: 0.30, r0: 0.088, t: 0.05, sprays: 8, cardSz: 1.72 },
-    { y: 3.42, count: 5, len: 2.64, droop: 0.11, lift: 0.32, r0: 0.080, t: 0.18, sprays: 8, cardSz: 1.66 },
-    { y: 4.35, count: 5, len: 2.44, droop: 0.07, lift: 0.32, r0: 0.072, t: 0.32, sprays: 7, cardSz: 1.58 },
-    { y: 5.30, count: 4, len: 2.16, droop: 0.03, lift: 0.32, r0: 0.064, t: 0.47, sprays: 7, cardSz: 1.50 },
-    { y: 6.26, count: 4, len: 1.84, droop: -0.02, lift: 0.30, r0: 0.054, t: 0.62, sprays: 6, cardSz: 1.40 },
-    { y: 7.22, count: 4, len: 1.50, droop: -0.07, lift: 0.28, r0: 0.044, t: 0.76, sprays: 5, cardSz: 1.28 },
-    { y: 8.14, count: 3, len: 1.16, droop: -0.12, lift: 0.25, r0: 0.035, t: 0.88, sprays: 4, cardSz: 1.16 },
-    { y: 9.00, count: 3, len: 0.82, droop: -0.18, lift: 0.22, r0: 0.028, t: 0.96, sprays: 3, cardSz: 1.04 },
+    { y: 2.55, count: 5, len: 2.78, droop: 0.13, lift: 0.30, r0: 0.088, t: 0.05, sprays: 5, cardSz: 1.98 },
+    { y: 3.55, count: 5, len: 2.62, droop: 0.10, lift: 0.32, r0: 0.078, t: 0.20, sprays: 5, cardSz: 1.90 },
+    { y: 4.58, count: 4, len: 2.38, droop: 0.06, lift: 0.32, r0: 0.068, t: 0.36, sprays: 5, cardSz: 1.80 },
+    { y: 5.64, count: 4, len: 2.06, droop: 0.02, lift: 0.32, r0: 0.058, t: 0.52, sprays: 4, cardSz: 1.68 },
+    { y: 6.72, count: 4, len: 1.68, droop: -0.04, lift: 0.30, r0: 0.048, t: 0.68, sprays: 4, cardSz: 1.54 },
+    { y: 7.78, count: 3, len: 1.28, droop: -0.10, lift: 0.26, r0: 0.038, t: 0.84, sprays: 3, cardSz: 1.38 },
+    { y: 8.76, count: 3, len: 0.88, droop: -0.18, lift: 0.22, r0: 0.028, t: 0.95, sprays: 3, cardSz: 1.22 },
   ];
 
   const pineLimbs: PineLimb[] = [];
@@ -1127,16 +1122,16 @@ function buildMountRoyalPineGeometries(): {
   // 3. Feathery irregular Eastern White Pine summit spire crown (y = 8.9 .. 10.6m)
   const apexCards: PendingCard[] = [];
   cardsByWhorl.set(99, apexCards);
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 10; i++) {
     const kCard = 8800 + i * 19;
-    const t = i / 14;
+    const t = i / 10;
     const ay = lerp(8.75, 9.85, t);
     const base = sampleTrunk(ay);
     const az = i * 2.39996 + H(kCard, 1) * 0.5;
     const spreadOut = lerp(0.55, 0.18, t);
     const dir = vUnit([Math.cos(az) * spreadOut, lerp(0.76, 0.98, t), Math.sin(az) * spreadOut]);
     const face = vUnit([Math.cos(az + 0.55), 0.45, Math.sin(az + 0.55)]);
-    const sz = lerp(1.18, 0.78, t) * lerp(0.88, 1.12, H(kCard, 2));
+    const sz = lerp(1.30, 0.88, t) * lerp(0.88, 1.12, H(kCard, 2));
     const cardMid = vAdd(base, dir, sz * 0.5);
     const card: PendingCard = {
       at: base,
@@ -1230,7 +1225,7 @@ function buildMountRoyalPineGeometries(): {
   };
 
   appendOrganicBarkTube(woodAcc, trunkPts, trunkRad, {
-    seg: 7,
+    seg: 6,
     tile: 1.35,
     round: true,
     off: 0.12,
@@ -1240,13 +1235,13 @@ function buildMountRoyalPineGeometries(): {
     sway: swayAt,
   });
 
-  // Only emit visible lower/mid woody pine whorl limbs (uppermost limbs are fully enclosed in needles -> ~380 tris!)
+  // Emit visible lower/mid woody pine whorl limbs (~190 tris total for pineTrunk!)
   for (let i = 0; i < pineLimbs.length; i++) {
     const limb = pineLimbs[i];
-    if (limb.whorlIdx >= 6) continue;
-    const [pts, radii] = resampleCatmullRom(limb.pts, limb.rad, limb.whorlIdx < 3 ? 2 : 1);
+    if (limb.whorlIdx >= 5) continue;
+    const [pts, radii] = resampleCatmullRom(limb.pts, limb.rad, limb.whorlIdx < 2 ? 2 : 1);
     appendOrganicBarkTube(woodAcc, pts, radii, {
-      seg: limb.rad[0] > 0.072 ? 4 : 3,
+      seg: 3,
       tile: 1.0,
       off: H(i, 52),
       rank: limb.rank,
@@ -2049,6 +2044,7 @@ varying float vTreeSky;
 varying float vTreeInstSeed;
 varying float vTreeShimmer;
 varying float vCrownHeight;
+varying float vTreeDist;
 ${TREE_SHARED_VERTEX_HELPER}`,
       )
       .replace(
@@ -2066,12 +2062,13 @@ vTreeSky = aTreeMeta.y;
 vCrownHeight = clamp((position.y - 2.2) / 6.5, 0.0, 1.0);
 
 // GPU rank-based distance card thinning + compensating scale-up (boris mat.js):
-// 100% dense at bike eye level (<24m), smoothly thins to ~19% at 150m -> slashes Mount Royal overdraw!
+// 100% dense at bike eye level (<22m), smoothly thins to ~42% at 58m and ~16% beyond 125m -> slashes overdraw!
 float camDist = distance(originXZ, cameraPosition.xz);
-float keep = mix(1.0, 0.44, smoothstep(24.0, 68.0, camDist));
-keep = mix(keep, 0.19, smoothstep(68.0, 150.0, camDist));
+vTreeDist = camDist;
+float keep = mix(1.0, 0.42, smoothstep(22.0, 58.0, camDist));
+keep = mix(keep, 0.16, smoothstep(58.0, 130.0, camDist));
 float cardRank = aTreeMeta.x;
-float keepScale = clamp((keep - cardRank * 0.94) / 0.06, 0.0, 1.0) * min(2.20, 1.0 / sqrt(max(keep, 0.18)));
+float keepScale = clamp((keep - cardRank * 0.94) / 0.06, 0.0, 1.0) * min(2.15, 1.0 / sqrt(max(keep, 0.16)));
 keepScale = keep > 0.985 ? 1.0 : keepScale;
 ${isMaple ? 'if (uSeasonWinterBare > 0.5) keepScale = 0.0;' : ''}
 transformed = mix(aCardCenter, transformed, keepScale);
@@ -2160,7 +2157,8 @@ varying float vTreeUp;
 varying float vTreeSky;
 varying float vTreeInstSeed;
 varying float vTreeShimmer;
-varying float vCrownHeight;`,
+varying float vCrownHeight;
+varying float vTreeDist;`,
       )
       .replace(
         '#include <shadowmap_pars_fragment>',
@@ -2168,21 +2166,27 @@ varying float vCrownHeight;`,
       )
       .replace(
         '#include <map_fragment>',
-        `float gThin = 0.52;
+        `float gThin = 0.56;
 float gGloss = 0.055;
 vec3 gTilt = vec3(0.0);
-vec3 gFace = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+vec3 gFace = vTreeDist < 65.0 ? normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))) : normalize(vNormal);
 #ifdef USE_MAP
   ${isMaple ? 'if (uSeasonWinterBare > 0.5) discard;' : ''}
   vec4 sampledDiffuseColor = texture2D(map, vMapUv, -0.22);
-  // Edge-on grazing fade (eliminates flat razor-thin card edges!) + crisp fwidth AA for alphaToCoverage
-  float edge = abs(dot(gFace, normalize(vViewPosition)));
-  float a = sampledDiffuseColor.a * smoothstep(0.10, 0.44, edge);
+  // Edge-on grazing fade near rider (<65m) + crisp fwidth AA for alphaToCoverage
+  float a = sampledDiffuseColor.a;
+  if (vTreeDist < 65.0) {
+    float edge = abs(dot(gFace, normalize(vViewPosition)));
+    a *= smoothstep(0.10, 0.44, edge);
+  }
   a = clamp((a - 0.42) / max(fwidth(sampledDiffuseColor.a), 0.08) + 0.5, 0.0, 1.0);
   if (a < 0.04) discard;
-  vec3 kTilt = texture2D(tTilt, vMapUv, -0.22).rgb;
-  gTilt = vec3(kTilt.xy * 2.0 - 1.0 + vec2(vTreeShimmer * 0.25, vTreeShimmer * 0.18), 0.0) * 1.15;
-  gThin = kTilt.z;
+  // Skip sub-pixel tilt normal map tap beyond 58m -> cuts mid/far foliage texture bandwidth in half!
+  if (vTreeDist < 58.0) {
+    vec3 kTilt = texture2D(tTilt, vMapUv, -0.22).rgb;
+    gTilt = vec3(kTilt.xy * 2.0 - 1.0 + vec2(vTreeShimmer * 0.25, vTreeShimmer * 0.18), 0.0) * 1.15;
+    gThin = kTilt.z;
+  }
   gGloss = mix(0.055, 0.14, uTreeWet) * smoothstep(0.06, 0.25, gThin);
   diffuseColor.rgb *= sampledDiffuseColor.rgb * mix(1.0, 0.80, uTreeWet);
   diffuseColor.a = a;
@@ -2254,9 +2258,9 @@ ${TREE_SHARED_VERTEX_HELPER}`,
         `#include <begin_vertex>
 float instSeed;
 vec2 originXZ = mtlTreeOriginXZ(instSeed);
-float keep = 0.34;
+float keep = 0.28;
 float cardRank = aTreeMeta.x;
-float keepScale = clamp((keep - cardRank * 0.94) / 0.06, 0.0, 1.0) * 1.58;
+float keepScale = clamp((keep - cardRank * 0.94) / 0.06, 0.0, 1.0) * 1.66;
 ${isMaple ? 'if (uSeasonWinterBare > 0.5) keepScale = 0.0;' : ''}
 transformed = mix(aCardCenter, transformed, keepScale);
 float gust, windPhase;
@@ -2316,8 +2320,8 @@ vBarkUp = objectNormal.y;`,
         `#include <begin_vertex>
 float instSeed;
 vec2 originXZ = mtlTreeOriginXZ(instSeed);
-// Collapse sub-pixel secondary/tertiary twigs beyond 68m for Mount Royal FPS
-if (aTreeMeta.x > 0.35 && distance(originXZ, cameraPosition.xz) > 68.0) {
+// Collapse sub-pixel secondary branches beyond 54m for desktop/mobile FPS
+if (aTreeMeta.x > 0.35 && distance(originXZ, cameraPosition.xz) > 54.0) {
   transformed = vec3(0.0, 2.0, 0.0);
 } else {
   float gust, windPhase;
