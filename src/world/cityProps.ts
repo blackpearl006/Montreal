@@ -25,7 +25,7 @@ import {
 } from './traffic/BakedCarLoader';
 import type { SignalQuery } from './traffic/TrafficSignals';
 import type { BusStopEntry, BusStopIndex } from './streetFurniture';
-import { Y_OFF_ROAD } from './workers/chunkBuffers';
+import { Y_OFF_ROAD } from './chunkConstants';
 
 export type { SignalQuery, BusStopEntry, BusStopIndex };
 

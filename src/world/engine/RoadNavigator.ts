@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ActiveRouteInfo, NeighborhoodSpot } from '../types';
 import type { VehicleCollider } from '../collision';
-import { Y_OFF_ROAD } from '../workers/chunkBuffers';
+import { Y_OFF_ROAD } from '../chunkConstants';
 import {
   RoadGraph,
   type RoadEdge,
