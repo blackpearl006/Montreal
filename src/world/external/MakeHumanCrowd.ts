@@ -1916,6 +1916,57 @@ const CAN_SOFT_PATCH =
   THREE.ShaderChunk.lights_physical_pars_fragment.includes('RE_Direct_Physical( const in IncidentLight directLight') &&
   THREE.ShaderChunk.lights_physical_pars_fragment.includes('vec3 irradiance = dotNL * directLight.color;');
 
+const MOBILE_BODY_CAP = 16;
+const MOBILE_MAX_ATLAS = 512;
+const DESKTOP_MAX_ATLAS = 1024;
+const STREAM_BATCH_SIZE = 6;
+
+function isMobileOrLowMem(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const ua = nav?.userAgent ?? '';
+  const isTouchMobile =
+    /Mobi|Android|iPhone|iPad|iPod/i.test(ua) ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 820px)').matches);
+  const devMem = (nav as { deviceMemory?: number } | undefined)?.deviceMemory;
+  return isTouchMobile || (typeof devMem === 'number' && devMem <= 4);
+}
+
+/**
+ * Pick a balanced, deterministic subset of body IDs for mobile/low-memory devices
+ * (even mix of women/men, seniors, runners, and diverse winter/classic casts)
+ * to keep resident VRAM well under ~50 MB on iOS Safari.
+ */
+function selectResidentBodyIds(allIds: readonly BodyId[], mobile: boolean): BodyId[] {
+  if (!mobile || allIds.length <= MOBILE_BODY_CAP) return [...allIds];
+  const women: BodyId[] = [];
+  const men: BodyId[] = [];
+  for (const id of allIds) {
+    const cast = CAST_BY_ID.get(id);
+    if (cast?.gender === 'man') men.push(id);
+    else women.push(id);
+  }
+  const pickSpread = (list: BodyId[], count: number): BodyId[] => {
+    if (list.length <= count) return list;
+    const out: BodyId[] = [];
+    for (let i = 0; i < count; i++) {
+      const idx = Math.floor((i * list.length) / count);
+      out.push(list[idx]);
+    }
+    return out;
+  };
+  const half = Math.floor(MOBILE_BODY_CAP / 2);
+  const pickedW = pickSpread(women, half);
+  const pickedM = pickSpread(men, MOBILE_BODY_CAP - pickedW.length);
+  const merged: BodyId[] = [];
+  const maxLen = Math.max(pickedW.length, pickedM.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (i < pickedW.length) merged.push(pickedW[i]);
+    if (i < pickedM.length) merged.push(pickedM[i]);
+  }
+  return merged;
+}
+
 function nowSec(): number {
   return typeof performance !== 'undefined' ? performance.now() * 0.001 : Date.now() * 0.001;
 }
@@ -2033,31 +2084,49 @@ export class MakeHumanCrowd {
     this.weaveTex = createWeaveTexture();
     this.initContactShadows();
 
-    const [gaitLib, results] = await Promise.all([
-      this.loadGaitLibrary(),
-      Promise.allSettled(BODY_IDS.map((id) => this.loadSingleBody(id))),
-    ]);
-    if (this.disposed) {
+    const mobile = isMobileOrLowMem();
+    const maxAtlas = mobile ? MOBILE_MAX_ATLAS : DESKTOP_MAX_ATLAS;
+    const targetIds = selectResidentBodyIds(BODY_IDS, mobile);
+
+    const gaitPromise = this.loadGaitLibrary().then((lib) => {
+      if (!this.disposed) this.gaitLib = lib;
+    });
+
+    // Stream bodies progressively in bounded batches to avoid decode RAM spikes
+    // and bring pedestrians online as soon as the first batch lands.
+    for (let offset = 0; offset < targetIds.length; offset += STREAM_BATCH_SIZE) {
+      if (this.disposed) return;
+      const batch = targetIds.slice(offset, offset + STREAM_BATCH_SIZE);
+      const results = await Promise.allSettled(
+        batch.map((id) => this.loadSingleBody(id, maxAtlas, mobile)),
+      );
+      if (this.disposed) {
+        for (const r of results) {
+          if (r.status === 'fulfilled' && r.value) {
+            this.disposeEntry(r.value);
+          }
+        }
+        return;
+      }
+
       for (const r of results) {
         if (r.status === 'fulfilled' && r.value) {
-          this.disposeEntry(r.value);
+          const entry = r.value;
+          this.entries.set(entry.data.id, entry);
+          this.entryList.push(entry);
+          this.root.add(entry.mesh);
         }
       }
-      return;
-    }
 
-    this.gaitLib = gaitLib;
-
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value) {
-        const entry = r.value;
-        this.entries.set(entry.data.id, entry);
-        this.entryList.push(entry);
-        this.root.add(entry.mesh);
+      if (offset === 0) {
+        await gaitPromise;
+      }
+      if (!this._ready && this.entryList.length > 0) {
+        this._ready = true;
       }
     }
 
-    this._ready = this.entryList.length > 0;
+    await gaitPromise;
   }
 
   private initContactShadows(): void {
@@ -2103,7 +2172,11 @@ export class MakeHumanCrowd {
     this.root.add(mesh);
   }
 
-  private async loadSingleBody(id: BodyId): Promise<BodyEntry | null> {
+  private async loadSingleBody(
+    id: BodyId,
+    maxAtlasSize = DESKTOP_MAX_ATLAS,
+    useMobileLod = false,
+  ): Promise<BodyEntry | null> {
     const resp = await fetch(`${PEOPLE_BASE_URL}/${id}.json`);
     if (!resp.ok) return null;
     const j = (await resp.json()) as BodyJson;
@@ -2115,10 +2188,11 @@ export class MakeHumanCrowd {
     MeshoptDecoder.decodeGltfBuffer(vertBytes, j.n, 24, fromBase64(j.v), 'ATTRIBUTES');
     MeshoptDecoder.decodeGltfBuffer(idxBytes, totalIdx, 4, fromBase64(j.i), 'TRIANGLES');
 
-    const atlasSize =
+    const rawAtlasSize =
       typeof j.T === 'number' && Number.isFinite(j.T) && j.T > 0
         ? Math.round(j.T)
         : DEFAULT_ATLAS_SIZE;
+    const atlasSize = Math.min(maxAtlasSize, rawAtlasSize);
     const [albedoRaw, auxStacked] = await Promise.all([
       decodeAtlasPixels(j.a, atlasSize, atlasSize),
       decodeAtlasPixels(j.x, atlasSize, atlasSize * 4),
@@ -2157,7 +2231,10 @@ export class MakeHumanCrowd {
     }
 
     const fullIdx = new Uint32Array(idxBytes.buffer, idxBytes.byteOffset, totalIdx);
-    const lod0Idx = fullIdx.slice(0, j.idx[0]);
+    const chosenIdx =
+      useMobileLod && j.idx[1] > 0
+        ? fullIdx.slice(j.idx[0], j.idx[0] + j.idx[1])
+        : fullIdx.slice(0, j.idx[0]);
 
     const rowArray = new Float32Array(this.maxPeople);
     const rowAttr = new THREE.InstancedBufferAttribute(rowArray, 1);
@@ -2171,7 +2248,7 @@ export class MakeHumanCrowd {
     geo.setAttribute('aW', new THREE.BufferAttribute(weights, 4, true));
     geo.setAttribute('aB', new THREE.BufferAttribute(bones, 4, false));
     geo.setAttribute('aRow', rowAttr);
-    geo.setIndex(new THREE.BufferAttribute(lod0Idx, 1));
+    geo.setIndex(new THREE.BufferAttribute(chosenIdx, 1));
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
     geo.boundingBox = new THREE.Box3(new THREE.Vector3(-1e6, -50, -1e6), new THREE.Vector3(1e6, 200, 1e6));
 
