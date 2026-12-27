@@ -265,89 +265,534 @@ export class CityPropsManager {
     this.disposeMetroResources();
     if (entrances.length === 0) return;
 
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0xdbeafe,
-      roughness: 0.15,
-      metalness: 0.25,
-      transparent: true,
-      opacity: 0.68,
-    });
-    const roofMat = new THREE.MeshStandardMaterial({
-      color: 0x2c333d,
-      roughness: 0.65,
-      metalness: 0.2,
-    });
-    const stmBlueMat = new THREE.MeshStandardMaterial({
-      color: 0x009ee0,
-      roughness: 0.28,
-      metalness: 0.1,
-    });
-    const postMat = new THREE.MeshStandardMaterial({
-      color: 0x475569,
-      roughness: 0.4,
-      metalness: 0.6,
-    });
-
-    const roofGeo = new THREE.BoxGeometry(8.5, 0.45, 5.2);
-    const glassGeo = new THREE.BoxGeometry(7.2, 3.4, 4.0);
-    const postGeo = new THREE.CylinderGeometry(0.14, 0.14, 5.6, 8);
-    const globeGeo = new THREE.SphereGeometry(0.52, 12, 10);
-    const dotGeo = new THREE.SphereGeometry(0.24, 8, 8);
-
-    const lineDotMats = new Map<string, THREE.MeshBasicMaterial>();
-    const getLineDotMat = (line: string): THREE.MeshBasicMaterial => {
-      let mat = lineDotMats.get(line);
-      if (!mat) {
-        mat = new THREE.MeshBasicMaterial({ color: LINE_HEX[line] ?? 0x009ee0 });
-        lineDotMats.set(line, mat);
-        this.metroDisposables.push(mat);
-      }
-      return mat;
+    const LINE_CSS: Record<string, string> = {
+      green: '#009e49',
+      orange: '#f08122',
+      yellow: '#f5cc00',
+      blue: '#0088d6',
     };
 
-    this.metroDisposables.push(
-      glassMat,
-      roofMat,
-      stmBlueMat,
-      postMat,
-      roofGeo,
-      glassGeo,
-      postGeo,
-      globeGeo,
-      dotGeo,
-    );
-
-    for (const ent of entrances) {
-      const y = this.terrain.getHeight(ent.x, ent.z);
-      const grp = new THREE.Group();
-      grp.position.set(ent.x, y, ent.z);
-
-      const glass = new THREE.Mesh(glassGeo, glassMat);
-      glass.position.y = 1.7;
-      glass.castShadow = true;
-      grp.add(glass);
-
-      const roof = new THREE.Mesh(roofGeo, roofMat);
-      roof.position.y = 3.55;
-      roof.castShadow = true;
-      grp.add(roof);
-
-      const post = new THREE.Mesh(postGeo, postMat);
-      post.position.set(4.8, 2.8, 2.2);
-      grp.add(post);
-
-      const globe = new THREE.Mesh(globeGeo, stmBlueMat);
-      globe.position.set(4.8, 5.85, 2.2);
-      grp.add(globe);
-
-      ent.lines.forEach((l, idx) => {
-        const dot = new THREE.Mesh(dotGeo, getLineDotMat(l));
-        dot.position.set(4.8 + (idx - (ent.lines.length - 1) * 0.5) * 0.6, 4.9, 2.2);
-        grp.add(dot);
+    const mergeColored = (parts: { geo: THREE.BufferGeometry; color: number }[]): THREE.BufferGeometry => {
+      let total = 0;
+      const expanded = parts.map((p) => {
+        const g = p.geo.index ? p.geo.toNonIndexed() : p.geo;
+        if (!g.attributes.normal) g.computeVertexNormals();
+        total += g.attributes.position.count;
+        if (g !== p.geo) p.geo.dispose();
+        return { g, c: new THREE.Color(p.color) };
       });
+      const pos = new Float32Array(total * 3);
+      const norm = new Float32Array(total * 3);
+      const col = new Float32Array(total * 3);
+      let off = 0;
+      for (const { g, c } of expanded) {
+        const pa = g.attributes.position as THREE.BufferAttribute;
+        const na = g.attributes.normal as THREE.BufferAttribute;
+        pos.set(pa.array as Float32Array, off * 3);
+        norm.set(na.array as Float32Array, off * 3);
+        for (let i = 0; i < pa.count; i++) {
+          const ci = (off + i) * 3;
+          col[ci] = c.r;
+          col[ci + 1] = c.g;
+          col[ci + 2] = c.b;
+        }
+        off += pa.count;
+        g.dispose();
+      }
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+      merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      merged.computeBoundingSphere();
+      return merged;
+    };
 
-      this.metroGroup.add(grp);
+    const mergePlain = (parts: THREE.BufferGeometry[]): THREE.BufferGeometry => {
+      let total = 0;
+      const expanded = parts.map((p) => {
+        const g = p.index ? p.toNonIndexed() : p;
+        if (!g.attributes.normal) g.computeVertexNormals();
+        total += g.attributes.position.count;
+        if (g !== p) p.dispose();
+        return g;
+      });
+      const pos = new Float32Array(total * 3);
+      const norm = new Float32Array(total * 3);
+      let off = 0;
+      for (const g of expanded) {
+        pos.set((g.attributes.position as THREE.BufferAttribute).array as Float32Array, off * 3);
+        norm.set((g.attributes.normal as THREE.BufferAttribute).array as Float32Array, off * 3);
+        off += g.attributes.position.count;
+        g.dispose();
+      }
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+      merged.computeBoundingSphere();
+      return merged;
+    };
+
+    const mergeUv = (parts: THREE.BufferGeometry[]): THREE.BufferGeometry => {
+      let total = 0;
+      const expanded = parts.map((p) => {
+        const g = p.index ? p.toNonIndexed() : p;
+        if (!g.attributes.normal) g.computeVertexNormals();
+        total += g.attributes.position.count;
+        if (g !== p) p.dispose();
+        return g;
+      });
+      const pos = new Float32Array(total * 3);
+      const norm = new Float32Array(total * 3);
+      const uv = new Float32Array(total * 2);
+      let off = 0;
+      for (const g of expanded) {
+        pos.set((g.attributes.position as THREE.BufferAttribute).array as Float32Array, off * 3);
+        norm.set((g.attributes.normal as THREE.BufferAttribute).array as Float32Array, off * 3);
+        const u = g.attributes.uv as THREE.BufferAttribute | undefined;
+        if (u) uv.set(u.array as Float32Array, off * 2);
+        off += g.attributes.position.count;
+        g.dispose();
+      }
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+      merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      merged.computeBoundingSphere();
+      return merged;
+    };
+
+    // High-res iconic Montréal STM blue-and-white ringed "M" downward-arrow emblem texture
+    const createStmMetroEmblemTexture = (): THREE.CanvasTexture | null => {
+      if (typeof document === 'undefined') return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.fillStyle = '#009ee0';
+      ctx.fillRect(0, 0, 512, 512);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(256, 256, 224, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#009ee0';
+      ctx.lineWidth = 38;
+      ctx.beginPath();
+      ctx.arc(256, 256, 226, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#009ee0';
+      ctx.strokeStyle = '#009ee0';
+      ctx.lineWidth = 42;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      ctx.beginPath();
+      ctx.moveTo(132, 344);
+      ctx.lineTo(132, 220);
+      ctx.arc(194, 220, 62, Math.PI, 0, false);
+      ctx.lineTo(256, 336);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(380, 344);
+      ctx.lineTo(380, 220);
+      ctx.arc(318, 220, 62, 0, Math.PI, true);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(256, 404);
+      ctx.lineTo(192, 326);
+      ctx.lineTo(320, 326);
+      ctx.closePath();
+      ctx.fill();
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      return tex;
+    };
+
+    // Shared 1024×1024 station fascia & totem signboard atlas (2 cols × 16 rows = 32 stations)
+    const createMetroBannerAtlas = (): THREE.CanvasTexture | null => {
+      if (typeof document === 'undefined') return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 1024;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(0, 0, 1024, 1024);
+
+      const slotW = 512;
+      const slotH = 64;
+      const count = Math.min(32, entrances.length);
+
+      for (let i = 0; i < count; i++) {
+        const ent = entrances[i];
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const sx = col * slotW;
+        const sy = row * slotH;
+
+        ctx.fillStyle = '#141c27';
+        ctx.fillRect(sx, sy, slotW, slotH);
+        ctx.fillStyle = '#009ee0';
+        ctx.fillRect(sx, sy, slotW, 6);
+
+        const mx = sx + 34;
+        const my = sy + 35;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(mx, my, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#009ee0';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.fillStyle = '#009ee0';
+        ctx.font = '900 22px "Helvetica Neue", Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('M', mx, my + 1);
+
+        const label = `MÉTRO ${ent.name.toUpperCase()}`;
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        let fs = 24;
+        ctx.font = `800 ${fs}px "Helvetica Neue", Arial, sans-serif`;
+        const dotsSpace = Math.max(1, ent.lines.length) * 30 + 20;
+        const maxW = slotW - 72 - dotsSpace;
+        while (fs > 14 && ctx.measureText(label).width > maxW) {
+          fs -= 1;
+          ctx.font = `800 ${fs}px "Helvetica Neue", Arial, sans-serif`;
+        }
+        ctx.fillText(label, sx + 64, sy + 36, maxW);
+
+        ent.lines.forEach((line, lIdx) => {
+          const dx = sx + slotW - 26 - (ent.lines.length - 1 - lIdx) * 30;
+          ctx.fillStyle = LINE_CSS[line] ?? '#009ee0';
+          ctx.beginPath();
+          ctx.arc(dx, sy + 35, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        });
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      return tex;
+    };
+
+    const emblemTex = createStmMetroEmblemTexture();
+    const bannerTex = createMetroBannerAtlas();
+
+    const structureMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.44,
+      metalness: 0.52,
+    });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xcbe6f6,
+      roughness: 0.08,
+      metalness: 0.12,
+      clearcoat: 0.9,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const soffitLightMat = new THREE.MeshStandardMaterial({
+      color: 0xfff4e0,
+      emissive: 0xffe4b8,
+      emissiveIntensity: 0.85,
+      roughness: 0.2,
+    });
+    const emblemMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: emblemTex,
+      emissive: 0xe0f5ff,
+      emissiveMap: emblemTex,
+      emissiveIntensity: 0.65,
+      roughness: 0.22,
+      metalness: 0.08,
+    });
+    const bannerMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: bannerTex,
+      emissive: 0xfff4e2,
+      emissiveMap: bannerTex,
+      emissiveIntensity: 0.55,
+      roughness: 0.26,
+      metalness: 0.1,
+    });
+    const lineDotMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0x333333,
+      emissiveIntensity: 0.45,
+      roughness: 0.24,
+      metalness: 0.1,
+    });
+
+    let lastMetroNightSync = -1;
+    const syncMetroNightGlow = (scene: THREE.Scene): void => {
+      const now = typeof performance !== 'undefined' ? performance.now() : 0;
+      if (now - lastMetroNightSync < 140) return;
+      lastMetroNightSync = now;
+      const fog = scene.fog as THREE.Fog | THREE.FogExp2 | null;
+      const col = fog?.color ?? (scene.background instanceof THREE.Color ? scene.background : null);
+      if (!col) return;
+      const lum = col.r * 0.299 + col.g * 0.587 + col.b * 0.114;
+      const n = THREE.MathUtils.clamp((0.52 - lum) / 0.36, 0, 1);
+      emblemMat.emissiveIntensity = 0.55 + n * 1.45;
+      bannerMat.emissiveIntensity = 0.48 + n * 1.35;
+      soffitLightMat.emissiveIntensity = 0.72 + n * 2.1;
+    };
+
+    // 1. Build ONE merged architectural pavilion + totem pylon geometry (shared across ALL 24 stations!)
+    const CONCRETE = 0x8c9299;
+    const VOID = 0x161b22;
+    const WALL = 0xd6cfc2;
+    const FRAME = 0x222933;
+    const BRUSHED = 0x9aa4b0;
+    const STM_BLUE = 0x009ee0;
+    const structParts: { geo: THREE.BufferGeometry; color: number }[] = [];
+
+    const plinth = new THREE.BoxGeometry(9.0, 1.05, 5.4);
+    plinth.translate(0, -0.32, 0);
+    structParts.push({ geo: plinth, color: CONCRETE });
+
+    const recess = new THREE.BoxGeometry(4.4, 0.12, 2.8);
+    recess.translate(0, 0.21, -0.45);
+    structParts.push({ geo: recess, color: VOID });
+
+    const backWall = new THREE.BoxGeometry(4.8, 2.6, 0.22);
+    backWall.translate(0, 1.50, -1.85);
+    structParts.push({ geo: backWall, color: WALL });
+
+    for (const hx of [-1.45, 0, 1.45]) {
+      const rail = new THREE.CylinderGeometry(0.024, 0.024, 2.4, 6);
+      rail.rotateX(Math.PI / 2);
+      rail.translate(hx, 1.08, -0.45);
+      structParts.push({ geo: rail, color: BRUSHED });
     }
+
+    for (const mx of [-4.1, -1.38, 1.38, 4.1]) {
+      for (const mz of [2.2, -2.2]) {
+        const col = new THREE.BoxGeometry(0.14, 3.45, 0.14);
+        col.translate(mx, 1.92, mz);
+        structParts.push({ geo: col, color: FRAME });
+      }
+    }
+    for (const sx of [-4.1, 4.1]) {
+      const cMid = new THREE.BoxGeometry(0.14, 3.45, 0.14);
+      cMid.translate(sx, 1.92, 0);
+      structParts.push({ geo: cMid, color: FRAME });
+
+      const sBar = new THREE.BoxGeometry(0.12, 0.10, 4.4);
+      sBar.translate(sx, 2.52, 0);
+      structParts.push({ geo: sBar, color: FRAME });
+    }
+    for (const tz of [-2.2, 2.2]) {
+      const tBar = new THREE.BoxGeometry(8.2, 0.10, 0.12);
+      tBar.translate(0, 2.52, tz);
+      structParts.push({ geo: tBar, color: FRAME });
+    }
+    for (const dx of [-0.66, 0.66]) {
+      const bar = new THREE.BoxGeometry(0.95, 0.045, 0.08);
+      bar.translate(dx, 1.24, 2.24);
+      structParts.push({ geo: bar, color: BRUSHED });
+    }
+
+    const roof = new THREE.BoxGeometry(9.4, 0.44, 5.8);
+    roof.translate(0, 3.82, 0);
+    structParts.push({ geo: roof, color: FRAME });
+
+    const roofTrim = new THREE.BoxGeometry(9.48, 0.06, 5.88);
+    roofTrim.translate(0, 4.04, 0);
+    structParts.push({ geo: roofTrim, color: STM_BLUE });
+
+    const tx = 5.15;
+    const tz = 2.35;
+    const tBase = new THREE.CylinderGeometry(0.28, 0.34, 0.26, 8);
+    tBase.translate(tx, 0.13, tz);
+    structParts.push({ geo: tBase, color: CONCRETE });
+
+    const pylon = new THREE.CylinderGeometry(0.11, 0.15, 5.35, 10);
+    pylon.translate(tx, 2.80, tz);
+    structParts.push({ geo: pylon, color: FRAME });
+
+    const rim = new THREE.CylinderGeometry(0.64, 0.64, 0.18, 22);
+    rim.rotateX(Math.PI / 2);
+    rim.translate(tx, 6.08, tz);
+    structParts.push({ geo: rim, color: BRUSHED });
+
+    const structureGeo = mergeColored(structParts);
+
+    // 2. Merged clear architectural glass bays & swing doors
+    const glassParts: THREE.BufferGeometry[] = [];
+    for (const sx of [-4.1, 4.1]) {
+      const sg = new THREE.BoxGeometry(0.04, 3.30, 4.30);
+      sg.translate(sx, 1.85, 0);
+      glassParts.push(sg);
+    }
+    const rg = new THREE.BoxGeometry(8.10, 3.30, 0.04);
+    rg.translate(0, 1.85, -2.2);
+    glassParts.push(rg);
+    for (const fx of [-2.74, 2.74]) {
+      const fg = new THREE.BoxGeometry(2.65, 3.30, 0.04);
+      fg.translate(fx, 1.85, 2.2);
+      glassParts.push(fg);
+    }
+    const doorTop = new THREE.BoxGeometry(2.64, 0.88, 0.04);
+    doorTop.translate(0, 3.04, 2.2);
+    glassParts.push(doorTop);
+    for (const dx of [-0.66, 0.66]) {
+      const dg = new THREE.BoxGeometry(1.18, 2.32, 0.04);
+      dg.translate(dx, 1.36, 2.2);
+      glassParts.push(dg);
+    }
+    const pavilionGlassGeo = mergePlain(glassParts);
+
+    // 3. Merged warm interior soffit light strips
+    const lightParts: THREE.BufferGeometry[] = [];
+    for (const lz of [-0.85, 0.85]) {
+      const bar = new THREE.BoxGeometry(6.8, 0.04, 0.24);
+      bar.translate(0, 3.58, lz);
+      lightParts.push(bar);
+    }
+    const soffitLightsGeo = mergePlain(lightParts);
+
+    // 4. Merged front & rear backlit STM ringed "M" circular medallion discs
+    const faceF = new THREE.CircleGeometry(0.61, 22);
+    faceF.translate(tx, 6.08, tz + 0.095);
+    const faceB = new THREE.CircleGeometry(0.61, 22);
+    faceB.rotateY(Math.PI);
+    faceB.translate(tx, 6.08, tz - 0.095);
+    const medallionFacesGeo = mergeUv([faceF, faceB]);
+
+    // 5. InstancedMesh emission for all 24 entrances (ONLY 6 draw calls TOTAL for the whole city!)
+    const n = entrances.length;
+    const structInst = new THREE.InstancedMesh(structureGeo, structureMat, n);
+    const glassInst = new THREE.InstancedMesh(pavilionGlassGeo, glassMat, n);
+    const lightInst = new THREE.InstancedMesh(soffitLightsGeo, soffitLightMat, n);
+    const medallionInst = new THREE.InstancedMesh(medallionFacesGeo, emblemMat, n);
+    structInst.castShadow = true;
+    structInst.receiveShadow = true;
+    lightInst.onBeforeRender = (_r, scene) => syncMetroNightGlow(scene);
+
+    const dummy = new THREE.Object3D();
+    const bannerParts: THREE.BufferGeometry[] = [];
+    const dotMatrices: { mat: THREE.Matrix4; hex: number }[] = [];
+
+    const pushBannerQuad = (
+      slotIdx: number,
+      width: number,
+      height: number,
+      wx: number,
+      wy: number,
+      wz: number,
+      rotY: number,
+    ) => {
+      const geo = new THREE.PlaneGeometry(width, height);
+      const col = slotIdx % 2;
+      const row = Math.floor(slotIdx / 2);
+      const u0 = col * 0.5;
+      const u1 = u0 + 0.5;
+      const v1 = 1 - row / 16;
+      const v0 = 1 - (row + 1) / 16;
+      const uvAttr = geo.attributes.uv as THREE.BufferAttribute;
+      uvAttr.setXY(0, u0, v1);
+      uvAttr.setXY(1, u1, v1);
+      uvAttr.setXY(2, u0, v0);
+      uvAttr.setXY(3, u1, v0);
+      if (rotY !== 0) geo.rotateY(rotY);
+      geo.translate(wx, wy, wz);
+      bannerParts.push(geo);
+    };
+
+    for (let idx = 0; idx < n; idx++) {
+      const ent = entrances[idx];
+      const y = this.terrain.getHeight(ent.x, ent.z);
+      dummy.position.set(ent.x, y, ent.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      structInst.setMatrixAt(idx, dummy.matrix);
+      glassInst.setMatrixAt(idx, dummy.matrix);
+      lightInst.setMatrixAt(idx, dummy.matrix);
+      medallionInst.setMatrixAt(idx, dummy.matrix);
+
+      const slot = idx % 32;
+      pushBannerQuad(slot, 4.6, 0.56, ent.x, y + 3.82, ent.z + 2.92, 0);
+      pushBannerQuad(slot, 4.6, 0.56, ent.x, y + 3.82, ent.z - 2.92, Math.PI);
+      pushBannerQuad(slot, 2.1, 0.34, ent.x + tx, y + 5.05, ent.z + tz + 0.14, 0);
+      pushBannerQuad(slot, 2.1, 0.34, ent.x + tx, y + 5.05, ent.z + tz - 0.14, Math.PI);
+
+      ent.lines.forEach((l, lIdx) => {
+        const dx = ent.x + tx + (lIdx - (ent.lines.length - 1) * 0.5) * 0.44;
+        const hex = LINE_HEX[l] ?? 0x009ee0;
+        dotMatrices.push({
+          mat: new THREE.Matrix4().makeTranslation(dx, y + 4.55, ent.z + tz + 0.145),
+          hex,
+        });
+        dotMatrices.push({
+          mat: new THREE.Matrix4().makeTranslation(dx, y + 4.55, ent.z + tz - 0.145),
+          hex,
+        });
+      });
+    }
+
+    structInst.instanceMatrix.needsUpdate = true;
+    glassInst.instanceMatrix.needsUpdate = true;
+    lightInst.instanceMatrix.needsUpdate = true;
+    medallionInst.instanceMatrix.needsUpdate = true;
+
+    const allBannersGeo = mergeUv(bannerParts);
+    const allBannersMesh = new THREE.Mesh(allBannersGeo, bannerMat);
+
+    const dotGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.08, 12);
+    dotGeo.rotateX(Math.PI / 2);
+    const dotInst = new THREE.InstancedMesh(dotGeo, lineDotMat, Math.max(1, dotMatrices.length));
+    const tmpCol = new THREE.Color();
+    for (let i = 0; i < dotMatrices.length; i++) {
+      dotInst.setMatrixAt(i, dotMatrices[i].mat);
+      dotInst.setColorAt(i, tmpCol.setHex(dotMatrices[i].hex));
+    }
+    dotInst.count = dotMatrices.length;
+    dotInst.instanceMatrix.needsUpdate = true;
+    if (dotInst.instanceColor) dotInst.instanceColor.needsUpdate = true;
+
+    this.metroGroup.add(structInst, glassInst, lightInst, medallionInst, allBannersMesh, dotInst);
+
+    if (emblemTex) this.metroDisposables.push(emblemTex);
+    if (bannerTex) this.metroDisposables.push(bannerTex);
+    this.metroDisposables.push(
+      structureMat,
+      glassMat,
+      soffitLightMat,
+      emblemMat,
+      bannerMat,
+      lineDotMat,
+      structureGeo,
+      pavilionGlassGeo,
+      soffitLightsGeo,
+      medallionFacesGeo,
+      allBannersGeo,
+      dotGeo,
+      structInst,
+      glassInst,
+      lightInst,
+      medallionInst,
+      dotInst,
+    );
   }
 
   updateLiveBixiDocks(
