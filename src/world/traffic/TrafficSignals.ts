@@ -48,6 +48,8 @@ interface SignalMats {
   green: THREE.MeshStandardMaterial;
   walk: THREE.MeshStandardMaterial;
   hand: THREE.MeshStandardMaterial;
+  countdown: THREE.MeshStandardMaterial;
+  lastCountdownSec: number;
 }
 
 interface ActiveIntersection {
@@ -72,6 +74,15 @@ interface ActiveIntersection {
   matsB: SignalMats | null;
 }
 
+interface StaticSignalBatches {
+  mastMatrices: THREE.Matrix4[];
+  armMatrices: THREE.Matrix4[];
+  horizHeadMatrices: THREE.Matrix4[];
+  pedBoxMatrices: THREE.Matrix4[];
+  stopPostMatrices: THREE.Matrix4[];
+  arretFaceMatrices: THREE.Matrix4[];
+}
+
 const SNAP_RADIUS_M = 4.5;
 const MIN_INTERSECTION_SPACING_M = 34.0;
 const MAX_ACTIVE_INTERSECTIONS = 18;
@@ -94,6 +105,8 @@ const WALK_ON_COL = 0xf8fafc;
 const WALK_OFF_COL = 0x1e242c;
 const HAND_ON_COL = 0xff6200;
 const HAND_OFF_COL = 0x361909;
+const COUNTDOWN_ON_COL = 0xff7b1a;
+const COUNTDOWN_OFF_COL = 0x1a1d22;
 
 function hashOffset(x: number, z: number): number {
   const h = Math.sin(x * 0.0173 + z * 0.0291) * 43758.5453;
@@ -130,22 +143,94 @@ function setLampMaterial(
 }
 
 function applySignalMats(mats: SignalMats, state: LampState, crossWalkGreen: boolean): void {
-  setLampMaterial(mats.red, state === 'red', RED_ON_COL, RED_OFF_COL, 3.0);
-  setLampMaterial(mats.amber, state === 'amber', AMBER_ON_COL, AMBER_OFF_COL, 2.8);
-  setLampMaterial(mats.green, state === 'green', GREEN_ON_COL, GREEN_OFF_COL, 2.8);
-  setLampMaterial(mats.walk, crossWalkGreen, WALK_ON_COL, WALK_OFF_COL, 2.2);
-  setLampMaterial(mats.hand, !crossWalkGreen, HAND_ON_COL, HAND_OFF_COL, 2.2);
+  setLampMaterial(mats.red, state === 'red', RED_ON_COL, RED_OFF_COL, 3.4);
+  setLampMaterial(mats.amber, state === 'amber', AMBER_ON_COL, AMBER_OFF_COL, 3.1);
+  setLampMaterial(mats.green, state === 'green', GREEN_ON_COL, GREEN_OFF_COL, 3.1);
+  setLampMaterial(mats.walk, crossWalkGreen, WALK_ON_COL, WALK_OFF_COL, 2.5);
+  setLampMaterial(mats.hand, !crossWalkGreen, HAND_ON_COL, HAND_OFF_COL, 2.5);
+}
+
+function mergeColoredParts(
+  parts: { geo: THREE.BufferGeometry; color: number }[],
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const expanded: { g: THREE.BufferGeometry; color: THREE.Color }[] = [];
+  for (const part of parts) {
+    const g = part.geo.index ? part.geo.toNonIndexed() : part.geo;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    totalVerts += g.attributes.position.count;
+    expanded.push({ g, color: new THREE.Color(part.color) });
+    if (g !== part.geo) part.geo.dispose();
+  }
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const col = new Float32Array(totalVerts * 3);
+  let offset = 0;
+  for (const { g, color } of expanded) {
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    pos.set(p.array as Float32Array, offset * 3);
+    norm.set(n.array as Float32Array, offset * 3);
+    for (let i = 0; i < p.count; i++) {
+      const ci = (offset + i) * 3;
+      col[ci] = color.r;
+      col[ci + 1] = color.g;
+      col[ci + 2] = color.b;
+    }
+    offset += p.count;
+    g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * Append a transformed BufferGeometry (with position/normal/uv) into a merged lens geometry list.
+ */
+function mergeUvGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const expanded = geos.map((g) => {
+    const n = g.index ? g.toNonIndexed() : g;
+    if (!n.attributes.normal) n.computeVertexNormals();
+    totalVerts += n.attributes.position.count;
+    if (n !== g) g.dispose();
+    return n;
+  });
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+  let offset = 0;
+  for (const g of expanded) {
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    const u = g.attributes.uv as THREE.BufferAttribute | undefined;
+    pos.set(p.array as Float32Array, offset * 3);
+    norm.set(n.array as Float32Array, offset * 3);
+    if (u) uv.set(u.array as Float32Array, offset * 2);
+    offset += p.count;
+    g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  merged.computeBoundingSphere();
+  return merged;
 }
 
 function createArretTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = 512;
+  canvas.height = 512;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  ctx.clearRect(0, 0, 256, 256);
+  ctx.clearRect(0, 0, 512, 512);
 
   const traceOct = (cx: number, cy: number, r: number): void => {
     ctx.beginPath();
@@ -160,19 +245,19 @@ function createArretTexture(): THREE.CanvasTexture | null {
   };
 
   ctx.fillStyle = '#d62828';
-  traceOct(128, 128, 124);
+  traceOct(256, 256, 248);
   ctx.fill();
 
   ctx.strokeStyle = '#f8fafc';
-  ctx.lineWidth = 11;
-  traceOct(128, 128, 108);
+  ctx.lineWidth = 22;
+  traceOct(256, 256, 216);
   ctx.stroke();
 
   ctx.fillStyle = '#f8fafc';
-  ctx.font = '800 58px "Helvetica Neue", Arial, sans-serif';
+  ctx.font = '800 116px "Helvetica Neue", Arial, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('ARRÊT', 128, 132);
+  ctx.fillText('ARRÊT', 256, 264);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -180,62 +265,89 @@ function createArretTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
-function createWalkIconTexture(isWalk: boolean): THREE.CanvasTexture | null {
+function createSignalLensTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 64;
+  canvas.width = 128;
+  canvas.height = 128;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  ctx.fillStyle = '#14171c';
-  ctx.fillRect(0, 0, 64, 64);
+  const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
+  grad.addColorStop(0, '#ffffff');
+  grad.addColorStop(0.72, '#e2e8f0');
+  grad.addColorStop(1, '#94a3b8');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  for (let y = 10; y < 120; y += 12) {
+    for (let x = 10; x < 120; x += 12) {
+      ctx.beginPath();
+      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.strokeStyle = 'rgba(15, 20, 28, 0.55)';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 120, 120);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createWalkIconTexture(isWalk: boolean): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#0e1116';
+  ctx.fillRect(0, 0, 128, 128);
 
   if (isWalk) {
-    // Crisp white walking pedestrian pictogram
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(34, 14, 5.5, 0, Math.PI * 2);
+    ctx.arc(68, 26, 11, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
     ctx.lineCap = 'round';
-    ctx.lineWidth = 5;
-    // Torso
+    ctx.lineWidth = 10;
     ctx.beginPath();
-    ctx.moveTo(33, 21);
-    ctx.lineTo(29, 36);
+    ctx.moveTo(66, 40);
+    ctx.lineTo(58, 72);
     ctx.stroke();
-    // Legs
     ctx.beginPath();
-    ctx.moveTo(29, 36);
-    ctx.lineTo(20, 54);
-    ctx.moveTo(29, 36);
-    ctx.lineTo(42, 54);
+    ctx.moveTo(58, 72);
+    ctx.lineTo(40, 110);
+    ctx.moveTo(58, 72);
+    ctx.lineTo(84, 110);
     ctx.stroke();
-    // Arms
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 8;
     ctx.beginPath();
-    ctx.moveTo(32, 24);
-    ctx.lineTo(19, 34);
-    ctx.moveTo(32, 24);
-    ctx.lineTo(45, 31);
+    ctx.moveTo(64, 48);
+    ctx.lineTo(38, 68);
+    ctx.moveTo(64, 48);
+    ctx.lineTo(90, 62);
     ctx.stroke();
   } else {
-    // Crisp white/orange stop hand silhouette (tinted via material color/emissive)
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.roundRect(18, 28, 28, 22, 8);
+    ctx.roundRect(36, 56, 56, 46, 14);
     ctx.fill();
-    const fingerX = [21, 27, 33, 39];
+    const fingerX = [42, 54, 66, 78];
     for (let i = 0; i < fingerX.length; i++) {
-      const topY = i === 1 || i === 2 ? 10 : 13;
+      const topY = i === 1 || i === 2 ? 18 : 24;
       ctx.beginPath();
-      ctx.roundRect(fingerX[i], topY, 4.8, 22, 2.4);
+      ctx.roundRect(fingerX[i], topY, 9.5, 44, 4.5);
       ctx.fill();
     }
-    // Thumb
     ctx.beginPath();
-    ctx.roundRect(12, 28, 9, 5, 2.5);
+    ctx.roundRect(22, 56, 18, 10, 5);
     ctx.fill();
   }
 
@@ -244,9 +356,81 @@ function createWalkIconTexture(isWalk: boolean): THREE.CanvasTexture | null {
   return tex;
 }
 
+function createCountdownTexture(sec: number): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 96;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#0c0f14';
+  ctx.fillRect(0, 0, 96, 128);
+
+  if (sec > 0) {
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 68px "Helvetica Neue", Arial, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(sec).padStart(2, '0'), 48, 68);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Curved open-bottom tunnel sun-visor/cowl over a signal lens (solid double-layered shell
+ * so it renders cleanly with FrontSide on our shared vertex-colored material).
+ */
+function createSolidTunnelCowl(radius: number, length: number): THREE.BufferGeometry {
+  const arc = Math.PI * 1.24;
+  const segs = 8;
+  const th = 0.012;
+  const pos: number[] = [];
+  const norm: number[] = [];
+
+  const pushTri = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    nx: number, ny: number, nz: number,
+  ) => {
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  };
+
+  for (let i = 0; i < segs; i++) {
+    const a0 = -arc * 0.5 + (i / segs) * arc;
+    const a1 = -arc * 0.5 + ((i + 1) / segs) * arc;
+    const s0 = Math.sin(a0), c0 = Math.cos(a0);
+    const s1 = Math.sin(a1), c1 = Math.cos(a1);
+    const nmS = Math.sin((a0 + a1) * 0.5);
+    const nmC = Math.cos((a0 + a1) * 0.5);
+
+    const rOut = radius;
+    const rIn = radius - th;
+    // Outer curved face
+    pushTri(s0 * rOut, c0 * rOut, 0, s1 * rOut, c1 * rOut, 0, s1 * rOut, c1 * rOut, length, nmS, nmC, 0);
+    pushTri(s0 * rOut, c0 * rOut, 0, s1 * rOut, c1 * rOut, length, s0 * rOut, c0 * rOut, length, nmS, nmC, 0);
+    // Inner curved face (facing inward)
+    pushTri(s1 * rIn, c1 * rIn, 0, s0 * rIn, c0 * rIn, 0, s0 * rIn, c0 * rIn, length, -nmS, -nmC, 0);
+    pushTri(s1 * rIn, c1 * rIn, 0, s0 * rIn, c0 * rIn, length, s1 * rIn, c1 * rIn, length, -nmS, -nmC, 0);
+    // Front rim lip (+Z)
+    pushTri(s0 * rOut, c0 * rOut, length, s1 * rOut, c1 * rOut, length, s1 * rIn, c1 * rIn, length, 0, 0, 1);
+    pushTri(s0 * rOut, c0 * rOut, length, s1 * rIn, c1 * rIn, length, s0 * rIn, c0 * rIn, length, 0, 0, 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.translate(0, 0.01, 0);
+  return geo;
+}
+
 function createArretFaceGeometry(radius: number): THREE.BufferGeometry {
   const geo = new THREE.CircleGeometry(radius, 8);
-  // Rotate so flat horizontal edges sit cleanly at top and bottom
   geo.rotateZ(Math.PI / 8);
   return geo;
 }
@@ -261,13 +445,12 @@ function computeRoadsKey(roads: readonly RoadSegmentIndex[]): string {
 }
 
 /**
- * Authentic Montreal traffic signal & Québec `ARRÊT` stop-sign manager:
- * - Major arterial intersections (`kind === 1` present): cantilevered black steel mast poles,
- *   horizontal Montreal signal heads (yellow border, red square left, amber diamond middle,
- *   green circle right), eye-level walk/hand pedestrian signals, yellow push-buttons,
- *   crisp zebra crosswalks, and white stop bars.
- * - Minor / neighborhood intersections (`kind === 2 || kind === 3` only): red octagonal Québec
- *   `ARRÊT` stop signs on galvanized sidewalk posts with white stop bars & zebra crosswalks.
+ * Authentic Montreal traffic signal & Québec `ARRÊT` stop-sign manager (ultra-low draw-call instanced architecture):
+ * - All static signal poles, tapered cantilever arms, horizontal & vertical signal housings with front-only
+ *   yellow reflective borders & curved tunnel visors, pedestrian housings, push-buttons, and ARRÊT posts
+ *   render via 6 shared `InstancedMesh` batches across all active intersections!
+ * - Dynamic glowing LED lenses (red square, amber diamond, green circle) & live pedestrian countdown
+ *   displays batch per intersection axis with zero per-frame allocations.
  */
 export class TrafficSignalManager implements SignalQuery {
   readonly root = new THREE.Group();
@@ -283,34 +466,31 @@ export class TrafficSignalManager implements SignalQuery {
 
   // Shared immutable geometries & materials lazily created once and disposed in dispose()
   private sharedInitialized = false;
-  private poleMat!: THREE.MeshStandardMaterial;
-  private galvPostMat!: THREE.MeshStandardMaterial;
-  private housingMat!: THREE.MeshStandardMaterial;
-  private yellowBorderMat!: THREE.MeshStandardMaterial;
-  private pushBtnMat!: THREE.MeshStandardMaterial;
-  private signBackMat!: THREE.MeshStandardMaterial;
+  private staticMetalMat!: THREE.MeshStandardMaterial;
   private arretFrontMat!: THREE.MeshStandardMaterial;
   private paintMat!: THREE.MeshStandardMaterial;
   private arretTex: THREE.CanvasTexture | null = null;
+  private lensTex: THREE.CanvasTexture | null = null;
   private walkTex: THREE.CanvasTexture | null = null;
   private handTex: THREE.CanvasTexture | null = null;
+  private countdownTexes: Array<THREE.CanvasTexture | null> = [];
 
-  private mastPoleGeo!: THREE.CylinderGeometry;
-  private mastBaseGeo!: THREE.CylinderGeometry;
-  private armUnitGeo!: THREE.BoxGeometry;
-  private dropRodGeo!: THREE.CylinderGeometry;
-  private housingGeo!: THREE.BoxGeometry;
-  private borderGeo!: THREE.BoxGeometry;
-  private visorGeo!: THREE.BoxGeometry;
-  private redLensGeo!: THREE.PlaneGeometry;
-  private amberLensGeo!: THREE.PlaneGeometry;
-  private greenLensGeo!: THREE.CircleGeometry;
-  private pedBoxGeo!: THREE.BoxGeometry;
-  private pedLensGeo!: THREE.PlaneGeometry;
-  private pushBtnGeo!: THREE.BoxGeometry;
-  private stopPostGeo!: THREE.CylinderGeometry;
+  // Instanced merged static assemblies
+  private mastAndVerticalGeo!: THREE.BufferGeometry;
+  private armUnitGeo!: THREE.BufferGeometry;
+  private horizHeadStaticGeo!: THREE.BufferGeometry;
+  private pedAssemblyStaticGeo!: THREE.BufferGeometry;
+  private stopPostStaticGeo!: THREE.BufferGeometry;
   private arretFaceGeo!: THREE.BufferGeometry;
-  private arretBackGeo!: THREE.CylinderGeometry;
+
+  // Base lens templates (cloned & transformed per axis into merged BufferGeometries)
+  private redLensTpl!: THREE.PlaneGeometry;
+  private amberLensTpl!: THREE.PlaneGeometry;
+  private greenLensTpl!: THREE.CircleGeometry;
+  private vRedLensTpl!: THREE.PlaneGeometry;
+  private vAmberLensTpl!: THREE.PlaneGeometry;
+  private vGreenLensTpl!: THREE.CircleGeometry;
+  private pedLensTpl!: THREE.PlaneGeometry;
 
   constructor(terrain: TerrainSampler) {
     this.terrain = terrain;
@@ -321,47 +501,27 @@ export class TrafficSignalManager implements SignalQuery {
     if (this.sharedInitialized) return;
     this.sharedInitialized = true;
 
-    this.poleMat = new THREE.MeshStandardMaterial({
-      color: 0x1c2128,
-      roughness: 0.48,
-      metalness: 0.65,
-    });
-    this.galvPostMat = new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
+    this.staticMetalMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
       roughness: 0.42,
-      metalness: 0.72,
-    });
-    this.housingMat = new THREE.MeshStandardMaterial({
-      color: 0x181c22,
-      roughness: 0.52,
-      metalness: 0.35,
-    });
-    this.yellowBorderMat = new THREE.MeshStandardMaterial({
-      color: 0xf5c400,
-      roughness: 0.38,
-      metalness: 0.12,
-    });
-    this.pushBtnMat = new THREE.MeshStandardMaterial({
-      color: 0xeab308,
-      roughness: 0.4,
-      metalness: 0.2,
-    });
-    this.signBackMat = new THREE.MeshStandardMaterial({
-      color: 0x64748b,
-      roughness: 0.5,
-      metalness: 0.6,
+      metalness: 0.54,
     });
 
     this.arretTex = createArretTexture();
     this.arretFrontMat = new THREE.MeshStandardMaterial({
       color: this.arretTex ? 0xffffff : 0xd62828,
       map: this.arretTex,
-      roughness: 0.36,
-      metalness: 0.08,
+      roughness: 0.34,
+      metalness: 0.1,
     });
 
+    this.lensTex = createSignalLensTexture();
     this.walkTex = createWalkIconTexture(true);
     this.handTex = createWalkIconTexture(false);
+    this.countdownTexes = [];
+    for (let s = 0; s <= 15; s++) {
+      this.countdownTexes.push(createCountdownTexture(s));
+    }
 
     this.paintMat = new THREE.MeshStandardMaterial({
       color: 0xf1f5f9,
@@ -372,24 +532,166 @@ export class TrafficSignalManager implements SignalQuery {
       polygonOffsetUnits: -2,
     });
 
-    this.mastPoleGeo = new THREE.CylinderGeometry(0.09, 0.125, 5.5, 10);
-    this.mastBaseGeo = new THREE.CylinderGeometry(0.22, 0.28, 0.28, 8);
-    this.armUnitGeo = new THREE.BoxGeometry(1, 0.11, 0.13);
-    this.dropRodGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.32, 6);
-    this.housingGeo = new THREE.BoxGeometry(1.38, 0.48, 0.28);
-    this.borderGeo = new THREE.BoxGeometry(1.56, 0.66, 0.04);
-    this.visorGeo = new THREE.BoxGeometry(0.32, 0.04, 0.22);
-    this.redLensGeo = new THREE.PlaneGeometry(0.26, 0.26);
-    this.amberLensGeo = new THREE.PlaneGeometry(0.22, 0.22);
-    this.greenLensGeo = new THREE.CircleGeometry(0.145, 20);
-    this.pedBoxGeo = new THREE.BoxGeometry(0.46, 0.34, 0.2);
-    this.pedLensGeo = new THREE.PlaneGeometry(0.18, 0.22);
-    this.pushBtnGeo = new THREE.BoxGeometry(0.14, 0.22, 0.09);
-    this.stopPostGeo = new THREE.CylinderGeometry(0.036, 0.04, 2.55, 8);
+    const POLE = 0x1a1f26;
+    const HOUSING = 0x14181e;
+    const COWL = 0x0f1217;
+    const YELLOW = 0xf4c400;
+    const BTN_YELLOW = 0xeab308;
+    const STEEL = 0xcbd5e1;
+    const GALV = 0x9aa4b0;
+    const SIGN_BACK = 0x64748b;
+
+    // 1. Merged Mast Pole + Base + Collar + Cap + Secondary Vertical Signal Head (facing +Z)
+    {
+      const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+      const base = new THREE.CylinderGeometry(0.24, 0.30, 0.34, 8);
+      base.translate(0, 0.17, 0);
+      parts.push({ geo: base, color: POLE });
+
+      const pole = new THREE.CylinderGeometry(0.088, 0.145, 5.65, 10);
+      pole.translate(0, 2.825, 0);
+      parts.push({ geo: pole, color: POLE });
+
+      const collar = new THREE.CylinderGeometry(0.14, 0.15, 0.24, 8);
+      collar.translate(0, 5.46, 0);
+      parts.push({ geo: collar, color: POLE });
+
+      const cap = new THREE.CylinderGeometry(0.055, 0.098, 0.14, 10);
+      cap.translate(0, 5.72, 0);
+      parts.push({ geo: cap, color: POLE });
+
+      // Secondary vertical near-side Montreal signal head at y = 3.45m, z = 0.24m
+      const vy0 = 3.45;
+      const vz0 = 0.24;
+      const vBack = new THREE.BoxGeometry(0.54, 1.22, 0.028);
+      vBack.translate(0, vy0, vz0 - 0.105);
+      parts.push({ geo: vBack, color: HOUSING });
+
+      // Front-only yellow retro-reflective border strips
+      for (const dy of [0.589, -0.589]) {
+        const bh = new THREE.BoxGeometry(0.54, 0.042, 0.012);
+        bh.translate(0, vy0 + dy, vz0 - 0.088);
+        parts.push({ geo: bh, color: YELLOW });
+      }
+      for (const dx of [-0.249, 0.249]) {
+        const bv = new THREE.BoxGeometry(0.042, 1.22, 0.012);
+        bv.translate(dx, vy0, vz0 - 0.088);
+        parts.push({ geo: bv, color: YELLOW });
+      }
+
+      const vBody = new THREE.BoxGeometry(0.38, 1.06, 0.22);
+      vBody.translate(0, vy0, vz0);
+      parts.push({ geo: vBody, color: HOUSING });
+
+      for (const dy of [0.34, 0, -0.34]) {
+        const cowl = createSolidTunnelCowl(0.132, 0.19);
+        cowl.translate(0, vy0 + dy, vz0 + 0.11);
+        parts.push({ geo: cowl, color: COWL });
+      }
+
+      this.mastAndVerticalGeo = mergeColoredParts(parts);
+    }
+
+    // 2. Tapered Horizontal Cantilever Arm (unit length along -X from 0 to -1, centered at -0.5)
+    {
+      const arm = new THREE.CylinderGeometry(0.052, 0.088, 1, 8);
+      arm.rotateZ(Math.PI / 2);
+      this.armUnitGeo = mergeColoredParts([{ geo: arm, color: POLE }]);
+    }
+
+    // 3. Merged Overhead Horizontal Montreal Signal Head (dark backplate + front-only yellow border + cowls + drop rods)
+    {
+      const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+      for (const dx of [-0.36, 0.36]) {
+        const drop = new THREE.CylinderGeometry(0.028, 0.028, 0.36, 6);
+        drop.translate(dx, 0.32, 0);
+        parts.push({ geo: drop, color: POLE });
+      }
+
+      const backplate = new THREE.BoxGeometry(1.58, 0.66, 0.032);
+      backplate.translate(0, 0, -0.13);
+      parts.push({ geo: backplate, color: HOUSING });
+
+      // Front-only narrow yellow reflective border (rear stays sleek matte charcoal!)
+      for (const dy of [0.304, -0.304]) {
+        const bh = new THREE.BoxGeometry(1.58, 0.052, 0.012);
+        bh.translate(0, dy, -0.111);
+        parts.push({ geo: bh, color: YELLOW });
+      }
+      for (const dx of [-0.764, 0.764]) {
+        const bv = new THREE.BoxGeometry(0.052, 0.66, 0.012);
+        bv.translate(dx, 0, -0.111);
+        parts.push({ geo: bv, color: YELLOW });
+      }
+
+      const housing = new THREE.BoxGeometry(1.38, 0.48, 0.26);
+      parts.push({ geo: housing, color: HOUSING });
+
+      for (const dx of [-0.44, 0, 0.44]) {
+        const cowl = createSolidTunnelCowl(0.162, 0.23);
+        cowl.translate(dx, 0, 0.13);
+        parts.push({ geo: cowl, color: COWL });
+      }
+
+      this.horizHeadStaticGeo = mergeColoredParts(parts);
+    }
+
+    // 4. Merged Pedestrian Signal Housing + Sun-Hood + Tactile Push-Button Box (origin at ground y=0, facing +Z)
+    {
+      const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+      const pedBox = new THREE.BoxGeometry(0.68, 0.36, 0.22);
+      pedBox.translate(0, 2.52, 0.22);
+      parts.push({ geo: pedBox, color: HOUSING });
+
+      const pedHood = new THREE.BoxGeometry(0.68, 0.032, 0.15);
+      pedHood.translate(0, 2.685, 0.36);
+      parts.push({ geo: pedHood, color: COWL });
+
+      const btn = new THREE.BoxGeometry(0.14, 0.24, 0.095);
+      btn.translate(0, 1.12, 0.155);
+      parts.push({ geo: btn, color: BTN_YELLOW });
+
+      const btnDisk = new THREE.CylinderGeometry(0.032, 0.036, 0.022, 10);
+      btnDisk.rotateX(Math.PI / 2);
+      btnDisk.translate(0, 1.10, 0.208);
+      parts.push({ geo: btnDisk, color: STEEL });
+
+      this.pedAssemblyStaticGeo = mergeColoredParts(parts);
+    }
+
+    // 5. Merged Minor-Intersection ARRÊT Post + Anchor Shoe + Octagonal Aluminum Backplate
+    {
+      const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+      const foot = new THREE.CylinderGeometry(0.085, 0.10, 0.08, 8);
+      foot.translate(0, 0.04, 0);
+      parts.push({ geo: foot, color: POLE });
+
+      const post = new THREE.CylinderGeometry(0.036, 0.042, 2.58, 8);
+      post.translate(0, 1.29, 0);
+      parts.push({ geo: post, color: GALV });
+
+      const back = new THREE.CylinderGeometry(0.38, 0.38, 0.026, 8);
+      back.rotateX(Math.PI / 2);
+      back.rotateZ(Math.PI / 8);
+      back.translate(0, 2.28, 0.048);
+      parts.push({ geo: back, color: SIGN_BACK });
+
+      this.stopPostStaticGeo = mergeColoredParts(parts);
+    }
+
     this.arretFaceGeo = createArretFaceGeometry(0.38);
-    this.arretBackGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.025, 8);
-    this.arretBackGeo.rotateX(Math.PI / 2);
-    this.arretBackGeo.rotateZ(Math.PI / 8);
+
+    this.redLensTpl = new THREE.PlaneGeometry(0.25, 0.25);
+    this.amberLensTpl = new THREE.PlaneGeometry(0.21, 0.21);
+    this.amberLensTpl.rotateZ(Math.PI / 4);
+    this.greenLensTpl = new THREE.CircleGeometry(0.14, 16);
+
+    this.vRedLensTpl = new THREE.PlaneGeometry(0.20, 0.20);
+    this.vAmberLensTpl = new THREE.PlaneGeometry(0.17, 0.17);
+    this.vAmberLensTpl.rotateZ(Math.PI / 4);
+    this.vGreenLensTpl = new THREE.CircleGeometry(0.115, 14);
+
+    this.pedLensTpl = new THREE.PlaneGeometry(0.18, 0.24);
   }
 
   private clearActiveMeshes(): void {
@@ -405,41 +707,75 @@ export class TrafficSignalManager implements SignalQuery {
   private createSignalMats(): SignalMats {
     const red = new THREE.MeshStandardMaterial({
       color: RED_OFF_COL,
+      map: this.lensTex,
       emissive: 0x000000,
+      emissiveMap: this.lensTex,
       emissiveIntensity: 0,
-      roughness: 0.22,
+      roughness: 0.18,
       metalness: 0.05,
     });
     const amber = new THREE.MeshStandardMaterial({
       color: AMBER_OFF_COL,
+      map: this.lensTex,
       emissive: 0x000000,
+      emissiveMap: this.lensTex,
       emissiveIntensity: 0,
-      roughness: 0.22,
+      roughness: 0.18,
       metalness: 0.05,
     });
     const green = new THREE.MeshStandardMaterial({
       color: GREEN_OFF_COL,
+      map: this.lensTex,
       emissive: 0x000000,
+      emissiveMap: this.lensTex,
       emissiveIntensity: 0,
-      roughness: 0.22,
+      roughness: 0.18,
       metalness: 0.05,
     });
     const walk = new THREE.MeshStandardMaterial({
       color: WALK_OFF_COL,
       map: this.walkTex,
       emissive: 0x000000,
+      emissiveMap: this.walkTex,
       emissiveIntensity: 0,
-      roughness: 0.3,
+      roughness: 0.25,
     });
     const hand = new THREE.MeshStandardMaterial({
       color: HAND_ON_COL,
       map: this.handTex,
       emissive: HAND_ON_COL,
-      emissiveIntensity: 2.2,
-      roughness: 0.3,
+      emissiveMap: this.handTex,
+      emissiveIntensity: 2.5,
+      roughness: 0.25,
     });
-    this.disposables.push(red, amber, green, walk, hand);
-    return { red, amber, green, walk, hand };
+    const countdown = new THREE.MeshStandardMaterial({
+      color: COUNTDOWN_OFF_COL,
+      map: this.countdownTexes[0] ?? null,
+      emissive: 0x000000,
+      emissiveMap: this.countdownTexes[0] ?? null,
+      emissiveIntensity: 0,
+      roughness: 0.25,
+    });
+    this.disposables.push(red, amber, green, walk, hand, countdown);
+    return { red, amber, green, walk, hand, countdown, lastCountdownSec: -1 };
+  }
+
+  private applyCountdownDisplay(mats: SignalMats, remainingSec: number): void {
+    const sec = remainingSec > 0 ? Math.min(15, Math.ceil(remainingSec)) : 0;
+    if (sec === mats.lastCountdownSec) return;
+    mats.lastCountdownSec = sec;
+    const tex = this.countdownTexes[sec] ?? null;
+    mats.countdown.map = tex;
+    mats.countdown.emissiveMap = tex;
+    if (sec > 0) {
+      mats.countdown.color.setHex(COUNTDOWN_ON_COL);
+      mats.countdown.emissive.setHex(COUNTDOWN_ON_COL);
+      mats.countdown.emissiveIntensity = 2.6;
+    } else {
+      mats.countdown.color.setHex(COUNTDOWN_OFF_COL);
+      mats.countdown.emissive.setHex(0x000000);
+      mats.countdown.emissiveIntensity = 0;
+    }
   }
 
   private detectCandidates(
@@ -499,7 +835,6 @@ export class TrafficSignalManager implements SignalQuery {
         const a = node.arms[i];
         const dot = a.ux * ux + a.uz * uz;
         if (dot > 0.96) {
-          // Keep the wider / higher-priority road classification for overlapping halves
           if (kind < a.kind) a.kind = kind;
           if (widthM > a.widthM) a.widthM = widthM;
           return;
@@ -540,7 +875,6 @@ export class TrafficSignalManager implements SignalQuery {
       const groundY = this.terrain.getHeight(n.x, n.z);
       if (isInOldPortWater(n.x, n.z, groundY)) continue;
 
-      // Require at least two non-colinear arms so straight colinear splits never become intersections
       let hasCrossing = false;
       for (let a = 0; a < n.arms.length && !hasCrossing; a++) {
         for (let b = a + 1; b < n.arms.length; b++) {
@@ -568,7 +902,6 @@ export class TrafficSignalManager implements SignalQuery {
 
       const axisAX = primaryArm.ux;
       const axisAZ = primaryArm.uz;
-      // Right-hand perpendicular in Y-up XZ: fwd x up = (-fz, fx)
       const axisBX = -axisAZ;
       const axisBZ = axisAX;
 
@@ -660,7 +993,6 @@ export class TrafficSignalManager implements SignalQuery {
       norm.push(0, 1, 0);
       uv.push(i === 1 || i === 2 ? 1 : 0, i >= 2 ? 1 : 0);
     }
-    // Winding for +Y upward normal (CCW seen from above)
     idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
   }
 
@@ -679,7 +1011,6 @@ export class TrafficSignalManager implements SignalQuery {
     crosswalkSetback: number,
     isOncomingRightSide: boolean,
   ): void {
-    // Right vector looking outward from intersection center
     const rightX = -outZ;
     const rightZ = outX;
 
@@ -688,7 +1019,6 @@ export class TrafficSignalManager implements SignalQuery {
     const cwCenterZ = cz + outZ * crosswalkSetback;
     const halfW = roadWidth * 0.5;
 
-    // Solid white stop bar across oncoming right-hand lane (looking inward = -out, so right side = -right)
     if (isOncomingRightSide) {
       const stopDist = crosswalkSetback + 1.85;
       const laneHalf = Math.max(1.2, halfW * 0.48);
@@ -723,71 +1053,10 @@ export class TrafficSignalManager implements SignalQuery {
     });
   }
 
-  private buildSignalHeadAssembly(
-    mats: SignalMats,
-    armLength: number,
-  ): THREE.Group {
-    const head = new THREE.Group();
-    const mountY = 5.05;
-    const armY = 5.42;
-
-    // Horizontal cantilevered mast arm extends along local -X (left from oncoming driver's view)
-    const arm = new THREE.Mesh(this.armUnitGeo, this.poleMat);
-    arm.scale.x = armLength;
-    arm.position.set(-armLength * 0.5, armY, 0);
-    arm.castShadow = false;
-    head.add(arm);
-
-    // Signal head hangs along the arm out over the oncoming right-hand lane
-    const headX = -Math.max(1.9, armLength * 0.62);
-    const drop = new THREE.Mesh(this.dropRodGeo, this.poleMat);
-    drop.position.set(headX, armY - 0.2, 0);
-    head.add(drop);
-
-    const boxGrp = new THREE.Group();
-    boxGrp.position.set(headX, mountY, 0);
-
-    // Yellow reflective Montreal border backplate
-    const border = new THREE.Mesh(this.borderGeo, this.yellowBorderMat);
-    border.position.set(0, 0, -0.14);
-    boxGrp.add(border);
-
-    // Dark signal housing body
-    const housing = new THREE.Mesh(this.housingGeo, this.housingMat);
-    boxGrp.add(housing);
-
-    // Facing oncoming traffic (+Z): viewer's left is -X, right is +X
-    // Left: RED SQUARE lens (-0.44)
-    const redLens = new THREE.Mesh(this.redLensGeo, mats.red);
-    redLens.position.set(-0.44, 0, 0.146);
-    boxGrp.add(redLens);
-
-    // Middle: AMBER DIAMOND lens (0.0, rotated 45 deg)
-    const amberLens = new THREE.Mesh(this.amberLensGeo, mats.amber);
-    amberLens.position.set(0, 0, 0.146);
-    amberLens.rotation.z = Math.PI / 4;
-    boxGrp.add(amberLens);
-
-    // Right: GREEN CIRCLE lens (+0.44)
-    const greenLens = new THREE.Mesh(this.greenLensGeo, mats.green);
-    greenLens.position.set(0.44, 0, 0.146);
-    boxGrp.add(greenLens);
-
-    // Top sun visors over each lens
-    const visorOffsets = [-0.44, 0, 0.44];
-    for (let i = 0; i < 3; i++) {
-      const visor = new THREE.Mesh(this.visorGeo, this.housingMat);
-      visor.position.set(visorOffsets[i], 0.16, 0.22);
-      boxGrp.add(visor);
-    }
-
-    head.add(boxGrp);
-    return head;
-  }
-
   private buildSignalizedIntersection(
     cand: IntersectionCandidate,
     interId: string,
+    batches: StaticSignalBatches,
     paintPos: number[],
     paintNorm: number[],
     paintUv: number[],
@@ -806,24 +1075,35 @@ export class TrafficSignalManager implements SignalQuery {
     const matsB = this.createSignalMats();
     applySignalMats(matsA, stateA, stateB === 'red' && stateA === 'green');
     applySignalMats(matsB, stateB, stateA === 'red' && stateB === 'green');
+    this.syncCountdownsForPhase(phaseSec, matsA, matsB);
 
-    const group = new THREE.Group();
-    group.name = `Signal_${interId}`;
+    const lensBuckets = {
+      A: {
+        red: [] as THREE.BufferGeometry[],
+        amber: [] as THREE.BufferGeometry[],
+        green: [] as THREE.BufferGeometry[],
+        walk: [] as THREE.BufferGeometry[],
+        hand: [] as THREE.BufferGeometry[],
+        countdown: [] as THREE.BufferGeometry[],
+      },
+      B: {
+        red: [] as THREE.BufferGeometry[],
+        amber: [] as THREE.BufferGeometry[],
+        green: [] as THREE.BufferGeometry[],
+        walk: [] as THREE.BufferGeometry[],
+        hand: [] as THREE.BufferGeometry[],
+        countdown: [] as THREE.BufferGeometry[],
+      },
+    };
 
-    // 4-corner cantilevered Montreal horizontal signal assemblies (far-right side per oncoming direction)
-    // Axis B = right(+Axis A). Therefore:
-    //   +AxisA traffic stops at -AxisA, sees corner (+1, +1), head faces -AxisA, arm reaches along -AxisB
-    //   -AxisA traffic stops at +AxisA, sees corner (-1, -1), head faces +AxisA, arm reaches along +AxisB
-    //   +AxisB traffic stops at -AxisB, sees corner (-1, +1), head faces -AxisB, arm reaches along +AxisA
-    //   -AxisB traffic stops at +AxisB, sees corner (+1, -1), head faces +AxisB, arm reaches along -AxisA
     const cornerSpecs: Array<{
       sA: 1 | -1;
       sB: 1 | -1;
       faceX: number;
       faceZ: number;
       armLen: number;
-      mats: SignalMats;
-      pedMats: SignalMats;
+      axis: 'A' | 'B';
+      pedAxis: 'A' | 'B';
       pedFaceX: number;
       pedFaceZ: number;
     }> = [
@@ -833,8 +1113,8 @@ export class TrafficSignalManager implements SignalQuery {
         faceX: -cand.axisAX,
         faceZ: -cand.axisAZ,
         armLen: Math.min(5.4, halfWA + 1.4),
-        mats: matsA,
-        pedMats: matsB,
+        axis: 'A',
+        pedAxis: 'B',
         pedFaceX: -cand.axisBX,
         pedFaceZ: -cand.axisBZ,
       },
@@ -844,8 +1124,8 @@ export class TrafficSignalManager implements SignalQuery {
         faceX: cand.axisAX,
         faceZ: cand.axisAZ,
         armLen: Math.min(5.4, halfWA + 1.4),
-        mats: matsA,
-        pedMats: matsB,
+        axis: 'A',
+        pedAxis: 'B',
         pedFaceX: cand.axisBX,
         pedFaceZ: cand.axisBZ,
       },
@@ -855,8 +1135,8 @@ export class TrafficSignalManager implements SignalQuery {
         faceX: -cand.axisBX,
         faceZ: -cand.axisBZ,
         armLen: Math.min(5.4, halfWB + 1.4),
-        mats: matsB,
-        pedMats: matsA,
+        axis: 'B',
+        pedAxis: 'A',
         pedFaceX: cand.axisAX,
         pedFaceZ: cand.axisAZ,
       },
@@ -866,62 +1146,107 @@ export class TrafficSignalManager implements SignalQuery {
         faceX: cand.axisBX,
         faceZ: cand.axisBZ,
         armLen: Math.min(5.4, halfWB + 1.4),
-        mats: matsB,
-        pedMats: matsA,
+        axis: 'B',
+        pedAxis: 'A',
         pedFaceX: -cand.axisAX,
         pedFaceZ: -cand.axisAZ,
       },
     ];
+
+    const mPole = new THREE.Matrix4();
+    const mPed = new THREE.Matrix4();
+    const mLocal = new THREE.Matrix4();
+    const mWorld = new THREE.Matrix4();
+    const qRot = new THREE.Quaternion();
+    const vPos = new THREE.Vector3();
+    const vScale = new THREE.Vector3();
+    const yAxis = new THREE.Vector3(0, 1, 0);
+
+    const pushLens = (
+      list: THREE.BufferGeometry[],
+      tpl: THREE.BufferGeometry,
+      parentMat: THREE.Matrix4,
+      lx: number,
+      ly: number,
+      lz: number,
+    ) => {
+      const g = tpl.clone();
+      mLocal.makeTranslation(lx, ly, lz);
+      mWorld.multiplyMatrices(parentMat, mLocal);
+      g.applyMatrix4(mWorld);
+      list.push(g);
+    };
 
     for (let i = 0; i < cornerSpecs.length; i++) {
       const c = cornerSpecs[i];
       const px = cand.x + cand.axisAX * (c.sA * (halfWB + 1.15)) + cand.axisBX * (c.sB * (halfWA + 1.15));
       const pz = cand.z + cand.axisAZ * (c.sA * (halfWB + 1.15)) + cand.axisBZ * (c.sB * (halfWA + 1.15));
       const py = this.terrain.getHeight(px, pz) + 0.16;
+      const yaw = Math.atan2(c.faceX, c.faceZ);
+      const pedYaw = Math.atan2(c.pedFaceX, c.pedFaceZ);
 
-      const poleGrp = new THREE.Group();
-      poleGrp.position.set(px, py, pz);
+      // 1. Mast pole + secondary vertical signal head transform
+      qRot.setFromAxisAngle(yAxis, yaw);
+      mPole.compose(vPos.set(px, py, pz), qRot, vScale.set(1, 1, 1));
+      batches.mastMatrices.push(mPole.clone());
 
-      const base = new THREE.Mesh(this.mastBaseGeo, this.poleMat);
-      base.position.y = 0.14;
-      poleGrp.add(base);
+      // 2. Horizontal tapered cantilever arm (extends along local -X at y = 5.46m, flush with drop rods)
+      mLocal.compose(vPos.set(-c.armLen * 0.5, 5.46, 0), new THREE.Quaternion(), vScale.set(c.armLen, 1, 1));
+      mWorld.multiplyMatrices(mPole, mLocal);
+      batches.armMatrices.push(mWorld.clone());
 
-      const pole = new THREE.Mesh(this.mastPoleGeo, this.poleMat);
-      pole.position.y = 2.75;
-      poleGrp.add(pole);
+      // 3. Overhead horizontal signal head hanging along the arm at headX
+      const headX = -Math.max(1.9, c.armLen * 0.62);
+      const mountY = 5.10;
+      mLocal.makeTranslation(headX, mountY, 0);
+      mWorld.multiplyMatrices(mPole, mLocal);
+      batches.horizHeadMatrices.push(mWorld.clone());
 
-      // Orient local +Z directly toward oncoming traffic; local -X reaches left over the oncoming lane
-      const armGrp = new THREE.Group();
-      armGrp.rotation.y = Math.atan2(c.faceX, c.faceZ);
-      armGrp.add(this.buildSignalHeadAssembly(c.mats, c.armLen));
-      poleGrp.add(armGrp);
+      // 4. Overhead + vertical glowing lenses batched into this intersection's axis bucket
+      const bucket = lensBuckets[c.axis];
+      pushLens(bucket.red, this.redLensTpl, mWorld, -0.44, 0, 0.138);
+      pushLens(bucket.amber, this.amberLensTpl, mWorld, 0, 0, 0.138);
+      pushLens(bucket.green, this.greenLensTpl, mWorld, 0.44, 0, 0.138);
 
-      // Eye-level pedestrian signal box (walk/hand) facing across the crosswalk
-      const pedGrp = new THREE.Group();
-      pedGrp.position.set(0, 2.48, 0);
-      pedGrp.rotation.y = Math.atan2(c.pedFaceX, c.pedFaceZ);
-      const pedBox = new THREE.Mesh(this.pedBoxGeo, this.housingMat);
-      pedBox.position.z = 0.2;
-      pedGrp.add(pedBox);
+      pushLens(bucket.red, this.vRedLensTpl, mPole, 0, 3.45 + 0.34, 0.24 + 0.116);
+      pushLens(bucket.amber, this.vAmberLensTpl, mPole, 0, 3.45, 0.24 + 0.116);
+      pushLens(bucket.green, this.vGreenLensTpl, mPole, 0, 3.45 - 0.34, 0.24 + 0.116);
 
-      const walkPane = new THREE.Mesh(this.pedLensGeo, c.pedMats.walk);
-      walkPane.position.set(-0.11, 0, 0.305);
-      pedGrp.add(walkPane);
+      // 5. Eye-level pedestrian signal box (WALK | HAND | LIVE COUNTDOWN) + yellow push button
+      qRot.setFromAxisAngle(yAxis, pedYaw);
+      mPed.compose(vPos.set(px, py, pz), qRot, vScale.set(1, 1, 1));
+      batches.pedBoxMatrices.push(mPed.clone());
 
-      const handPane = new THREE.Mesh(this.pedLensGeo, c.pedMats.hand);
-      handPane.position.set(0.11, 0, 0.305);
-      pedGrp.add(handPane);
-
-      // Yellow pedestrian push-button box at y = 1.08 m
-      const btn = new THREE.Mesh(this.pushBtnGeo, this.pushBtnMat);
-      btn.position.set(0, -1.4, 0.14);
-      pedGrp.add(btn);
-
-      poleGrp.add(pedGrp);
-      group.add(poleGrp);
+      const pedBucket = lensBuckets[c.pedAxis];
+      pushLens(pedBucket.walk, this.pedLensTpl, mPed, -0.21, 2.52, 0.335);
+      pushLens(pedBucket.hand, this.pedLensTpl, mPed, 0.0, 2.52, 0.335);
+      pushLens(pedBucket.countdown, this.pedLensTpl, mPed, 0.21, 2.52, 0.335);
     }
 
-    // Crisp zebra crosswalks + white stop bars on all 4 approaches
+    // Emit just 1 merged mesh per active lens material per axis (12 draw calls per intersection total!)
+    const emitAxisLenses = (
+      bucket: typeof lensBuckets.A,
+      mats: SignalMats,
+    ) => {
+      const pairs: ReadonlyArray<[THREE.BufferGeometry[], THREE.MeshStandardMaterial]> = [
+        [bucket.red, mats.red],
+        [bucket.amber, mats.amber],
+        [bucket.green, mats.green],
+        [bucket.walk, mats.walk],
+        [bucket.hand, mats.hand],
+        [bucket.countdown, mats.countdown],
+      ];
+      for (const [geos, mat] of pairs) {
+        if (geos.length === 0) continue;
+        const merged = mergeUvGeometries(geos);
+        const mesh = new THREE.Mesh(merged, mat);
+        this.root.add(mesh);
+        this.disposables.push(merged);
+      }
+    };
+    emitAxisLenses(lensBuckets.A, matsA);
+    emitAxisLenses(lensBuckets.B, matsB);
+
     this.addCrosswalkAndStopBar(
       paintPos, paintNorm, paintUv, paintIdx,
       interId, 'Apos', cand.x, cand.z, cand.axisAX, cand.axisAZ, cand.widthA, cwSetbackA, true,
@@ -938,8 +1263,6 @@ export class TrafficSignalManager implements SignalQuery {
       paintPos, paintNorm, paintUv, paintIdx,
       interId, 'Bneg', cand.x, cand.z, -cand.axisBX, -cand.axisBZ, cand.widthB, cwSetbackB, true,
     );
-
-    this.root.add(group);
 
     return {
       id: interId,
@@ -965,6 +1288,7 @@ export class TrafficSignalManager implements SignalQuery {
   private buildStopSignIntersection(
     cand: IntersectionCandidate,
     interId: string,
+    batches: StaticSignalBatches,
     paintPos: number[],
     paintNorm: number[],
     paintUv: number[],
@@ -977,10 +1301,14 @@ export class TrafficSignalManager implements SignalQuery {
     const stopDistA = cwSetbackA + 1.85;
     const stopDistB = cwSetbackB + 1.85;
 
-    const group = new THREE.Group();
-    group.name = `Arret_${interId}`;
+    const mPost = new THREE.Matrix4();
+    const mFace = new THREE.Matrix4();
+    const mLocal = new THREE.Matrix4();
+    const qRot = new THREE.Quaternion();
+    const vPos = new THREE.Vector3();
+    const vScale = new THREE.Vector3(1, 1, 1);
+    const yAxis = new THREE.Vector3(0, 1, 0);
 
-    // Place a Québec ARRÊT sign on the right-hand curb ahead of the crosswalk for each existing arm
     for (let i = 0; i < cand.arms.length; i++) {
       const arm = cand.arms[i];
       const dotA = Math.abs(arm.ux * cand.axisAX + arm.uz * cand.axisAZ);
@@ -988,39 +1316,25 @@ export class TrafficSignalManager implements SignalQuery {
       const roadW = isAlongA ? cand.widthA : cand.widthB;
       const cwSetback = isAlongA ? cwSetbackA : cwSetbackB;
 
-      // Facing outward from intersection center toward oncoming traffic approaching along (-arm.ux, -arm.uz)
       const rightX = -arm.uz;
       const rightZ = arm.ux;
-      // Vehicle approaches from +arm toward center, so its RIGHT curb is at -right looking outward
       const postX = cand.x + arm.ux * (cwSetback + 1.35) - rightX * (roadW * 0.5 + 0.75);
       const postZ = cand.z + arm.uz * (cwSetback + 1.35) - rightZ * (roadW * 0.5 + 0.75);
       const postY = this.terrain.getHeight(postX, postZ) + 0.16;
 
-      const postGrp = new THREE.Group();
-      postGrp.position.set(postX, postY, postZ);
-      postGrp.rotation.y = Math.atan2(arm.ux, arm.uz);
+      qRot.setFromAxisAngle(yAxis, Math.atan2(arm.ux, arm.uz));
+      mPost.compose(vPos.set(postX, postY, postZ), qRot, vScale);
+      batches.stopPostMatrices.push(mPost.clone());
 
-      const post = new THREE.Mesh(this.stopPostGeo, this.galvPostMat);
-      post.position.y = 1.275;
-      postGrp.add(post);
-
-      const back = new THREE.Mesh(this.arretBackGeo, this.signBackMat);
-      back.position.set(0, 2.25, 0.045);
-      postGrp.add(back);
-
-      const face = new THREE.Mesh(this.arretFaceGeo, this.arretFrontMat);
-      face.position.set(0, 2.25, 0.062);
-      postGrp.add(face);
-
-      group.add(postGrp);
+      mLocal.makeTranslation(0, 2.28, 0.064);
+      mFace.multiplyMatrices(mPost, mLocal);
+      batches.arretFaceMatrices.push(mFace.clone());
 
       this.addCrosswalkAndStopBar(
         paintPos, paintNorm, paintUv, paintIdx,
         interId, `arm${i}`, cand.x, cand.z, arm.ux, arm.uz, roadW, cwSetback, true,
       );
     }
-
-    this.root.add(group);
 
     return {
       id: interId,
@@ -1043,9 +1357,17 @@ export class TrafficSignalManager implements SignalQuery {
     };
   }
 
+  private syncCountdownsForPhase(p: number, matsA: SignalMats, matsB: SignalMats): void {
+    const remA = p < GREEN_SEC + AMBER_SEC ? GREEN_SEC + AMBER_SEC - p : 0;
+    const p2 = p - HALF_CYCLE_SEC;
+    const remB = p2 >= 0 && p2 < GREEN_SEC + AMBER_SEC ? GREEN_SEC + AMBER_SEC - p2 : 0;
+    this.applyCountdownDisplay(matsA, remA);
+    this.applyCountdownDisplay(matsB, remB);
+  }
+
   /**
    * Detect real street intersections around `(focusX, focusZ)` and build Montreal horizontal
-   * traffic lights (arterial) or Québec `ARRÊT` stop signs (minor/neighborhood), plus crosswalks.
+   * traffic lights (arterial) or Québec `ARRÊT` stop signs (minor/neighborhood), plus stop bars.
    */
   sync(roads: RoadSegmentIndex[], focusX: number, focusZ: number): void {
     const key = computeRoadsKey(roads);
@@ -1066,6 +1388,14 @@ export class TrafficSignalManager implements SignalQuery {
     const candidates = this.detectCandidates(roads, focusX, focusZ);
     if (candidates.length === 0) return;
 
+    const batches: StaticSignalBatches = {
+      mastMatrices: [],
+      armMatrices: [],
+      horizHeadMatrices: [],
+      pedBoxMatrices: [],
+      stopPostMatrices: [],
+      arretFaceMatrices: [],
+    };
     const paintPos: number[] = [];
     const paintNorm: number[] = [];
     const paintUv: number[] = [];
@@ -1076,14 +1406,33 @@ export class TrafficSignalManager implements SignalQuery {
       const interId = `${Math.round(cand.x)}_${Math.round(cand.z)}`;
       if (cand.isSignalized) {
         this.intersections.push(
-          this.buildSignalizedIntersection(cand, interId, paintPos, paintNorm, paintUv, paintIdx),
+          this.buildSignalizedIntersection(cand, interId, batches, paintPos, paintNorm, paintUv, paintIdx),
         );
       } else {
         this.intersections.push(
-          this.buildStopSignIntersection(cand, interId, paintPos, paintNorm, paintUv, paintIdx),
+          this.buildStopSignIntersection(cand, interId, batches, paintPos, paintNorm, paintUv, paintIdx),
         );
       }
     }
+
+    // Emit ALL static signal & ARRÊT hardware in at most 6 InstancedMesh draw calls total!
+    const addBatch = (geo: THREE.BufferGeometry, mat: THREE.Material, matrices: THREE.Matrix4[]) => {
+      if (matrices.length === 0) return;
+      const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        inst.setMatrixAt(i, matrices[i]);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      this.root.add(inst);
+      this.disposables.push(inst);
+    };
+
+    addBatch(this.mastAndVerticalGeo, this.staticMetalMat, batches.mastMatrices);
+    addBatch(this.armUnitGeo, this.staticMetalMat, batches.armMatrices);
+    addBatch(this.horizHeadStaticGeo, this.staticMetalMat, batches.horizHeadMatrices);
+    addBatch(this.pedAssemblyStaticGeo, this.staticMetalMat, batches.pedBoxMatrices);
+    addBatch(this.stopPostStaticGeo, this.staticMetalMat, batches.stopPostMatrices);
+    addBatch(this.arretFaceGeo, this.arretFrontMat, batches.arretFaceMatrices);
 
     if (paintIdx.length > 0) {
       const paintGeo = new THREE.BufferGeometry();
@@ -1099,7 +1448,7 @@ export class TrafficSignalManager implements SignalQuery {
   }
 
   /**
-   * Advance all signal clocks and update active lens emissive states.
+   * Advance all signal clocks and update active lens emissive & pedestrian countdown states.
    * Zero allocations per frame.
    */
   update(dt: number): void {
@@ -1145,6 +1494,7 @@ export class TrafficSignalManager implements SignalQuery {
         applySignalMats(inter.matsA, nextA, nextB === 'red' && nextA === 'green');
         applySignalMats(inter.matsB, nextB, nextA === 'red' && nextB === 'green');
       }
+      this.syncCountdownsForPhase(p, inter.matsA, inter.matsB);
     }
   }
 
@@ -1224,11 +1574,9 @@ export class TrafficSignalManager implements SignalQuery {
     const absA = Math.abs(cx * best.axisAX + cz * best.axisAZ);
     const absB = Math.abs(cx * best.axisBX + cz * best.axisBZ);
 
-    // Crossing along Axis A traverses Road B -> safe when Road B is red & parallel Road A is green
     if (absA >= absB) {
       return best.stateB === 'red' && best.stateA === 'green';
     }
-    // Crossing along Axis B traverses Road A -> safe when Road A is red & parallel Road B is green
     return best.stateA === 'red' && best.stateB === 'green';
   }
 
@@ -1247,36 +1595,34 @@ export class TrafficSignalManager implements SignalQuery {
     if (!this.sharedInitialized) return;
     this.sharedInitialized = false;
 
-    this.poleMat.dispose();
-    this.galvPostMat.dispose();
-    this.housingMat.dispose();
-    this.yellowBorderMat.dispose();
-    this.pushBtnMat.dispose();
-    this.signBackMat.dispose();
+    this.staticMetalMat.dispose();
     this.arretFrontMat.dispose();
     this.paintMat.dispose();
     this.arretTex?.dispose();
+    this.lensTex?.dispose();
     this.walkTex?.dispose();
     this.handTex?.dispose();
+    for (let i = 0; i < this.countdownTexes.length; i++) {
+      this.countdownTexes[i]?.dispose();
+    }
+    this.countdownTexes = [];
     this.arretTex = null;
+    this.lensTex = null;
     this.walkTex = null;
     this.handTex = null;
 
-    this.mastPoleGeo.dispose();
-    this.mastBaseGeo.dispose();
+    this.mastAndVerticalGeo.dispose();
     this.armUnitGeo.dispose();
-    this.dropRodGeo.dispose();
-    this.housingGeo.dispose();
-    this.borderGeo.dispose();
-    this.visorGeo.dispose();
-    this.redLensGeo.dispose();
-    this.amberLensGeo.dispose();
-    this.greenLensGeo.dispose();
-    this.pedBoxGeo.dispose();
-    this.pedLensGeo.dispose();
-    this.pushBtnGeo.dispose();
-    this.stopPostGeo.dispose();
+    this.horizHeadStaticGeo.dispose();
+    this.pedAssemblyStaticGeo.dispose();
+    this.stopPostStaticGeo.dispose();
     this.arretFaceGeo.dispose();
-    this.arretBackGeo.dispose();
+    this.redLensTpl.dispose();
+    this.amberLensTpl.dispose();
+    this.greenLensTpl.dispose();
+    this.vRedLensTpl.dispose();
+    this.vAmberLensTpl.dispose();
+    this.vGreenLensTpl.dispose();
+    this.pedLensTpl.dispose();
   }
 }
