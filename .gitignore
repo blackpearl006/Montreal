@@ -17,3 +17,7 @@ dist/
 # Offline-converted experimental CityGML LOD2 aerial photo atlases (~35 MB; opt-in via ?lod2=1)
 public/lod2/
 
+# Local headless QA screenshots
+qa-shots/
+
+
