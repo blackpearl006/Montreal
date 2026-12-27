@@ -32,8 +32,8 @@ export const CREDIT_SECTIONS: readonly CreditSectionMeta[] = [
   },
   {
     id: 'libraries',
-    titleEn: 'Engines, Controls & References',
-    titleFr: 'Moteurs, contrôles et références',
+    titleEn: 'Engines, Post-Processing & References',
+    titleFr: 'Moteurs, post-traitement et références',
   },
 ];
 
@@ -51,19 +51,21 @@ export function getLicenceUrl(entry: CreditEntry): string | undefined {
 
 /**
  * Structured bilingual credits registry (modeled after boris-bikes/src/credits.js).
- * Keep in sync with README.md ("References, Open Data & Attribution").
+ * Keep strictly in sync with README.md ("References, Open Data & Attribution").
  */
 export const MONTREAL_CREDITS: readonly CreditEntry[] = [
   // --- Open Data & 3D City Models ---
   {
     id: 'montreal-lod2',
     category: 'data',
-    name: 'Maquette numérique 3D (Bâtiments LOD2)',
+    name: 'Maquette numérique 3D (Bâtiments LOD2 CityGML)',
     by: 'Ville de Montréal — Données ouvertes',
     licence: 'CC-BY 4.0',
     url: 'https://donnees.montreal.ca/',
-    changedEn: 'Converted to streamed binary LOD2 geometry chunks with procedural Montreal PBR facades',
-    changedFr: 'Converti en blocs binaires LOD2 diffusés avec façades PBR montréalaises',
+    changedEn:
+      '25,805 real Montréal LOD2 buildings converted into 106 streamed geometry-only chunks (split WallSurface/RoofSurface) shaded with procedural Montreal PBR & 3D interior-mapping facades',
+    changedFr:
+      '25 805 bâtiments LOD2 réels de Montréal convertis en 106 blocs binaires (murs et toits séparés) habillés de façades PBR montréalaises et d’intérieurs 3D',
   },
   {
     id: 'overture-osm',
@@ -83,8 +85,8 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
     licence: 'Open Data',
     licenceUrl: 'https://gbfs.velobixi.com/',
     url: 'https://gbfs.velobixi.com/',
-    changedEn: 'Live dock station locations and real-time classic & E-BIXI bike counts',
-    changedFr: 'Emplacements de stations et disponibilité en temps réel des BIXI classiques et électriques',
+    changedEn: 'Live curb-snapped dock stations and real-time classic & E-BIXI bike availability',
+    changedFr: 'Stations alignées sur les bordures et disponibilité en temps réel des BIXI classiques et électriques',
   },
   {
     id: 'stm-gtfs',
@@ -94,8 +96,8 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
     licence: 'Open Data',
     licenceUrl: 'https://www.stm.info/en/about/developers',
     url: 'https://www.stm.info/',
-    changedEn: 'Metro entrances and line badges for Green, Orange, Yellow, and Blue lines',
-    changedFr: 'Accès au métro et badges des lignes verte, orange, jaune et bleue',
+    changedEn: 'Modernist STM Metro pavilions, glowing M totems, and Green/Orange/Yellow/Blue line badges',
+    changedFr: 'Édicules modernistes du métro STM, totems « M » lumineux et badges des lignes verte, orange, jaune et bleue',
   },
   {
     id: 'open-meteo',
@@ -110,40 +112,66 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
 
   // --- Scanned PBR Surfaces & HDRI Skies ---
   {
-    id: 'polyhaven-pbr',
+    id: 'polyhaven-hdri-skies',
     category: 'textures',
-    name: 'Poly Haven Scanned PBR Materials (10 sets)',
-    by: 'Poly Haven artists (Rob Tuytel, Dimitrios Savva, Amal Kumar & contributors)',
+    name: 'Pure Sky 2K HDRIs & Photographed Sky Domes (5 skies)',
+    by: 'Greg Zaal, Jarod Guest & Sergej Majboroda (Poly Haven)',
+    licence: 'CC0 1.0',
+    url: 'https://polyhaven.com/hdris',
+    changedEn:
+      'kloofendal_48d_partly_cloudy_puresky, kloofendal_38d_partly_cloudy_puresky, kloppenheim_07_puresky, evening_road_01_puresky & overcast_soil_puresky — mood-matched 2K PMREM IBL maps + upper-hemisphere sky domes',
+    changedFr:
+      'kloofendal_48d_partly_cloudy_puresky, kloofendal_38d_partly_cloudy_puresky, kloppenheim_07_puresky, evening_road_01_puresky et overcast_soil_puresky — cartes IBL PMREM 2K par ambiance et dômes de ciel photographiés',
+  },
+  {
+    id: 'polyhaven-roads-sidewalks',
+    category: 'textures',
+    name: 'Road, Sidewalk & Paving PBR Scans (2K/1K)',
+    by: 'Charlotte Baglioni, Dario Barresi, Rob Tuytel & Poly Haven contributors',
     licence: 'CC0 1.0',
     url: 'https://polyhaven.com/textures',
     changedEn:
-      'asphalt_02, cobblestone_floor_04, rocky_trail, concrete_floor_worn_001, leafy_grass, red_brick, rustic_stone_wall_02, bark_brown_02, pine_bark, castle_wall_slates — resized & WebP-compressed for WebGL',
+      'asphalt_01, concrete_pavement, asphalt_02, cobblestone_floor_04, rocky_trail & concrete_floor_worn_001 — progressive 2K desktop / 1K mobile WebP diffuse, normal & roughness maps',
     changedFr:
-      'asphalt_02, cobblestone_floor_04, rocky_trail, concrete_floor_worn_001, leafy_grass, red_brick, rustic_stone_wall_02, bark_brown_02, pine_bark, castle_wall_slates — redimensionnées et compressées en WebP',
+      'asphalt_01, concrete_pavement, asphalt_02, cobblestone_floor_04, rocky_trail et concrete_floor_worn_001 — cartes WebP 2K bureau / 1K mobile (albedo, normales, rugosité)',
   },
   {
-    id: 'polyhaven-hdri',
+    id: 'polyhaven-architecture',
     category: 'textures',
-    name: 'Kloofendal 48d Partly Cloudy (Pure Sky) 1K HDRI',
-    by: 'Greg Zaal & Jarod Guest (Poly Haven)',
+    name: 'Montreal Architectural Masonry & Roof PBR Scans (2K)',
+    by: 'Poly Haven artists',
     licence: 'CC0 1.0',
-    url: 'https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky',
-    changedEn: 'Converted to PMREM environment reflections for Montreal daylight & metallic surfaces',
-    changedFr: 'Converti en réflexions d’environnement PMREM pour le ciel et les surfaces métalliques',
+    url: 'https://polyhaven.com/textures',
+    changedEn:
+      'red_bricks_04, red_brick, stone_block_wall, rustic_stone_wall_02, sandstone_blocks_04, roof_slates_03 & castle_wall_slates — Plateau brick, Old Montreal greystone, Saint-Marc limestone & heritage roofs',
+    changedFr:
+      'red_bricks_04, red_brick, stone_block_wall, rustic_stone_wall_02, sandstone_blocks_04, roof_slates_03 et castle_wall_slates — brique du Plateau, pierre grise du Vieux-Montréal, calcaire et ardoise',
+  },
+  {
+    id: 'polyhaven-nature',
+    category: 'textures',
+    name: 'Park Ground & Tree Bark PBR Scans (2K)',
+    by: 'Poly Haven artists',
+    licence: 'CC0 1.0',
+    url: 'https://polyhaven.com/textures',
+    changedEn:
+      'leafy_grass, forest_leaves_02, park_dirt, bark_brown_02 & pine_bark — Mount Royal & Lachine Canal lawns, autumn leaf litter, Sugar Maple & Eastern White Pine bark',
+    changedFr:
+      'leafy_grass, forest_leaves_02, park_dirt, bark_brown_02 et pine_bark — pelouses du mont Royal et du canal de Lachine, feuilles d’automne, écorces d’érable à sucre et de pin blanc',
   },
 
   // --- 3D Models, Crowds & Motion ---
   {
     id: 'boris-bikes',
     category: 'models',
-    name: 'boris-bikes (Vehicles, Crowd Pipeline & Shaders)',
+    name: 'boris-bikes (Shaders, Trees, Crowds, Vehicles & Wildlife)',
     by: 'terminum-labs/boris-bikes',
     licence: 'MIT',
     url: 'https://github.com/terminum-labs/boris-bikes',
     changedEn:
-      'Baked vehicle decoder & meshes, MakeHuman GPU-skinned crowd pipeline, poses, and credits architecture — adapted for right-hand Montreal traffic',
+      'Ported/adapted for Montréal (zero London data): facade interior-mapping/relief/lived shaders, organic tree growth & foliage mipmaps, ground/water breakup, road anti-tiling & ironwork, photographed sky & shadow texel snapping, 30-bone pose/cycling IK & hero-grip hands, baked vehicle decoder/meshes, sculpted squirrel/pigeon/gull/quadruped lofting, street-furniture detailing & credits layout',
     changedFr:
-      'Décodeur et maillages de véhicules précalculés, pipeline de foules MakeHuman, poses et structure de crédits — adaptés à la conduite à droite montréalaise',
+      'Porté/adapté pour Montréal (aucune donnée londonienne) : shaders de façades/intérieurs 3D, arbres organiques et feuillage, pelouses/eau, routes et regards, dômes de ciel et ombres, squelette 30 os/IK vélo et mains en vue guidon, véhicules précalculés, écureuils/pigeons/goélands/chiens, mobilier urbain et structure de crédits',
   },
   {
     id: 'comrade1280-cars',
@@ -152,8 +180,10 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
     by: 'Comrade1280 (via boris-bikes baked vehicles)',
     licence: 'CC-BY 4.0',
     url: 'https://sketchfab.com/3d-models/20f9af9b8a404d5cb022ac6fe87f21f5',
-    changedEn: 'Saloon, hatchback, and SUV meshes split into paint, glass, trim, and wheels for Montreal streets',
-    changedFr: 'Berline, hayon et VUS découpés en peinture, vitres, garnitures et roues pour les rues de Montréal',
+    changedEn:
+      'Saloon, hatchback, and SUV meshes split into clearcoat paint, panel gaps, tinted glass, machined alloy rims & reactive lamps for right-hand Montreal streets',
+    changedFr:
+      'Berline, hayon et VUS découpés en peinture vernie, joints de carrosserie, vitres teintées, jantes alliage et feux réactifs pour Montréal',
   },
   {
     id: 'makehuman-mpfb2',
@@ -162,18 +192,22 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
     by: 'MakeHuman Community',
     licence: 'CC0 1.0',
     url: 'https://github.com/makehumancommunity/mpfb2',
-    changedEn: 'Realistic adult human proportions, morph targets, and GPU skinning weights for Montreal pedestrians',
-    changedFr: 'Proportions humaines adultes réalistes, cibles de morphing et poids de skinning GPU pour les piétons',
+    changedEn:
+      '51 realistic adult human meshes (50 diverse Montreal pedestrians + player & NPC BIXI cyclists) shaped from body/face morph targets with 1024px atlases and GPU skinning weights',
+    changedFr:
+      '51 maillages humains adultes réalistes (50 piétons montréalais diversifiés + cycliste joueur et cyclistes BIXI) avec cibles morphologiques, textures 1024px et skinning GPU',
   },
   {
     id: '100style-motion',
     category: 'models',
-    name: '100STYLE Locomotion Dataset',
-    by: 'Ian Mason, Sebastian Starke, Taku Komura (2022)',
+    name: '100STYLE Motion Capture Dataset',
+    by: 'Ian Mason, Sebastian Starke, Taku Komura (I3D 2022)',
     licence: 'CC-BY 4.0',
     url: 'https://www.ianmason.com/100style/',
-    changedEn: 'Real-Time Style Modelling of Human Locomotion — stylized walking cycles and gait variations',
-    changedFr: 'Real-Time Style Modelling of Human Locomotion — cycles de marche stylisés et variations d’allure',
+    changedEn:
+      'Real-Time Style Modelling of Human Locomotion — 15 extracted BVH clips (11 walking styles + 4 idles) calibrated to our 30-bone rig with zero-foot-slip IK',
+    changedFr:
+      'Real-Time Style Modelling of Human Locomotion — 15 séquences BVH extraites (11 allures de marche + 4 postures au repos) calibrées sur notre squelette 30 os sans glissement de pied',
   },
   {
     id: 'procedural-animals',
@@ -182,8 +216,8 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
     by: 'Majid Manzarpour',
     licence: 'MIT',
     url: 'https://github.com/majidmanzarpour/threejs-procedural-animals',
-    changedEn: 'Procedural dog sculpting & gait locomotion reference adapted for Montreal park dogs',
-    changedFr: 'Référence de sculpture et locomotion procédurale canine adaptée aux chiens des parcs montréalais',
+    changedEn: 'Procedural dog sculpting & IK locomotion reference for Montreal park dogs',
+    changedFr: 'Référence de sculpture et locomotion procédurale canine pour les chiens des parcs montréalais',
   },
   {
     id: 'mumbai-darshan',
@@ -196,7 +230,7 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
     changedFr: 'Routage Dijkstra sur graphe routier et visite guidée Auto-Ride adaptés aux rues de Montréal',
   },
 
-  // --- Engines, Controls & References ---
+  // --- Engines, Post-Processing & References ---
   {
     id: 'threejs',
     category: 'libraries',
@@ -204,8 +238,18 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
     by: 'Three.js contributors',
     licence: 'MIT',
     url: 'https://threejs.org/',
-    changedEn: 'WebGL 3D rendering engine, instanced crowds, and PBR material pipeline',
-    changedFr: 'Moteur de rendu 3D WebGL, foules instanciées et pipeline de matériaux PBR',
+    changedEn: 'WebGL 3D engine, EffectComposer (UnrealBloom, SMAA, ACESFilmic OutputPass), instancing & PBR pipeline',
+    changedFr: 'Moteur 3D WebGL, EffectComposer (UnrealBloom, SMAA, ACESFilmic OutputPass), instanciation et pipeline PBR',
+  },
+  {
+    id: 'n8ao',
+    category: 'libraries',
+    name: 'N8AO (Real-Time Screen-Space Ambient Occlusion)',
+    by: 'N8python',
+    licence: 'CC0 1.0',
+    url: 'https://github.com/N8python/n8ao',
+    changedEn: 'High-tier desktop half-resolution contact ambient occlusion pass grounding buildings, wheels, curbs & crowds',
+    changedFr: 'Passe d’occlusion ambiante demi-résolution sur ordinateur ancrant bâtiments, roues, trottoirs et piétons',
   },
   {
     id: 'camera-controls',
