@@ -255,6 +255,7 @@ export default function App() {
             place={selectedPlace}
             locale={locale}
             isDark={isDark}
+            viewport={hudViewport}
             onClose={clearSelectedPlace}
             onRideHere={(place) => {
               dispatchRoadNav({
@@ -311,8 +312,24 @@ export default function App() {
               }
               actions={hudActions}
             />
+          </div>
+
+          <div
+            className="flex flex-col gap-2"
+            style={
+              showTouchControls
+                ? undefined
+                : {
+                    paddingBottom: 'max(14px, env(safe-area-inset-bottom))',
+                    paddingLeft: 'max(12px, env(safe-area-inset-left))',
+                    paddingRight: 'max(12px, env(safe-area-inset-right))',
+                  }
+            }
+          >
             <SpeechBubble
               bubble={hud.speechBubble} locale={locale} isDark={isDark}
+              compact={hudViewport.screenClass === 'phone-landscape'}
+              hidden={Boolean(selectedPlace) || anyModalOpen}
               realMontreal={realMontreal}
               unlockedMoments={hud.unlockedMoments} postcardToast={postcardToast}
               isEbike={hud.isEbike} isCruising={hud.isCruising} viewMode={hud.viewMode}
@@ -320,16 +337,6 @@ export default function App() {
               nearbyBixiCount={hud.nearbyBixi?.bikesAvailable}
               nearbyMetroName={hud.nearbyMetro?.name ?? null}
             />
-          </div>
-
-          <div
-            className="flex flex-col gap-2"
-            style={{
-              paddingBottom: 'max(14px, env(safe-area-inset-bottom))',
-              paddingLeft: 'max(12px, env(safe-area-inset-left))',
-              paddingRight: 'max(12px, env(safe-area-inset-right))',
-            }}
-          >
             <ContextToast
               locale={locale} isDark={isDark} isEbike={hud.isEbike}
               useTouchTargets={hudViewport.useTouchTargets}
@@ -343,6 +350,8 @@ export default function App() {
                 locale={locale} isDark={isDark} viewport={hudViewport}
                 speedKmh={hud.speedKmh} cameraAltitudeM={hud.cameraAltitudeM}
                 isEbike={hud.isEbike} isCruising={hud.isCruising}
+                isAutoTourActive={Boolean(activeRoute?.isTour)}
+                onToggleAutoTour={handleToggleAutoTour}
                 realMontreal={realMontreal}
                 viewMode={hud.viewMode} actions={hudActions}
               />

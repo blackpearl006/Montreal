@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { TrafficCone } from 'lucide-react';
+import { ArrowUp, Sparkles, TrafficCone } from 'lucide-react';
 import type { FrenchBubble } from '../../world/montrealSoul';
 import type { CameraMode, Locale, TourMomentId } from '../../world/types';
 import { getTourMoments } from '../../world/types';
@@ -9,6 +9,8 @@ export interface SpeechBubbleProps {
   bubble: FrenchBubble | null;
   locale: Locale;
   isDark: boolean;
+  compact?: boolean;
+  hidden?: boolean;
   realMontreal?: boolean;
   unlockedMoments?: TourMomentId[];
   postcardToast?: string | null;
@@ -21,6 +23,7 @@ export interface SpeechBubbleProps {
 }
 
 const BUBBLE_MIN_COOLDOWN_MS = 2500;
+const BUBBLE_AUTO_DISMISS_MS = 4200;
 const PROXIMITY_DWELL_MS = 400;
 const PROXIMITY_COOLDOWN_MS = 8000;
 
@@ -28,6 +31,8 @@ export const SpeechBubble = memo(function SpeechBubble({
   bubble,
   locale,
   isDark,
+  compact = false,
+  hidden = false,
   realMontreal,
   unlockedMoments,
   postcardToast,
@@ -39,6 +44,7 @@ export const SpeechBubble = memo(function SpeechBubble({
   nearbyMetroName,
 }: SpeechBubbleProps) {
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [visibleBubble, setVisibleBubble] = useState<FrenchBubble | null>(bubble);
 
   const lastBubbleIdRef = useRef<string | null>(null);
   const lastBubbleAtRef = useRef<number>(0);
@@ -50,6 +56,19 @@ export const SpeechBubble = memo(function SpeechBubble({
   const prevViewModeRef = useRef<CameraMode | undefined>(viewMode);
   const lastProximityAtRef = useRef<number>(0);
   const lastProximityKeyRef = useRef<string | null>(null);
+
+  // Auto-dismiss visual caption cleanly so banter / pothole-clear toasts never linger
+  useEffect(() => {
+    if (!bubble) {
+      setVisibleBubble(null);
+      return;
+    }
+    setVisibleBubble(bubble);
+    const timer = window.setTimeout(() => {
+      setVisibleBubble((curr) => (curr?.id === bubble.id ? null : curr));
+    }, BUBBLE_AUTO_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [bubble]);
 
   // Tier 1: Immediate discrete milestones (never per-frame speed/timer ticks)
   useEffect(() => {
@@ -196,6 +215,12 @@ export const SpeechBubble = memo(function SpeechBubble({
   }, [nearbyBixiName, nearbyBixiCount, nearbyMetroName, locale]);
 
   const glassClass = glassSurfaceClass(isDark);
+  const shownBubble = hidden ? null : visibleBubble;
+  const showEnglishGloss =
+    shownBubble &&
+    locale === 'en' &&
+    Boolean(shownBubble.en) &&
+    shownBubble.en.trim() !== shownBubble.fr.trim();
 
   return (
     <>
@@ -204,38 +229,71 @@ export const SpeechBubble = memo(function SpeechBubble({
         {liveAnnouncement}
       </div>
 
-      {/* Subtle friendly Canadian neighbor greeting pill (only shown rarely when waved at) */}
-      {bubble && (
+      {/* Sleek Apple-frosted banter / pothole-hop / bell greeting caption above dock/controls */}
+      {shownBubble && (
         <div
-          key={bubble.id}
-          className="pointer-events-none flex w-full justify-center px-4"
+          key={shownBubble.id}
+          className="pointer-events-none flex w-full justify-center"
+          style={{
+            paddingLeft: 'max(12px, env(safe-area-inset-left))',
+            paddingRight: 'max(12px, env(safe-area-inset-right))',
+          }}
         >
           <div
-            className={`apple-bubble max-w-md rounded-full px-3.5 py-1.5 text-center shadow-lg ${glassClass} ${
-              bubble.speaker === 'cone'
+            data-state="open"
+            className={`apple-bubble rounded-full text-center shadow-lg ${glassClass} ${
+              compact ? 'max-w-[min(86vw,22rem)] px-3 py-1' : 'max-w-[min(92vw,28rem)] px-3.5 py-1.5'
+            } ${
+              shownBubble.speaker === 'cone'
                 ? isDark
                   ? 'ring-1 ring-[#fb923c]/45'
                   : 'ring-1 ring-[#ea580c]/35'
-                : ''
+                : shownBubble.speaker === 'hill'
+                  ? isDark
+                    ? 'ring-1 ring-[#60a5fa]/45'
+                    : 'ring-1 ring-[#0071e3]/35'
+                  : ''
             }`}
           >
-            <div className="text-xs font-medium leading-snug tracking-[-0.01em]">
-              {bubble.speaker === 'cone' ? (
+            <div
+              className={`font-medium leading-snug tracking-[-0.01em] ${
+                compact ? 'text-[11px]' : 'text-xs'
+              }`}
+            >
+              {shownBubble.speaker === 'cone' ? (
                 <TrafficCone
                   className={`mr-1.5 -mt-0.5 inline-block h-3.5 w-3.5 ${
                     isDark ? 'text-[#fb923c]' : 'text-[#ea580c]'
                   }`}
                   aria-hidden="true"
                 />
+              ) : shownBubble.speaker === 'hill' ? (
+                <ArrowUp
+                  className={`mr-1.5 -mt-0.5 inline-block h-3.5 w-3.5 ${
+                    isDark ? 'text-[#60a5fa]' : 'text-[#0071e3]'
+                  }`}
+                  aria-hidden="true"
+                />
+              ) : shownBubble.speaker === 'culture' ? (
+                <Sparkles
+                  className={`mr-1.5 -mt-0.5 inline-block h-3.5 w-3.5 ${
+                    isDark ? 'text-[#60a5fa]' : 'text-[#0071e3]'
+                  }`}
+                  aria-hidden="true"
+                />
+              ) : shownBubble.speaker === 'squirrel' ? (
+                <span className="mr-1.5" aria-hidden="true">🐿️</span>
               ) : (
                 <span className="mr-1.5" aria-hidden="true">👋</span>
               )}
-              {bubble.fr}
-              {locale === 'en' && (
+              <span>{shownBubble.fr}</span>
+              {showEnglishGloss && (
                 <span
-                  className={`ml-1.5 text-[11px] font-normal ${isDark ? 'text-slate-300' : 'text-[#48484a]'}`}
+                  className={`ml-1.5 font-normal ${compact ? 'text-[10px]' : 'text-[11px]'} ${
+                    isDark ? 'text-slate-300' : 'text-[#48484a]'
+                  }`}
                 >
-                  · {bubble.en}
+                  · {shownBubble.en}
                 </span>
               )}
             </div>

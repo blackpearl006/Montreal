@@ -41,6 +41,7 @@ import type { RoadSegmentIndex } from '../world/chunkBuilder';
 import { TerrainHeightSampler, WATER_THRESHOLD_M } from '../world/terrainHeight';
 import { normalizeDiacritics } from '../utils/a11y';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useViewportProfile } from '../hooks/useViewportProfile';
 import { StmLineBadge } from './StmLineBadge';
 
 export interface MapModalProps {
@@ -1529,6 +1530,9 @@ export function MapModal({
     onClose();
   };
 
+  const viewport = useViewportProfile();
+  const isPhoneLandscape = viewport.screenClass === 'phone-landscape';
+
   if (!open || typeof document === 'undefined') return null;
 
   const isFr = locale === 'fr';
@@ -1553,7 +1557,13 @@ export function MapModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/25 p-2 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/25 backdrop-blur-sm sm:items-center"
+      style={{
+        paddingTop: 'max(8px, env(safe-area-inset-top))',
+        paddingBottom: 'max(8px, env(safe-area-inset-bottom))',
+        paddingLeft: 'max(8px, env(safe-area-inset-left))',
+        paddingRight: 'max(8px, env(safe-area-inset-right))',
+      }}
       onClick={onClose}
     >
       <div
@@ -1563,19 +1573,26 @@ export function MapModal({
         aria-labelledby={titleId}
         aria-describedby={descId}
         tabIndex={-1}
-        className={`apple-modal max-h-[90dvh] w-full max-w-4xl overflow-y-auto rounded-[28px] p-4 outline-none sm:p-6 ${
-          isDark ? 'apple-glass-dark' : 'apple-glass'
-        }`}
+        className={`apple-modal max-h-[calc(100dvh-16px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-full max-w-4xl overflow-y-auto rounded-[28px] outline-none thin-scroll ${
+          isPhoneLandscape ? 'p-3' : 'p-4 sm:p-6'
+        } ${isDark ? 'apple-glass-dark' : 'apple-glass'}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div>
-            <h2 id={titleId} className="text-lg font-semibold tracking-[-0.02em] sm:text-xl">
+        <div className={`flex items-center justify-between gap-2 ${isPhoneLandscape ? 'mb-2' : 'mb-3'}`}>
+          <div className="min-w-0">
+            <h2
+              id={titleId}
+              className={`font-semibold tracking-[-0.02em] ${
+                isPhoneLandscape ? 'text-base' : 'text-lg sm:text-xl'
+              }`}
+            >
               {isFr ? 'Explorer Montréal' : 'Explore Montreal'}
             </h2>
             <p
               id={descId}
-              className={`text-xs ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}
+              className={`truncate text-xs ${isPhoneLandscape ? 'hidden sm:block' : ''} ${
+                isDark ? 'text-slate-300' : 'text-[#52525b]'
+              }`}
             >
               {isFr
                 ? 'Glissez, zoomez ou cherchez un café, métro, BIXI ou lieu.'
@@ -1586,20 +1603,26 @@ export function MapModal({
             type="button"
             onClick={onClose}
             aria-label={isFr ? 'Fermer' : 'Close'}
-            className={`apple-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full ${
-              isDark ? 'bg-white/10 hover:bg-white/18' : 'bg-black/6 hover:bg-black/12'
-            }`}
+            className="apple-btn -mr-1 flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full"
           >
-            <X className="h-4 w-4" />
+            <span
+              className={`flex h-9 w-9 items-center justify-center rounded-full ${
+                isDark ? 'bg-white/10 hover:bg-white/18' : 'bg-black/6 hover:bg-black/12'
+              }`}
+            >
+              <X className="h-4 w-4" />
+            </span>
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+        <div className={`grid grid-cols-1 md:grid-cols-12 ${isPhoneLandscape ? 'gap-3' : 'gap-4'}`}>
           {/* LEFT: Zoomable & Pannable Interactive Map */}
           <div className="flex flex-col md:col-span-7">
             <div
               ref={canvasWrapRef}
-              className="relative aspect-[520/420] w-full overflow-hidden rounded-2xl border border-black/12 shadow-inner"
+              className={`relative aspect-[520/420] w-full overflow-hidden rounded-2xl border border-black/12 shadow-inner landscape:max-h-[45dvh] ${
+                isPhoneLandscape ? 'max-h-[45dvh]' : ''
+              }`}
             >
               <canvas
                 ref={canvasRef}
@@ -1619,42 +1642,54 @@ export function MapModal({
                 className="block h-full w-full cursor-grab active:cursor-grabbing"
               />
 
-              {/* Apple Map Zoom & Recenter Controls */}
+              {/* Apple Map Zoom & Recenter Controls (>=44px touch targets) */}
               <div
-                className={`absolute right-2.5 bottom-2.5 flex flex-col gap-1 rounded-2xl p-1 ${
-                  isDark ? 'apple-glass-dark' : 'apple-glass'
-                }`}
+                className={`absolute right-2 bottom-2 flex rounded-2xl p-0.5 ${
+                  isPhoneLandscape ? 'flex-row gap-0.5' : 'flex-col gap-0.5'
+                } ${isDark ? 'apple-glass-dark' : 'apple-glass'}`}
               >
                 <button
                   type="button"
                   onClick={() => handleZoomStep(1.5)}
                   aria-label={isFr ? 'Zoomer' : 'Zoom in'}
-                  className={`apple-btn flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl ${
-                    isDark ? 'hover:bg-white/12' : 'hover:bg-black/8'
-                  }`}
+                  className="apple-btn flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl"
                 >
-                  <Plus className="h-4 w-4" />
+                  <span
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                      isDark ? 'hover:bg-white/12' : 'hover:bg-black/8'
+                    }`}
+                  >
+                    <Plus className="h-4 w-4" />
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleZoomStep(1 / 1.5)}
                   aria-label={isFr ? 'Dézoomer' : 'Zoom out'}
-                  className={`apple-btn flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl ${
-                    isDark ? 'hover:bg-white/12' : 'hover:bg-black/8'
-                  }`}
+                  className="apple-btn flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl"
                 >
-                  <Minus className="h-4 w-4" />
+                  <span
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                      isDark ? 'hover:bg-white/12' : 'hover:bg-black/8'
+                    }`}
+                  >
+                    <Minus className="h-4 w-4" />
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={handleRecenter}
                   aria-label={isFr ? 'Recentrer sur moi' : 'Recenter on rider'}
                   title={isFr ? 'Recentrer' : 'Recenter'}
-                  className={`apple-btn flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl text-[#0071e3] ${
-                    isDark ? 'hover:bg-white/12' : 'hover:bg-black/8'
-                  }`}
+                  className="apple-btn flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl text-[#0071e3]"
                 >
-                  <LocateFixed className="h-4 w-4" />
+                  <span
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                      isDark ? 'hover:bg-white/12' : 'hover:bg-black/8'
+                    }`}
+                  >
+                    <LocateFixed className="h-4 w-4" />
+                  </span>
                 </button>
               </div>
 
@@ -1754,7 +1789,7 @@ export function MapModal({
                     <button
                       type="button"
                       onClick={() => handlePinInspected(inspected)}
-                      className={`apple-btn flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold ${
+                      className={`apple-btn flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-full px-3 text-xs font-semibold ${
                         inspectedIsPinned
                           ? isDark
                             ? 'bg-white/20 text-white'
@@ -1780,7 +1815,7 @@ export function MapModal({
                     type="button"
                     disabled={inspectedIsWater}
                     onClick={() => handleRideInspected(inspected)}
-                    className={`apple-btn flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold ${
+                    className={`apple-btn flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-full px-3 text-xs font-semibold ${
                       inspectedIsWater
                         ? 'cursor-not-allowed opacity-40'
                         : isDark
@@ -1795,7 +1830,7 @@ export function MapModal({
               </div>
             ) : (
               /* Quick 1-Tap Neighborhood Presets when nothing inspected yet */
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-wrap gap-0.5">
                 {MONTREAL_SPOTS.map((spot) => (
                   <button
                     key={spot.id}
@@ -1804,13 +1839,17 @@ export function MapModal({
                       onJumpSpot(spot);
                       onClose();
                     }}
-                    className={`apple-btn cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium ${
-                      isDark
-                        ? 'bg-white/10 text-white hover:bg-white/18'
-                        : 'bg-black/6 text-[#1d1d1f] hover:bg-black/10'
-                    }`}
+                    className="apple-btn inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full px-0.5 text-xs font-medium"
                   >
-                    {isFr ? spot.nameFr : spot.nameEn}
+                    <span
+                      className={`inline-flex h-8 items-center justify-center rounded-full px-3 ${
+                        isDark
+                          ? 'bg-white/10 text-white hover:bg-white/18'
+                          : 'bg-black/6 text-[#1d1d1f] hover:bg-black/10'
+                      }`}
+                    >
+                      {isFr ? spot.nameFr : spot.nameEn}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1819,11 +1858,11 @@ export function MapModal({
 
           {/* RIGHT: Unified Search + Moments + Tour Checklist */}
           <div className="flex flex-col md:col-span-5">
-            {/* Segmented Mode Switcher: Places | Moments | Tour */}
+            {/* Segmented Mode Switcher: Places | Moments | Tour (>=44px targets) */}
             <div
               role="tablist"
               aria-label={isFr ? 'Sections de la carte' : 'Map sections'}
-              className={`mb-2.5 grid grid-cols-3 gap-1 rounded-xl p-1 ${
+              className={`mb-2 grid grid-cols-3 gap-1 rounded-xl p-0.5 ${
                 isDark ? 'bg-white/8' : 'bg-black/6'
               }`}
             >
@@ -1846,22 +1885,30 @@ export function MapModal({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setPanelTab(seg.id)}
-                    className={`apple-btn cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-semibold tabular-nums ${
-                      active
-                        ? 'bg-[#0071e3] text-white shadow-sm'
-                        : isDark
-                          ? 'text-slate-300 hover:bg-white/10'
-                          : 'text-[#52525b] hover:bg-black/6'
-                    }`}
+                    className="apple-btn -my-1 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg px-0.5 text-[11px] font-semibold tabular-nums"
                   >
-                    {isFr ? seg.fr : seg.en}
+                    <span
+                      className={`flex h-8 w-full items-center justify-center rounded-lg px-2 ${
+                        active
+                          ? 'bg-[#0071e3] text-white shadow-sm'
+                          : isDark
+                            ? 'text-slate-300 hover:bg-white/10'
+                            : 'text-[#52525b] hover:bg-black/6'
+                      }`}
+                    >
+                      {isFr ? seg.fr : seg.en}
+                    </span>
                   </button>
                 );
               })}
             </div>
 
             {panelTab === 'moments' ? (
-              <div className="thin-scroll max-h-[260px] space-y-1.5 overflow-y-auto pr-1 sm:max-h-[380px]">
+              <div
+                className={`thin-scroll space-y-1.5 overflow-y-auto pr-1 ${
+                  isPhoneLandscape ? 'max-h-[48dvh]' : 'max-h-[260px] sm:max-h-[380px]'
+                }`}
+              >
                 <p className={`px-1 pb-1 text-[11px] ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
                   {isFr
                     ? 'Scènes emblématiques de Montréal avec lumière, saison et vue idéales.'
@@ -1880,7 +1927,7 @@ export function MapModal({
                       }
                       onClose();
                     }}
-                    className={`apple-btn flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left ${
+                    className={`apple-btn flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left ${
                       isDark
                         ? 'bg-white/[0.06] text-white hover:bg-white/12'
                         : 'bg-black/[0.03] text-[#1d1d1f] hover:bg-black/8'
@@ -1909,7 +1956,11 @@ export function MapModal({
                 ))}
               </div>
             ) : panelTab === 'tour' ? (
-              <div className="thin-scroll max-h-[260px] space-y-1.5 overflow-y-auto pr-1 sm:max-h-[380px]">
+              <div
+                className={`thin-scroll space-y-1.5 overflow-y-auto pr-1 ${
+                  isPhoneLandscape ? 'max-h-[48dvh]' : 'max-h-[260px] sm:max-h-[380px]'
+                }`}
+              >
                 <p className={`px-1 pb-1 text-[11px] ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
                   {isFr
                     ? 'Complétez les 6 étapes du tour montréalais.'
@@ -1954,7 +2005,7 @@ export function MapModal({
                         }
                         onClose();
                       }}
-                      className={`apple-btn flex w-full cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-left ${
+                      className={`apple-btn flex min-h-[44px] w-full cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 text-left ${
                         isDark
                           ? 'bg-white/[0.06] text-white hover:bg-white/12'
                           : 'bg-black/[0.03] text-[#1d1d1f] hover:bg-black/8'
@@ -1990,9 +2041,9 @@ export function MapModal({
               </div>
             ) : (
             <>
-            {/* Search Input */}
+            {/* Search Input (>=16px on mobile to prevent iOS Safari focus auto-zoom) */}
             <div
-              className={`mb-2 flex items-center gap-2 rounded-xl px-3 py-2 text-xs focus-within:ring-2 focus-within:ring-[#0071e3] ${
+              className={`mb-1.5 flex min-h-[44px] items-center gap-2 rounded-xl px-3 py-1.5 focus-within:ring-2 focus-within:ring-[#0071e3] ${
                 isDark ? 'bg-white/8 text-white' : 'bg-black/5 text-[#1d1d1f]'
               }`}
             >
@@ -2012,22 +2063,30 @@ export function MapModal({
                     ? 'Café, métro, lieu, BIXI…'
                     : 'Search café, Metro, landmark, BIXI…'
                 }
-                className="w-full bg-transparent outline-none placeholder:opacity-55"
+                className={`w-full bg-transparent text-[16px] sm:text-xs outline-none placeholder:opacity-55 focus-visible:outline-none focus-visible:shadow-none ${
+                  viewport.isPhone ? '!text-[16px]' : ''
+                }`}
               />
               {query && (
                 <button
                   type="button"
                   onClick={() => setQuery('')}
                   aria-label={isFr ? 'Effacer la recherche' : 'Clear search'}
-                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full opacity-65 hover:opacity-100"
+                  className="-my-2 -mr-2 flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full opacity-75 hover:opacity-100"
                 >
-                  <X className="h-3 w-3" />
+                  <span
+                    className={`flex h-6 w-6 items-center justify-center rounded-full ${
+                      isDark ? 'bg-white/12' : 'bg-black/8'
+                    }`}
+                  >
+                    <X className="h-3 w-3" />
+                  </span>
                 </button>
               )}
             </div>
 
-            {/* Category Filter Tabs */}
-            <div className="thin-scroll mb-2 flex items-center gap-1 overflow-x-auto py-0.5">
+            {/* Category Filter Tabs (>=44px touch targets with sleek visual pills) */}
+            <div className="thin-scroll mb-1 flex items-center overflow-x-auto">
               {tabs.map((t) => {
                 const active = category === t.id;
                 return (
@@ -2038,24 +2097,28 @@ export function MapModal({
                       setCategory(t.id);
                       if (t.id !== 'metro' && t.id !== 'all') setLineFilter(null);
                     }}
-                    className={`apple-btn shrink-0 cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                      active
-                        ? 'bg-[#0071e3] text-white'
-                        : isDark
-                          ? 'bg-white/8 text-slate-200 hover:bg-white/14'
-                          : 'bg-black/6 text-[#1d1d1f] hover:bg-black/10'
-                    }`}
+                    className="apple-btn inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full px-0.5 text-[11px] font-medium"
                   >
-                    {isFr ? t.labelFr : t.labelEn}
+                    <span
+                      className={`inline-flex h-7 items-center justify-center rounded-full px-2.5 ${
+                        active
+                          ? 'bg-[#0071e3] text-white'
+                          : isDark
+                            ? 'bg-white/8 text-slate-200 hover:bg-white/14'
+                            : 'bg-black/6 text-[#1d1d1f] hover:bg-black/10'
+                      }`}
+                    >
+                      {isFr ? t.labelFr : t.labelEn}
+                    </span>
                   </button>
                 );
               })}
             </div>
 
-            {/* STM Metro Line Filter Chips */}
+            {/* STM Metro Line Filter Chips (>=44px touch targets) */}
             {(category === 'all' || category === 'metro') && (
-              <div className="mb-2 flex items-center gap-1.5">
-                <span className={`text-[10px] font-medium ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
+              <div className="mb-1 flex items-center gap-0.5">
+                <span className={`mr-1 text-[10px] font-medium ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
                   {isFr ? 'Ligne :' : 'Line:'}
                 </span>
                 {METRO_LINES_ORDER.map((line) => {
@@ -2066,15 +2129,21 @@ export function MapModal({
                       type="button"
                       aria-pressed={selected}
                       onClick={() => setLineFilter((prev) => (prev === line ? null : line))}
-                      className={`apple-btn flex cursor-pointer items-center rounded-full p-0.5 transition-opacity ${
+                      className={`apple-btn -my-1.5 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full transition-opacity ${
                         selected
-                          ? 'ring-2 ring-[#0071e3] ring-offset-1'
+                          ? 'opacity-100'
                           : lineFilter
                             ? 'opacity-45 hover:opacity-85'
                             : 'opacity-90 hover:opacity-100'
                       }`}
                     >
-                      <StmLineBadge line={line} locale={locale} size="sm" />
+                      <span
+                        className={`flex items-center rounded-full p-0.5 ${
+                          selected ? 'ring-2 ring-[#0071e3] ring-offset-1' : ''
+                        }`}
+                      >
+                        <StmLineBadge line={line} locale={locale} size="sm" />
+                      </span>
                     </button>
                   );
                 })}
@@ -2089,7 +2158,11 @@ export function MapModal({
             </p>
 
             {/* Distance-sorted Unified Results List */}
-            <div className="thin-scroll max-h-[220px] space-y-1 overflow-y-auto pr-1 sm:max-h-[300px]">
+            <div
+              className={`thin-scroll space-y-1 overflow-y-auto pr-1 ${
+                isPhoneLandscape ? 'max-h-[38dvh]' : 'max-h-[220px] sm:max-h-[300px]'
+              }`}
+            >
               {filteredPois.length === 0 ? (
                 <div
                   className={`flex flex-col items-center justify-center rounded-2xl px-4 py-8 text-center text-xs ${
@@ -2113,7 +2186,7 @@ export function MapModal({
                   return (
                     <div
                       key={item.id}
-                      className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
+                      className={`flex items-center justify-between gap-1 rounded-xl px-2 py-1 text-left text-xs transition-colors ${
                         isSelected
                           ? isDark
                             ? 'bg-white/14'
@@ -2137,7 +2210,7 @@ export function MapModal({
                             ),
                           );
                         }}
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                        className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
                       >
                         <span className="shrink-0">{renderPoiIcon(item.kind)}</span>
                         <span className="min-w-0 flex-1">
@@ -2154,15 +2227,15 @@ export function MapModal({
                         </span>
                       </button>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 items-center">
                         {item.lines && (
-                          <span className="flex items-center gap-0.5">
+                          <span className="mr-1 flex items-center gap-0.5">
                             {item.lines.map((l) => (
                               <StmLineBadge key={l} line={l} locale={locale} size="sm" />
                             ))}
                           </span>
                         )}
-                        <span className="text-[10px] opacity-65 tabular-nums">
+                        <span className="mr-0.5 text-[10px] opacity-65 tabular-nums">
                           {formatDistance(item.distanceM)}
                         </span>
                         {onPinWaypoint && (
@@ -2179,17 +2252,21 @@ export function MapModal({
                                   : `Pin ${item.labelEn}`
                             }
                             title={isFr ? 'Épingler comme destination' : 'Pin Waypoint'}
-                            className={`apple-btn flex h-7 w-7 cursor-pointer items-center justify-center rounded-full ${
-                              isPinned
-                                ? isDark
-                                  ? 'bg-white/20 text-white'
-                                  : 'bg-[#1d1d1f] text-white'
-                                : isDark
-                                  ? 'bg-white/10 hover:bg-white/18'
-                                  : 'bg-black/6 hover:bg-black/12'
-                            }`}
+                            className="apple-btn -mx-1 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full"
                           >
-                            <Pin className="h-3 w-3" />
+                            <span
+                              className={`flex h-8 w-8 items-center justify-center rounded-full ${
+                                isPinned
+                                  ? isDark
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-[#1d1d1f] text-white'
+                                  : isDark
+                                    ? 'bg-white/10 hover:bg-white/18'
+                                    : 'bg-black/6 hover:bg-black/12'
+                              }`}
+                            >
+                              <Pin className="h-3.5 w-3.5" />
+                            </span>
                           </button>
                         )}
                         <button
@@ -2199,9 +2276,11 @@ export function MapModal({
                             isFr ? `Rouler vers ${item.labelFr}` : `Ride to ${item.labelEn}`
                           }
                           title={isFr ? 'Rouler ici' : 'Ride Here'}
-                          className="apple-btn flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[#0071e3] text-white"
+                          className="apple-btn -mr-1 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full"
                         >
-                          <Navigation className="h-3 w-3" />
+                          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#0071e3] text-white">
+                            <Navigation className="h-3.5 w-3.5" />
+                          </span>
                         </button>
                       </div>
                     </div>

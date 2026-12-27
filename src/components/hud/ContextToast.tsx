@@ -31,7 +31,10 @@ export const ContextToast = memo(function ContextToast({
     ? 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#60a5fa]'
     : 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0071e3]';
 
-  const ctaHeight = useTouchTargets ? 'min-h-[36px] px-3' : 'px-2.5 py-1';
+  const ctaBtnCls = `apple-btn -my-1.5 -mr-1.5 inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full px-1 ${focusCls}`;
+  const ctaPillCls = `inline-flex items-center justify-center rounded-full bg-[#0071e3] text-[11px] font-semibold text-white shadow-xs ${
+    useTouchTargets ? 'h-8 px-3' : 'h-7 px-2.5'
+  }`;
   const mutedCls = isDark ? 'text-slate-300' : 'text-[#48484a]';
 
   if (!postcardToast && !nearbyBixi && !nearbyMetro) {
@@ -39,7 +42,13 @@ export const ContextToast = memo(function ContextToast({
   }
 
   return (
-    <div className="pointer-events-none flex w-full flex-col items-center gap-2 px-3">
+    <div
+      className="pointer-events-none flex w-full flex-col items-center gap-2"
+      style={{
+        paddingLeft: 'max(12px, env(safe-area-inset-left))',
+        paddingRight: 'max(12px, env(safe-area-inset-right))',
+      }}
+    >
       {/* Postcard Saved Toast */}
       {postcardToast && (
         <div className={`apple-bubble rounded-full px-3.5 py-1.5 text-xs font-medium ${glassClass}`}>
@@ -50,7 +59,7 @@ export const ContextToast = memo(function ContextToast({
       {/* Contextual Live BIXI Dock or STM Metro Action Pill */}
       {nearbyBixi ? (
         <div
-          className={`pointer-events-auto flex max-w-full items-center gap-2.5 rounded-full px-3.5 py-1.5 text-xs ${glassClass}`}
+          className={`pointer-events-auto flex max-w-full items-center gap-2.5 rounded-full py-1.5 pl-3.5 pr-2 text-xs ${glassClass}`}
         >
           <span className="max-w-[160px] truncate font-semibold sm:max-w-[260px]">
             BIXI · {nearbyBixi.name}
@@ -63,20 +72,22 @@ export const ContextToast = memo(function ContextToast({
             type="button"
             onClick={onToggleEbike}
             style={{ touchAction: 'manipulation' }}
-            className={`apple-btn shrink-0 cursor-pointer rounded-full bg-[#0071e3] text-[11px] font-semibold text-white ${ctaHeight} ${focusCls}`}
+            className={ctaBtnCls}
           >
-            {isEbike
-              ? locale === 'fr'
-                ? 'Classique'
-                : 'Classic'
-              : locale === 'fr'
-                ? 'Électrique'
-                : 'E-Bike'}
+            <span className={ctaPillCls}>
+              {isEbike
+                ? locale === 'fr'
+                  ? 'Classique'
+                  : 'Classic'
+                : locale === 'fr'
+                  ? 'Électrique'
+                  : 'E-Bike'}
+            </span>
           </button>
         </div>
       ) : nearbyMetro ? (
         <div
-          className={`pointer-events-auto flex max-w-full items-center gap-2 rounded-full px-3.5 py-1.5 text-xs ${glassClass}`}
+          className={`pointer-events-auto flex max-w-full items-center gap-2 rounded-full py-1.5 pl-3.5 pr-2 text-xs ${glassClass}`}
         >
           <span className="flex shrink-0 items-center gap-1">
             {nearbyMetro.lines.map((line) => (
@@ -90,9 +101,11 @@ export const ContextToast = memo(function ContextToast({
             type="button"
             onClick={onOpenMap}
             style={{ touchAction: 'manipulation' }}
-            className={`apple-btn shrink-0 cursor-pointer rounded-full bg-[#0071e3] text-[11px] font-semibold text-white ${ctaHeight} ${focusCls}`}
+            className={ctaBtnCls}
           >
-            {locale === 'fr' ? 'Changer de quartier' : 'Ride Metro'}
+            <span className={ctaPillCls}>
+              {locale === 'fr' ? 'Changer de quartier' : 'Ride Metro'}
+            </span>
           </button>
         </div>
       ) : null}
