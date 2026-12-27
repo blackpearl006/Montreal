@@ -1,7 +1,23 @@
 import { CAST_MEN } from './castMen';
 import { CAST_WOMEN } from './castWomen';
 
-export type GaitStyle = 'walk' | 'brisk' | 'jog' | 'casual' | 'measured';
+export type GaitStyle =
+  | 'walk'
+  | 'brisk'
+  | 'jog'
+  | 'casual'
+  | 'measured'
+  | 'neutral'
+  | 'neutral_fr'
+  | 'rushed'
+  | 'old'
+  | 'walkingStick'
+  | 'handsInPockets'
+  | 'onPhoneRight'
+  | 'proud'
+  | 'depressed'
+  | 'strutting'
+  | 'elated';
 export type CarryProp = 'cup' | 'phone' | 'bag' | 'none';
 export type CastArchetype = 'ped_woman' | 'ped_man' | 'ped_young' | 'ped_city';
 
