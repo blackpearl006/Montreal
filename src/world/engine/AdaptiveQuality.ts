@@ -4,12 +4,18 @@ export interface QualityBudget {
   tier: QualityTier;
   maxDpr: number;
   shadowsEnabled: boolean;
+  shadowMapSize: number;
   shadowIntervalMs: number;
   shadowFrustumD: number;
   shadowFar: number;
   particleRatio: number;
   trafficCap: number;
   unloadDist: number;
+  /** Desktop high-tier EffectComposer gate (N8AO + UnrealBloom + SMAA + OutputPass). */
+  postProcessing: boolean;
+  aoEnabled: boolean;
+  bloomEnabled: boolean;
+  smaaEnabled: boolean;
 }
 
 export interface AdaptiveQualityOptions {
@@ -139,16 +145,22 @@ export class AdaptiveQuality {
 
   getBudget(): Readonly<QualityBudget> {
     if (this.tier === 'high') {
+      const desktopPost = !this.isMobile;
       return {
         tier: 'high',
         maxDpr: Math.min(this.devicePixelRatio, 1.5),
         shadowsEnabled: true,
-        shadowIntervalMs: 250,
-        shadowFrustumD: 130,
-        shadowFar: 420,
+        shadowMapSize: this.isMobile ? 1024 : 2048,
+        shadowIntervalMs: 200,
+        shadowFrustumD: this.isMobile ? 84 : 78,
+        shadowFar: 520,
         particleRatio: 1.0,
         trafficCap: 22,
         unloadDist: this.isMobile ? 1 : 2,
+        postProcessing: desktopPost,
+        aoEnabled: desktopPost,
+        bloomEnabled: desktopPost,
+        smaaEnabled: desktopPost,
       };
     }
 
@@ -157,12 +169,17 @@ export class AdaptiveQuality {
         tier: 'medium',
         maxDpr: Math.min(this.devicePixelRatio, 1.25),
         shadowsEnabled: true,
-        shadowIntervalMs: 500,
-        shadowFrustumD: 100,
-        shadowFar: 360,
+        shadowMapSize: 1024,
+        shadowIntervalMs: 450,
+        shadowFrustumD: 74,
+        shadowFar: 420,
         particleRatio: 0.6,
         trafficCap: 14,
         unloadDist: 1,
+        postProcessing: false,
+        aoEnabled: false,
+        bloomEnabled: false,
+        smaaEnabled: false,
       };
     }
 
@@ -170,12 +187,17 @@ export class AdaptiveQuality {
       tier: 'low',
       maxDpr: 1.0,
       shadowsEnabled: false,
+      shadowMapSize: 1024,
       shadowIntervalMs: 1000,
-      shadowFrustumD: 80,
-      shadowFar: 280,
+      shadowFrustumD: 65,
+      shadowFar: 320,
       particleRatio: 0.3,
       trafficCap: 8,
       unloadDist: 1,
+      postProcessing: false,
+      aoEnabled: false,
+      bloomEnabled: false,
+      smaaEnabled: false,
     };
   }
 }
