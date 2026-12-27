@@ -100,6 +100,636 @@ function assignBoxUVs(geo: THREE.BufferGeometry, tileSizeM: number): THREE.Buffe
 }
 
 /**
+ * Scale an existing BufferGeometry's UV attribute (for radial domes, spires, and planes)
+ * so standing-seam copper and architectural textures tile cleanly without distortion.
+ */
+function scaleUVs(geo: THREE.BufferGeometry, su: number, sv: number): THREE.BufferGeometry {
+  const uv = geo.attributes.uv as THREE.BufferAttribute | undefined;
+  if (!uv) return geo;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+/**
+ * Deterministic 2D hash noise in [0, 1] for seamless procedural PBR maps.
+ */
+function tileHash(ix: number, iy: number, period: number, seed: number): number {
+  const x = ((ix % period) + period) % period;
+  const y = ((iy % period) + period) % period;
+  let n = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+  n = (n ^ (n >>> 13)) * 1274126177;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+/**
+ * Smooth periodic value noise in [0, 1] for tileable architectural PBR textures.
+ */
+function periodicNoise(u: number, v: number, freq: number, seed: number): number {
+  const fx = u * freq;
+  const fy = v * freq;
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const n00 = tileHash(x0, y0, freq, seed);
+  const n10 = tileHash(x0 + 1, y0, freq, seed);
+  const n01 = tileHash(x0, y0 + 1, freq, seed);
+  const n11 = tileHash(x0 + 1, y0 + 1, freq, seed);
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+/**
+ * Convert a tileable scalar heightfield [0..1] into a crisp tangent-space normal CanvasTexture.
+ */
+function buildHeightToNormalTexture(
+  height: Float32Array,
+  size: number,
+  strength: number,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const mask = size - 1;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1) & mask;
+    const yp = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1) & mask;
+      const xp = (x + 1) & mask;
+      const dx = (height[y * size + xp] - height[y * size + xm]) * strength;
+      const dy = (height[yp * size + x] - height[ym * size + x]) * strength;
+      const invLen = 1 / Math.hypot(-dx, -dy, 1);
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+interface ProceduralPbrSet {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+}
+
+/**
+ * Procedural standing-seam mottled verdigris copper PBR maps (albedo multiplier + normal + roughness)
+ * for Montréal's historic copper domes, church spires & Chalet roof crest.
+ */
+function createCopperPbrMaps(): ProceduralPbrSet | null {
+  if (typeof document === 'undefined') return null;
+  const size = 256;
+  const seamPeriod = 16; // 16 crisp standing-seam ribs per tile
+  const height = new Float32Array(size * size);
+
+  const diffCanvas = document.createElement('canvas');
+  diffCanvas.width = size;
+  diffCanvas.height = size;
+  const diffCtx = diffCanvas.getContext('2d')!;
+  const diffImg = diffCtx.createImageData(size, size);
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const roughCtx = roughCanvas.getContext('2d')!;
+  const roughImg = roughCtx.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const colIdx = Math.floor(x / seamPeriod);
+      const inPan = (x % seamPeriod) / seamPeriod; // 0..1 across each copper sheet pan
+
+      // Raised standing-seam ridge centered near inPan = 0 / 1, gentle oil-canning across pan
+      const distEdge = Math.min(inPan, 1 - inPan);
+      const seamRidge = Math.max(0, 1 - distEdge / 0.14);
+      const seamSharp = seamRidge * seamRidge;
+
+      // Staggered horizontal cross-lock fold seam per pan column
+      const lockY = ((y + (colIdx % 2) * 64) % 128) / 128;
+      const lockDist = Math.min(lockY, 1 - lockY);
+      const lockCrease = Math.max(0, 1 - lockDist / 0.032);
+
+      // Multi-octave organic verdigris oxidation & rainwater streak mottling
+      const nMacro = periodicNoise(u, v, 4, 11);
+      const nMid = periodicNoise(u, v, 12, 29);
+      const nStreak = periodicNoise(u * 2.0, v * 0.5, 16, 47);
+      const nFine = periodicNoise(u, v, 32, 73);
+      const patina = nMacro * 0.45 + nMid * 0.30 + nStreak * 0.15 + nFine * 0.10;
+      const oilCan = Math.sin(inPan * Math.PI) * 0.12;
+
+      height[y * size + x] =
+        0.35 +
+        seamSharp * 0.52 +
+        oilCan -
+        lockCrease * 0.18 +
+        (nMid - 0.5) * 0.09 +
+        (nFine - 0.5) * 0.05;
+
+      // Neutral-bright mottled patina multiplier so verdigris/emerald/Oratory base tints stay true
+      const shadowCrease = 1 - seamRidge * 0.18 - lockCrease * 0.16;
+      const chalkBloom = Math.max(0, patina - 0.52) * 0.36; // Pale oxidized turquoise-sage patches
+      const tarnish = Math.max(0, 0.46 - patina) * 0.32; // Slightly darker bronze-olive wash
+      const r = Math.min(255, Math.max(120, Math.round((224 + chalkBloom * 30 - tarnish * 42) * shadowCrease)));
+      const g = Math.min(255, Math.max(132, Math.round((236 + chalkBloom * 44 - tarnish * 48) * shadowCrease)));
+      const b = Math.min(255, Math.max(126, Math.round((230 + chalkBloom * 40 - tarnish * 56) * shadowCrease)));
+
+      const idx = (y * size + x) * 4;
+      diffImg.data[idx] = r;
+      diffImg.data[idx + 1] = g;
+      diffImg.data[idx + 2] = b;
+      diffImg.data[idx + 3] = 255;
+
+      // Roughness: matte chalky verdigris (~0.76) vs rain-washed/burnished seam ridges (~0.36)
+      const roughVal = Math.min(
+        0.92,
+        Math.max(0.28, 0.52 + (patina - 0.45) * 0.55 - seamSharp * 0.18 + lockCrease * 0.2),
+      );
+      const rv = Math.round(roughVal * 255);
+      roughImg.data[idx] = rv;
+      roughImg.data[idx + 1] = rv;
+      roughImg.data[idx + 2] = rv;
+      roughImg.data[idx + 3] = 255;
+    }
+  }
+
+  diffCtx.putImageData(diffImg, 0, 0);
+  roughCtx.putImageData(roughImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(diffCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = 4;
+
+  const normalMap = buildHeightToNormalTexture(height, size, 3.6);
+  return { map, normalMap, roughnessMap };
+}
+
+/**
+ * Procedural leaded Gothic lancet stained-glass CanvasTexture (dark stone mullions +
+ * jewel ruby, Chartres sapphire, golden amber & emerald glass quarries; warm backlit at night).
+ */
+function createLancetStainedGlassTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Deep dressed-stone surround & spandrel dark frame
+  ctx.fillStyle = '#181c24';
+  ctx.fillRect(0, 0, w, h);
+
+  // Clip to pointed Gothic lancet arch window opening
+  const padX = 20;
+  const archSpringY = 165;
+  const padBot = 16;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(padX, h - padBot);
+  ctx.lineTo(padX, archSpringY);
+  ctx.quadraticCurveTo(padX + 6, 62, w * 0.5, 16);
+  ctx.quadraticCurveTo(w - padX - 6, 62, w - padX, archSpringY);
+  ctx.lineTo(w - padX, h - padBot);
+  ctx.closePath();
+  ctx.clip();
+
+  // Warm radial cathedral interior backlight base
+  const bg = ctx.createLinearGradient(0, 16, 0, h);
+  bg.addColorStop(0, '#2a4cb8');
+  bg.addColorStop(0.32, '#8b2442');
+  bg.addColorStop(0.65, '#1e3e94');
+  bg.addColorStop(1, '#5c1f35');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Leaded jewel-toned diamond & rectangular quarry grid
+  const jewelPalette = [
+    '#b81d38', // ruby crimson
+    '#1f4ec2', // Chartres sapphire
+    '#e39b1e', // golden amber
+    '#2a6de0', // cobalt blue
+    '#d42b48', // bright ruby
+    '#1d7c64', // deep emerald
+    '#f2be42', // honey gold
+    '#6630a8', // royal amethyst
+  ];
+  const cellW = 24;
+  const cellH = 28;
+  for (let row = 0; row < Math.ceil(h / cellH) + 1; row++) {
+    for (let col = 0; col < Math.ceil(w / cellW) + 1; col++) {
+      const cx = col * cellW + (row % 2 === 0 ? 0 : cellW * 0.5);
+      const cy = row * cellH;
+      const seed = (row * 17 + col * 31) % jewelPalette.length;
+      ctx.fillStyle = jewelPalette[seed];
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - cellH * 0.54);
+      ctx.lineTo(cx + cellW * 0.54, cy);
+      ctx.lineTo(cx, cy + cellH * 0.54);
+      ctx.lineTo(cx - cellW * 0.54, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#12151b';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
+  }
+
+  // Jewel-toned central stained-glass narrative medallions in each lancet light
+  const medallionYs = [225, 325, 425];
+  for (let m = 0; m < medallionYs.length; m++) {
+    const my = medallionYs[m];
+    for (const mx of [w * 0.31, w * 0.69]) {
+      const rad = ctx.createRadialGradient(mx, my, 4, mx, my, 26);
+      rad.addColorStop(0, '#ffe48f');
+      rad.addColorStop(0.52, m % 2 === 0 ? '#d92b45' : '#2665db');
+      rad.addColorStop(1, '#182452');
+      ctx.fillStyle = rad;
+      ctx.beginPath();
+      ctx.arc(mx, my, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#14171e';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+    }
+  }
+
+  // Upper Gothic trefoil / rose tracery oculus in the pointed arch head
+  const roseY = 104;
+  const roseR = 40;
+  const rGrad = ctx.createRadialGradient(w * 0.5, roseY, 4, w * 0.5, roseY, roseR);
+  rGrad.addColorStop(0, '#ffea9c');
+  rGrad.addColorStop(0.42, '#e87424');
+  rGrad.addColorStop(0.76, '#c4213d');
+  rGrad.addColorStop(1, '#1d44a8');
+  ctx.fillStyle = rGrad;
+  ctx.beginPath();
+  ctx.arc(w * 0.5, roseY, roseR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Dark stone Gothic tracery mullions, transom bars & twin pointed sub-arches
+  ctx.strokeStyle = '#191d25';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(w * 0.5, roseY, roseR, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 5;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, roseY);
+    ctx.lineTo(w * 0.5 + Math.cos(a) * roseR, roseY + Math.sin(a) * roseR);
+    ctx.stroke();
+  }
+
+  // Central vertical stone mullion + twin pointed sub-arch cusps
+  ctx.fillStyle = '#191d25';
+  ctx.fillRect(w * 0.5 - 7, 152, 14, h - 152);
+  ctx.strokeStyle = '#191d25';
+  ctx.lineWidth = 9;
+  for (const side of [0, 1]) {
+    const x0 = side === 0 ? padX : w * 0.5;
+    const x1 = side === 0 ? w * 0.5 : w - padX;
+    const xm = (x0 + x1) * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(x0, 210);
+    ctx.quadraticCurveTo(x0 + 4, 174, xm, 156);
+    ctx.quadraticCurveTo(x1 - 4, 174, x1, 210);
+    ctx.stroke();
+  }
+
+  // Horizontal iron saddle/transom bars
+  ctx.fillStyle = '#151920';
+  for (const ty of [275, 375, 465]) {
+    ctx.fillRect(padX, ty - 4, w - padX * 2, 8);
+  }
+  ctx.restore();
+
+  // Crisp outer Gothic stone arch molding frame
+  ctx.strokeStyle = '#252a33';
+  ctx.lineWidth = 12;
+  ctx.beginPath();
+  ctx.moveTo(padX, h - padBot);
+  ctx.lineTo(padX, archSpringY);
+  ctx.quadraticCurveTo(padX + 6, 62, w * 0.5, 16);
+  ctx.quadraticCurveTo(w - padX - 6, 62, w - padX, archSpringY);
+  ctx.lineTo(w - padX, h - padBot);
+  ctx.closePath();
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Procedural carved dark-oak Gothic double doors CanvasTexture for Notre-Dame Basilica portals.
+ */
+function createDarkOakDoorTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Rich weathered dark walnut/oak timber base
+  const woodGrad = ctx.createLinearGradient(0, 0, w, 0);
+  woodGrad.addColorStop(0, '#2a1c13');
+  woodGrad.addColorStop(0.5, '#3b271a');
+  woodGrad.addColorStop(1, '#261911');
+  ctx.fillStyle = woodGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle vertical oak planks & timber grain
+  for (let x = 0; x < w; x += 16) {
+    ctx.fillStyle = x % 32 === 0 ? 'rgba(18, 10, 6, 0.28)' : 'rgba(92, 62, 42, 0.14)';
+    ctx.fillRect(x, 0, 2, h);
+    for (let g = 0; g < 6; g++) {
+      ctx.fillStyle = 'rgba(20, 12, 7, 0.12)';
+      ctx.fillRect(x + ((g * 5) % 14), 0, 1, h);
+    }
+  }
+
+  // Deep central double-door astragal split + recessed Gothic carved leaf panels
+  ctx.fillStyle = '#140c08';
+  ctx.fillRect(w * 0.5 - 4, 0, 8, h);
+
+  for (const side of [0, 1]) {
+    const px = side === 0 ? 18 : w * 0.5 + 14;
+    const pw = w * 0.5 - 32;
+    // Upper pointed Gothic blind-tracery panel
+    ctx.strokeStyle = '#180f0a';
+    ctx.lineWidth = 6;
+    ctx.fillStyle = '#241710';
+    ctx.beginPath();
+    ctx.moveTo(px, 278);
+    ctx.lineTo(px, 118);
+    ctx.quadraticCurveTo(px + 6, 70, px + pw * 0.5, 42);
+    ctx.quadraticCurveTo(px + pw - 6, 70, px + pw, 118);
+    ctx.lineTo(px + pw, 278);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner bevel gold/bronze highlight line
+    ctx.strokeStyle = 'rgba(128, 92, 58, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Lower carved oak linenfold panel
+    ctx.fillStyle = '#21150e';
+    ctx.fillRect(px, 310, pw, 168);
+    ctx.strokeStyle = '#150d08';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(px, 310, pw, 168);
+
+    // Forged dark wrought-iron fleur-de-lis hinge straps
+    ctx.fillStyle = '#111419';
+    for (const hy of [146, 360, 444]) {
+      const sx = side === 0 ? 4 : w * 0.5 + 4;
+      ctx.fillRect(sx, hy - 5, pw * 0.85, 10);
+      ctx.beginPath();
+      ctx.arc(sx + (side === 0 ? pw * 0.85 : 0), hy, 9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Aged bronze ring pull handle near center meeting stile
+    const hx = side === 0 ? w * 0.5 - 20 : w * 0.5 + 20;
+    ctx.strokeStyle = '#a88446';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(hx, 305, 9, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Procedural Montreal limestone flagstone / ashlar paver PBR maps for Kondiaronk Belvedere
+ * plaza and the extended Chalet du Mont-Royal esplanade.
+ */
+function createLimestonePaverPbrMaps(): ProceduralPbrSet | null {
+  if (typeof document === 'undefined') return null;
+  const size = 256;
+  const height = new Float32Array(size * size);
+
+  const diffCanvas = document.createElement('canvas');
+  diffCanvas.width = size;
+  diffCanvas.height = size;
+  const diffCtx = diffCanvas.getContext('2d')!;
+  const diffImg = diffCtx.createImageData(size, size);
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const roughCtx = roughCanvas.getContext('2d')!;
+  const roughImg = roughCtx.createImageData(size, size);
+
+  const rows = 8; // 8 courses per tile
+  const rowH = size / rows;
+
+  for (let y = 0; y < size; y++) {
+    const rowIdx = Math.floor(y / rowH);
+    const inRow = (y % rowH) / rowH;
+    const cols = rowIdx % 2 === 0 ? 4 : 5; // Alternating ashlar flagstone proportions
+    const colW = size / cols;
+    const xOffset = (rowIdx * 37) % size;
+
+    for (let x = 0; x < size; x++) {
+      const sx = (x + xOffset) % size;
+      const colIdx = Math.floor(sx / colW);
+      const inCol = (sx % colW) / colW;
+
+      const u = x / size;
+      const v = y / size;
+
+      // Crisp chamfered ashlar mortar groove along slab edges
+      const dEdgeY = Math.min(inRow, 1 - inRow) * rowH;
+      const dEdgeX = Math.min(inCol, 1 - inCol) * colW;
+      const dEdge = Math.min(dEdgeX, dEdgeY);
+      const isJoint = dEdge < 1.8;
+      const bevel = Math.min(1, Math.max(0, (dEdge - 1.2) / 2.2));
+
+      // Per-flagstone warm-cool Montreal limestone tone variation
+      const stoneSeed = tileHash(colIdx, rowIdx, 16, 101);
+      const grain = periodicNoise(u, v, 16, 53) * 0.6 + periodicNoise(u, v, 32, 89) * 0.4;
+      const speck = periodicNoise(u, v, 64, 131);
+
+      height[y * size + x] =
+        (isJoint ? 0.12 : 0.45 + bevel * 0.35) + (grain - 0.5) * 0.14 + (speck - 0.5) * 0.06;
+
+      // Buff-grey dressed Montreal limestone flagstones (#c6bfb2 .. #dcd6c9)
+      const baseLum = isJoint
+        ? 138 + grain * 16
+        : 196 + (stoneSeed - 0.5) * 28 + (grain - 0.5) * 18 + (bevel - 1) * 18;
+      const warmTint = (stoneSeed - 0.45) * 9;
+      const idx = (y * size + x) * 4;
+      diffImg.data[idx] = Math.min(255, Math.max(95, Math.round(baseLum + 6 + warmTint)));
+      diffImg.data[idx + 1] = Math.min(255, Math.max(95, Math.round(baseLum + 2 + warmTint * 0.5)));
+      diffImg.data[idx + 2] = Math.min(255, Math.max(90, Math.round(baseLum - 6 - warmTint * 0.4)));
+      diffImg.data[idx + 3] = 255;
+
+      const rough = isJoint ? 0.94 : Math.min(0.88, Math.max(0.62, 0.72 + (grain - 0.5) * 0.18));
+      const rv = Math.round(rough * 255);
+      roughImg.data[idx] = rv;
+      roughImg.data[idx + 1] = rv;
+      roughImg.data[idx + 2] = rv;
+      roughImg.data[idx + 3] = 255;
+    }
+  }
+
+  diffCtx.putImageData(diffImg, 0, 0);
+  roughCtx.putImageData(roughImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(diffCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = 4;
+
+  const normalMap = buildHeightToNormalTexture(height, size, 2.8);
+  return { map, normalMap, roughnessMap };
+}
+
+/**
+ * Procedural Habitat 67 cooler weathered taupe-grey precast concrete (#b8b0a3)
+ * with architectural formwork panel seams, recessed tie-rod cones & rain-wash streaks.
+ */
+function createPrecastConcretePbrMaps(): ProceduralPbrSet | null {
+  if (typeof document === 'undefined') return null;
+  const size = 256;
+  const height = new Float32Array(size * size);
+
+  const diffCanvas = document.createElement('canvas');
+  diffCanvas.width = size;
+  diffCanvas.height = size;
+  const diffCtx = diffCanvas.getContext('2d')!;
+  const diffImg = diffCtx.createImageData(size, size);
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const roughCtx = roughCanvas.getContext('2d')!;
+  const roughImg = roughCtx.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    // Horizontal formwork lift joints every 64px (4 panels high)
+    const inH = (y % 64) / 64;
+    const hDist = Math.min(inH, 1 - inH) * 64;
+    const hSeam = Math.max(0, 1 - hDist / 1.8);
+    // Subtle vertical weathering rain wash just below horizontal reveals
+    const streakFade = Math.exp(-inH * 4.5);
+
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      // Vertical precast panel seam every 128px
+      const inV = (x % 128) / 128;
+      const vDist = Math.min(inV, 1 - inV) * 128;
+      const vSeam = Math.max(0, 1 - vDist / 1.6);
+
+      // Recessed Brutalist formwork tie-rod cone holes (grid at x = 32, 96, 160, 224; y = 32, 96, 160, 224)
+      const tx = ((x + 32) % 64) - 32;
+      const ty = ((y + 32) % 64) - 32;
+      const tieDist = Math.hypot(tx, ty);
+      const tieHole = tieDist < 3.4 ? 1 - tieDist / 3.4 : 0;
+
+      const nMacro = periodicNoise(u, v, 4, 211);
+      const nStreak = periodicNoise(u * 3.0, v * 0.5, 16, 223);
+      const nAgg = periodicNoise(u, v, 32, 239) * 0.6 + periodicNoise(u, v, 64, 251) * 0.4;
+
+      const rainWash = streakFade * nStreak * 0.14;
+      height[y * size + x] =
+        0.52 -
+        hSeam * 0.30 -
+        vSeam * 0.24 -
+        tieHole * 0.36 +
+        (nAgg - 0.5) * 0.14 +
+        (nMacro - 0.5) * 0.08;
+
+      // Cooler weathered taupe-grey concrete base (#b8b0a3 = rgb(184, 176, 163))
+      const tone = 1 + (nMacro - 0.5) * 0.11 + (nAgg - 0.5) * 0.09 - rainWash - hSeam * 0.16 - vSeam * 0.13 - tieHole * 0.26;
+      const idx = (y * size + x) * 4;
+      diffImg.data[idx] = Math.min(255, Math.max(92, Math.round(184 * tone)));
+      diffImg.data[idx + 1] = Math.min(255, Math.max(90, Math.round(176 * tone)));
+      diffImg.data[idx + 2] = Math.min(255, Math.max(85, Math.round(163 * tone)));
+      diffImg.data[idx + 3] = 255;
+
+      const rough = Math.min(
+        0.96,
+        Math.max(0.70, 0.84 + (nAgg - 0.5) * 0.16 + hSeam * 0.09 + tieHole * 0.10 - rainWash * 0.2),
+      );
+      const rv = Math.round(rough * 255);
+      roughImg.data[idx] = rv;
+      roughImg.data[idx + 1] = rv;
+      roughImg.data[idx + 2] = rv;
+      roughImg.data[idx + 3] = 255;
+    }
+  }
+
+  diffCtx.putImageData(diffImg, 0, 0);
+  roughCtx.putImageData(roughImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(diffCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = 4;
+
+  const normalMap = buildHeightToNormalTexture(height, size, 3.0);
+  return { map, normalMap, roughnessMap };
+}
+
+/**
  * Merge multiple BufferGeometries with per-part solid vertex colors into a single draw call.
  * Disposes every input geometry after copying so callers never leak transient buffers.
  */
@@ -282,10 +912,10 @@ function createClockFaceTexture(artDeco: boolean): THREE.CanvasTexture {
 }
 
 /**
- * Render a glowing neo-Gothic stained-glass rose window CanvasTexture.
+ * Render a crisp 512px leaded neo-Gothic stained-glass rose window CanvasTexture.
  */
 function createRoseWindowTexture(): THREE.CanvasTexture {
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -293,43 +923,81 @@ function createRoseWindowTexture(): THREE.CanvasTexture {
   const c = size / 2;
 
   ctx.clearRect(0, 0, size, size);
-  const bg = ctx.createRadialGradient(c, c, 6, c, c, c - 8);
-  bg.addColorStop(0, '#ffe899');
-  bg.addColorStop(0.35, '#e86f2c');
-  bg.addColorStop(0.68, '#2b55c7');
-  bg.addColorStop(1, '#1d2d6b');
+  const bg = ctx.createRadialGradient(c, c, 12, c, c, c - 14);
+  bg.addColorStop(0, '#fff0b2');
+  bg.addColorStop(0.26, '#e67824');
+  bg.addColorStop(0.58, '#b81d3b');
+  bg.addColorStop(0.84, '#1e46b8');
+  bg.addColorStop(1, '#152357');
   ctx.fillStyle = bg;
   ctx.beginPath();
-  ctx.arc(c, c, c - 8, 0, Math.PI * 2);
+  ctx.arc(c, c, c - 14, 0, Math.PI * 2);
   ctx.fill();
 
-  // 12 stained-glass petals
-  const palette = ['#ffb732', '#e84158', '#3395ff', '#f5d469', '#8a4fff', '#2dc7a6'];
+  // 12 outer stained-glass Gothic lancet petals + 12 inner jewel medallions
+  const palette = ['#b81e3b', '#1e4ec4', '#e8a220', '#2b6de0', '#d42c49', '#1e8569', '#f2bf40', '#6d35b0'];
   for (let i = 0; i < 12; i++) {
     const a0 = (i / 12) * Math.PI * 2;
-    const a1 = ((i + 0.82) / 12) * Math.PI * 2;
+    const a1 = ((i + 0.86) / 12) * Math.PI * 2;
     ctx.fillStyle = palette[i % palette.length];
     ctx.beginPath();
     ctx.moveTo(c, c);
-    ctx.arc(c, c, c - 20, a0, a1);
+    ctx.arc(c, c, c - 26, a0, a1);
     ctx.closePath();
     ctx.fill();
+
+    // Jewel outer trefoil oculus in each petal
+    const am = (a0 + a1) * 0.5;
+    const ox = c + Math.cos(am) * (c * 0.72);
+    const oy = c + Math.sin(am) * (c * 0.72);
+    ctx.fillStyle = palette[(i + 2) % palette.length];
+    ctx.beginPath();
+    ctx.arc(ox, oy, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#161a22';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    // Inner amber/ruby rosette pearl
+    const ix = c + Math.cos(am) * (c * 0.42);
+    const iy = c + Math.sin(am) * (c * 0.42);
+    ctx.fillStyle = i % 2 === 0 ? '#ffc746' : '#df2e4c';
+    ctx.beginPath();
+    ctx.arc(ix, iy, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#161a22';
+    ctx.lineWidth = 4;
+    ctx.stroke();
   }
 
-  // Dark Gothic stone tracery spokes & concentric rings
-  ctx.strokeStyle = '#1f232b';
-  ctx.lineWidth = 6;
-  for (const r of [c - 10, c * 0.62, c * 0.28]) {
+  // Dark Gothic stone tracery spokes, lead cames & concentric molded rings
+  ctx.strokeStyle = '#191d25';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 16, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 9;
+  for (const r of [c * 0.84, c * 0.58, c * 0.28]) {
     ctx.beginPath();
     ctx.arc(c, c, r, 0, Math.PI * 2);
     ctx.stroke();
   }
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 7;
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
     ctx.beginPath();
     ctx.moveTo(c, c);
-    ctx.lineTo(c + Math.cos(a) * (c - 10), c + Math.sin(a) * (c - 10));
+    ctx.lineTo(c + Math.cos(a) * (c - 16), c + Math.sin(a) * (c - 16));
+    ctx.stroke();
+  }
+  // Fine secondary radial lead cames
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 24; i++) {
+    const a = ((i + 0.5) / 24) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * (c * 0.28), c + Math.sin(a) * (c * 0.28));
+    ctx.lineTo(c + Math.cos(a) * (c - 16), c + Math.sin(a) * (c - 16));
     ctx.stroke();
   }
 
@@ -457,10 +1125,14 @@ export class MontrealLandmarks {
   private pvmHubMat!: THREE.MeshStandardMaterial;
   private readonly pvmBeamMat: THREE.MeshBasicMaterial;
   private readonly crossMat: THREE.MeshStandardMaterial;
+  private crossHaloMat: THREE.SpriteMaterial | null = null;
+  private crossHaloSprite: THREE.Sprite | null = null;
+  private readonly copperPbr: ProceduralPbrSet | null;
   private readonly fiveRosesMat: THREE.MeshBasicMaterial;
   private readonly oratoryLanternMat: THREE.MeshStandardMaterial;
   private readonly oratoryHillMat: THREE.MeshStandardMaterial;
   private readonly canalParkMat: THREE.MeshStandardMaterial;
+  private habitatGrassMat: THREE.MeshStandardMaterial | null = null;
   private readonly bridgeLedMat: THREE.MeshBasicMaterial;
   private habitatWinMat: THREE.MeshStandardMaterial | null = null;
   private readonly canalWaterMat: THREE.MeshPhysicalMaterial;
@@ -478,6 +1150,13 @@ export class MontrealLandmarks {
     base: number;
     boost: number;
   }> = [];
+  private readonly fineDetailGroups: Array<{
+    obj: THREE.Object3D;
+    x: number;
+    z: number;
+    maxDistSq: number;
+  }> = [];
+  private canalBoatsGroup: THREE.Group | null = null;
   private readonly canalBoats: CanalBoatState[] = [];
   private readonly boatInstMeshes: THREE.InstancedMesh[] = [];
   private readonly boatDummy = new THREE.Object3D();
@@ -493,6 +1172,8 @@ export class MontrealLandmarks {
   private static readonly ORATORY_HILL_SNOW = new THREE.Color(0xeef3f7);
   private static readonly CANAL_PARK_GREEN = new THREE.Color(0x66a35e);
   private static readonly CANAL_PARK_SNOW = new THREE.Color(0xebf1f6);
+  private static readonly HABITAT_GRASS_GREEN = new THREE.Color(0x557f44);
+  private static readonly HABITAT_GRASS_SNOW = new THREE.Color(0xe9eff5);
   private static readonly CANAL_WATER_DAY = new THREE.Color(0x14709e);
   private static readonly CANAL_WATER_NIGHT = new THREE.Color(0x0d3049);
   private static readonly CANAL_WATER_EMISSIVE_DAY = new THREE.Color(0x0d5478);
@@ -501,6 +1182,15 @@ export class MontrealLandmarks {
 
   constructor(terrain: TerrainSampler) {
     this.terrain = terrain;
+
+    this.copperPbr = createCopperPbrMaps();
+    if (this.copperPbr) {
+      this.disposables.push(
+        this.copperPbr.map,
+        this.copperPbr.normalMap,
+        this.copperPbr.roughnessMap,
+      );
+    }
 
     this.pvmBeamMat = new THREE.MeshBasicMaterial({
       color: 0xf8fbff,
@@ -511,11 +1201,13 @@ export class MontrealLandmarks {
       side: THREE.DoubleSide,
     });
 
+    // Mount Royal Cross twilight-gated LED luminaire material (crisp brushed housing in daylight, glowing warmly at dusk/night!)
     this.crossMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0xfff3cc,
-      emissiveIntensity: 0.95,
-      roughness: 0.25,
+      color: 0xe4e9ef,
+      emissive: 0xfff1c4,
+      emissiveIntensity: 0.0,
+      roughness: 0.3,
+      metalness: 0.45,
     });
 
     this.fiveRosesMat = new THREE.MeshBasicMaterial({
@@ -578,19 +1270,26 @@ export class MontrealLandmarks {
       roughness: 0.25,
     });
 
+    const lancetTex = createLancetStainedGlassTexture();
+    if (lancetTex) this.disposables.push(lancetTex);
     this.stainedGlassMat = new THREE.MeshStandardMaterial({
-      color: 0xf4c977,
-      emissive: 0xff9f38,
-      emissiveIntensity: 0.25,
-      roughness: 0.3,
-      metalness: 0.1,
+      ...(lancetTex ? { map: lancetTex, emissiveMap: lancetTex } : {}),
+      color: lancetTex ? 0xe4e0d8 : 0xf4c977,
+      emissive: 0xffd28a,
+      emissiveIntensity: 0.22,
+      roughness: 0.22,
+      metalness: 0.14,
+      envMapIntensity: 1.05,
     });
 
+    // Warm recessed sanctuary tympanum / transom leaded glow above Notre-Dame's dark-oak doors
     this.notreDamePortalMat = new THREE.MeshStandardMaterial({
-      color: 0x2b5ce0,
-      emissive: 0x3b7bff,
-      emissiveIntensity: 0.32,
-      roughness: 0.28,
+      ...(lancetTex ? { map: lancetTex, emissiveMap: lancetTex } : {}),
+      color: lancetTex ? 0xd2c8b6 : 0x5c4a32,
+      emissive: 0xffc66e,
+      emissiveIntensity: 0.14,
+      roughness: 0.26,
+      metalness: 0.12,
     });
 
     this.clockGlowMat = new THREE.MeshStandardMaterial({
@@ -734,7 +1433,51 @@ export class MontrealLandmarks {
       }),
     );
 
-    // 3. Shared Montreal dressed greystone & limestone masonry across Canal walls, Churches, Marché Bonsecours & Oratory
+    // 3. Habitat 67 sloped grassy embankment (world-space 12m UVs baked on embankmentGeo -> repeat 1x1)
+    if (this.habitatGrassMat) {
+      const habGrass = this.habitatGrassMat;
+      this.disposables.push(
+        loadPbrMaps('grass', {
+          repeatX: 1,
+          repeatY: 1,
+          onDiffLoad: (tex) => {
+            if (this.landmarksDisposed || !tex.image) return;
+            const turf = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
+              repeatX: 1,
+              repeatY: 1,
+              targetMean: 0.86,
+              contrast: 0.84,
+              chromaKeep: 0.24,
+              greenBias: 5,
+            });
+            if (turf) {
+              this.disposables.push(turf);
+              habGrass.map = turf;
+            } else {
+              habGrass.map = tex;
+            }
+            habGrass.needsUpdate = true;
+          },
+          onNorLoad: (tex) => {
+            if (this.landmarksDisposed) return;
+            habGrass.normalMap = tex;
+            const t = Math.max(0, Math.min(1, this.currentSnowFactor * 0.85));
+            const ns = 0.56 * (1 - t * 0.62);
+            habGrass.normalScale.set(ns, ns);
+            habGrass.needsUpdate = true;
+          },
+          onRoughLoad: (tex) => {
+            if (this.landmarksDisposed) return;
+            habGrass.roughnessMap = tex;
+            habGrass.roughness = 1.0;
+            habGrass.envMapIntensity = 0.26;
+            habGrass.needsUpdate = true;
+          },
+        }),
+      );
+    }
+
+    // 4. Shared Montreal dressed greystone & limestone masonry across Canal walls, Churches, Marché Bonsecours & Oratory
     if (this.stonePbrTargets.length > 0) {
       this.disposables.push(
         loadPbrMaps('stone', {
@@ -807,8 +1550,35 @@ export class MontrealLandmarks {
   }
 
   /**
-   * 1. Illuminated Mount Royal Cross at the real summit (45.5089, -73.5878 -> -1544.8, -433.4, 209.6m)
-   * Framed straight down Avenue McGill College!
+   * Register a fine close-range sub-prop group to be culled beyond `maxDistM` (default 900 m)
+   * while preserving skyline icons, church spires, Cross & silhouette structures at all distances.
+   */
+  private registerFineDetail(obj: THREE.Object3D, wx: number, wz: number, maxDistM = 900): void {
+    this.fineDetailGroups.push({
+      obj,
+      x: wx,
+      z: wz,
+      maxDistSq: maxDistM * maxDistM,
+    });
+  }
+
+  /**
+   * Apply the shared procedural standing-seam mottled verdigris copper PBR maps to a copper material.
+   */
+  private applyCopperPbr(mat: THREE.MeshStandardMaterial, normalScale = 0.72): void {
+    if (!this.copperPbr) return;
+    mat.map = this.copperPbr.map;
+    mat.normalMap = this.copperPbr.normalMap;
+    mat.normalScale.set(normalScale, normalScale);
+    mat.roughnessMap = this.copperPbr.roughnessMap;
+    mat.roughness = 0.96;
+    mat.envMapIntensity = 1.15;
+  }
+
+  /**
+   * 1. Mount Royal Cross at the real summit (45.5089, -73.5878 -> -1544.8, -433.4, 209.25 m)
+   * Open-lattice galvanized steel truss (4 corner chords + X-bracing) on a grounded concrete pad,
+   * with twilight-gated LEDs (crisp architectural steel in daylight, glowing warmly at dusk/night!).
    */
   private buildMountRoyalCross(): void {
     const cx = -1544.8;
@@ -816,18 +1586,186 @@ export class MontrealLandmarks {
     const cy = this.terrain.getHeight(cx, cz);
 
     const grp = new THREE.Group();
+    grp.name = 'mount-royal-cross';
     grp.position.set(cx, cy, cz);
     grp.rotation.y = 1.04;
 
-    const mastGeo = new THREE.BoxGeometry(2.8, 38, 2.8);
-    const armGeo = new THREE.BoxGeometry(15.5, 2.8, 2.8);
-    const mast = new THREE.Mesh(mastGeo, this.crossMat);
-    mast.position.y = 19;
-    const arm = new THREE.Mesh(armGeo, this.crossMat);
-    arm.position.y = 29;
-    grp.add(mast, arm);
+    // Grounded stepped concrete foundation pad extending -3.6 m into summit rock so zero float
+    const padParts: THREE.BufferGeometry[] = [];
+    const padFoot = new THREE.BoxGeometry(6.8, 5.2, 6.8);
+    padFoot.translate(0, -1.0, 0); // Spans y = -3.6..+1.6 m
+    padParts.push(padFoot);
+    const padPlinth = new THREE.BoxGeometry(4.6, 0.9, 4.6);
+    padPlinth.translate(0, 1.85, 0); // Spans y = +1.4..+2.3 m
+    padParts.push(padPlinth);
+    const padGeo = assignBoxUVs(mergeGeometries(padParts), 3.0);
+    const padMat = new THREE.MeshStandardMaterial({
+      color: 0xbab6ae,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+    this.stonePbrTargets.push({ mat: padMat, normalScale: 0.35 });
+    const padMesh = new THREE.Mesh(padGeo, padMat);
+    padMesh.receiveShadow = true;
+    grp.add(padMesh);
 
-    // Subtle warm beacon halo sprite visible down Avenue McGill College
+    // Open-lattice galvanized steel truss superstructure (mast y = 2.0..38.0 m, arm x = -7.8..+7.8 m at y = 27.6..30.2 m)
+    const steelParts: THREE.BufferGeometry[] = [];
+    const ledParts: THREE.BufferGeometry[] = [];
+
+    const hw = 1.32; // Half-width of square mast truss (2.64 m × 2.64 m)
+    const y0 = 2.0;
+    const yTop = 38.0;
+    const mastBays = 12;
+    const bayH = (yTop - y0) / mastBays; // 3.0 m per bay
+
+    // 4 continuous vertical corner angle chords + flared base anchor gussets
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        steelParts.push(
+          makeBeam(
+            new THREE.Vector3(sx * hw, y0, sz * hw),
+            new THREE.Vector3(sx * hw, yTop, sz * hw),
+            0.24,
+            0.24,
+          ),
+        );
+        // Anchored base gusset knee bracing onto concrete plinth
+        steelParts.push(
+          makeBeam(
+            new THREE.Vector3(sx * (hw + 0.65), y0 + 0.1, sz * (hw + 0.65)),
+            new THREE.Vector3(sx * hw, y0 + 2.4, sz * hw),
+            0.18,
+            0.18,
+          ),
+        );
+      }
+    }
+
+    // Mast horizontal tie rings + full X-bracing diagonals on all 4 faces
+    const corners = [
+      [-hw, -hw],
+      [hw, -hw],
+      [hw, hw],
+      [-hw, hw],
+    ] as const;
+
+    for (let b = 0; b <= mastBays; b++) {
+      const y = y0 + b * bayH;
+      for (let f = 0; f < 4; f++) {
+        const [xA, zA] = corners[f];
+        const [xB, zB] = corners[(f + 1) % 4];
+        steelParts.push(
+          makeBeam(new THREE.Vector3(xA, y, zA), new THREE.Vector3(xB, y, zB), 0.16, 0.16),
+        );
+      }
+      if (b < mastBays) {
+        const yNext = y0 + (b + 1) * bayH;
+        for (let f = 0; f < 4; f++) {
+          const [xA, zA] = corners[f];
+          const [xB, zB] = corners[(f + 1) % 4];
+          steelParts.push(
+            makeBeam(new THREE.Vector3(xA, y, zA), new THREE.Vector3(xB, yNext, zB), 0.12, 0.12),
+            makeBeam(new THREE.Vector3(xB, y, zB), new THREE.Vector3(xA, yNext, zA), 0.12, 0.12),
+          );
+        }
+      }
+    }
+
+    // Horizontal cross-arm open lattice (x = -7.8..+7.8 m, y = 27.6..30.2 m, z = -1.32..+1.32 m)
+    const armHalfSpan = 7.8;
+    const armY0 = 27.6;
+    const armY1 = 30.2;
+    const armStations = [-armHalfSpan, -5.6, -3.45, -hw, hw, 3.45, 5.6, armHalfSpan];
+
+    // 4 continuous horizontal arm corner chords
+    for (const sy of [armY0, armY1]) {
+      for (const sz of [-hw, hw]) {
+        steelParts.push(
+          makeBeam(
+            new THREE.Vector3(-armHalfSpan, sy, sz),
+            new THREE.Vector3(armHalfSpan, sy, sz),
+            0.22,
+            0.22,
+          ),
+        );
+      }
+    }
+
+    // Arm vertical frames & full X-bracing on front, back, top & bottom faces
+    for (let i = 0; i < armStations.length; i++) {
+      const x = armStations[i];
+      steelParts.push(
+        makeBeam(new THREE.Vector3(x, armY0, -hw), new THREE.Vector3(x, armY1, -hw), 0.15, 0.15),
+        makeBeam(new THREE.Vector3(x, armY0, hw), new THREE.Vector3(x, armY1, hw), 0.15, 0.15),
+        makeBeam(new THREE.Vector3(x, armY0, -hw), new THREE.Vector3(x, armY0, hw), 0.15, 0.15),
+        makeBeam(new THREE.Vector3(x, armY1, -hw), new THREE.Vector3(x, armY1, hw), 0.15, 0.15),
+      );
+      if (i < armStations.length - 1 && i !== 3) {
+        const xN = armStations[i + 1];
+        for (const sz of [-hw, hw]) {
+          steelParts.push(
+            makeBeam(new THREE.Vector3(x, armY0, sz), new THREE.Vector3(xN, armY1, sz), 0.11, 0.11),
+            makeBeam(new THREE.Vector3(x, armY1, sz), new THREE.Vector3(xN, armY0, sz), 0.11, 0.11),
+          );
+        }
+        for (const sy of [armY0, armY1]) {
+          steelParts.push(
+            makeBeam(new THREE.Vector3(x, sy, -hw), new THREE.Vector3(xN, sy, hw), 0.11, 0.11),
+            makeBeam(new THREE.Vector3(x, sy, hw), new THREE.Vector3(xN, sy, -hw), 0.11, 0.11),
+          );
+        }
+      }
+    }
+
+    // Twilight-gated LED luminaire bars mounted along all 4 lattice faces so Cross glows warmly from every angle at night!
+    for (const sz of [-1, 1]) {
+      const zLed = sz * (hw + 0.16);
+      for (const sx of [-0.72, 0.72]) {
+        const mastStrip = new THREE.BoxGeometry(0.22, yTop - y0 - 1.0, 0.18);
+        mastStrip.translate(sx, (y0 + yTop) * 0.5 + 0.4, zLed);
+        ledParts.push(mastStrip);
+      }
+      for (const sy of [armY0 + 0.48, armY1 - 0.48]) {
+        const armStrip = new THREE.BoxGeometry(armHalfSpan * 2 - 0.4, 0.22, 0.18);
+        armStrip.translate(0, sy, zLed);
+        ledParts.push(armStrip);
+      }
+      // Discrete perimeter LED lamp nodes along mast & cross-arm edges
+      for (let y = y0 + 2.2; y <= yTop - 0.4; y += 2.2) {
+        const bulb = new THREE.BoxGeometry(0.32, 0.32, 0.26);
+        bulb.translate(0, y, zLed);
+        ledParts.push(bulb);
+      }
+      for (let x = -armHalfSpan + 0.5; x <= armHalfSpan - 0.4; x += 2.0) {
+        if (Math.abs(x) < 1.1) continue;
+        const bulb = new THREE.BoxGeometry(0.32, 0.32, 0.26);
+        bulb.translate(x, (armY0 + armY1) * 0.5, zLed);
+        ledParts.push(bulb);
+      }
+    }
+    for (const sx of [-1, 1]) {
+      const xLed = sx * (hw + 0.16);
+      const sideStrip = new THREE.BoxGeometry(0.16, yTop - y0 - 1.2, 0.22);
+      sideStrip.translate(xLed, (y0 + yTop) * 0.5 + 0.4, 0);
+      ledParts.push(sideStrip);
+    }
+
+    const steelGeo = mergeGeometries(steelParts);
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd2da,
+      roughness: 0.42,
+      metalness: 0.74,
+      envMapIntensity: 1.15,
+    });
+    const steelMesh = new THREE.Mesh(steelGeo, steelMat);
+    steelMesh.castShadow = true;
+    grp.add(steelMesh);
+
+    const ledGeo = mergeGeometries(ledParts);
+    grp.add(new THREE.Mesh(ledGeo, this.crossMat));
+
+    // Warm beacon halo sprite gated strictly to twilight/night (hidden in crisp daylight!)
     if (typeof document !== 'undefined') {
       const haloCanvas = document.createElement('canvas');
       haloCanvas.width = 64;
@@ -843,23 +1781,28 @@ export class MontrealLandmarks {
       const haloMat = new THREE.SpriteMaterial({
         map: haloTex,
         transparent: true,
+        opacity: 0,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
       const halo = new THREE.Sprite(haloMat);
       halo.position.set(0, 29, 0);
       halo.scale.set(42, 42, 1);
+      halo.visible = false;
+      this.crossHaloMat = haloMat;
+      this.crossHaloSprite = halo;
       grp.add(halo);
       this.disposables.push(haloTex, haloMat);
     }
 
-    this.disposables.push(mastGeo, armGeo);
+    this.disposables.push(padGeo, padMat, steelGeo, steelMat, ledGeo);
     this.root.add(grp);
   }
 
   /**
-   * 1b. Grand Beaux-Arts Chalet du Mont-Royal & Belvédère Kondiaronk overlook balustrade
-   * Facing SE directly across downtown Montreal & Place Ville Marie's 188 m cruciform tower!
+   * 1b. Grand Beaux-Arts Chalet du Mont-Royal & Belvédère Kondiaronk overlook plaza
+   * Unified level limestone esplanade (+40 m back to join Chalet loggia steps!), open classical
+   * stone balusters + molded coping rails, ashlar flagstone PBR paving, and merged static geometry (65 -> 8 dc).
    */
   private buildMountRoyalChaletAndBelvedere(): void {
     const chaletX = -1540.9;
@@ -869,7 +1812,13 @@ export class MontrealLandmarks {
     const lookX = -1458.9;
     const lookZ = 188.9;
     const lookY = this.terrain.getHeight(lookX, lookZ);
+    const chaletDist = Math.hypot(lookX - chaletX, lookZ - chaletZ); // ~90.76 m
     const viewYaw = Math.atan2(lookX - chaletX, lookZ - chaletZ); // ~1.128 rad facing SE
+
+    // Keep Kondiaronk Belvedere terrace level with the Chalet esplanade (0.85 m below Chalet floor = 4 grand steps!)
+    const terraceY = Math.max(lookY, chaletY - 0.85);
+    const chaletOffY = chaletY - terraceY;
+    const chaletOffZ = -chaletDist;
 
     // Dressed Montreal limestone & arched Beaux-Arts mullion window texture
     let facadeTex: THREE.CanvasTexture | null = null;
@@ -896,27 +1845,27 @@ export class MontrealLandmarks {
         ctx.fillRect(0, 152, 512, 10);
         // 7 arched French Beaux-Arts windows
         for (let i = 0; i < 7; i++) {
-          const cx = 36 + i * 73;
+          const wx = 36 + i * 73;
           ctx.fillStyle = '#25313d';
           ctx.beginPath();
-          ctx.arc(cx, 78, 20, Math.PI, 0);
-          ctx.lineTo(cx + 20, 146);
-          ctx.lineTo(cx - 20, 146);
+          ctx.arc(wx, 78, 20, Math.PI, 0);
+          ctx.lineTo(wx + 20, 146);
+          ctx.lineTo(wx - 20, 146);
           ctx.closePath();
           ctx.fill();
           // Warm interior reflection tint
           ctx.fillStyle = 'rgba(255, 224, 165, 0.28)';
-          ctx.fillRect(cx - 16, 78, 32, 64);
+          ctx.fillRect(wx - 16, 78, 32, 64);
           // White French mullions
           ctx.strokeStyle = '#ebe5d8';
           ctx.lineWidth = 2.5;
           ctx.beginPath();
-          ctx.moveTo(cx, 58);
-          ctx.lineTo(cx, 146);
-          ctx.moveTo(cx - 20, 96);
-          ctx.lineTo(cx + 20, 96);
-          ctx.moveTo(cx - 20, 120);
-          ctx.lineTo(cx + 20, 120);
+          ctx.moveTo(wx, 58);
+          ctx.lineTo(wx, 146);
+          ctx.moveTo(wx - 20, 96);
+          ctx.lineTo(wx + 20, 96);
+          ctx.moveTo(wx - 20, 120);
+          ctx.lineTo(wx + 20, 120);
           ctx.stroke();
         }
         facadeTex = new THREE.CanvasTexture(c);
@@ -925,110 +1874,39 @@ export class MontrealLandmarks {
       }
     }
 
-    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xd3cbbd, roughness: 0.85 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0xbdb4a4, roughness: 0.82 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xd3cbbd, roughness: 0.85, metalness: 0.04 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xbdb4a4, roughness: 0.82, metalness: 0.04 });
+    this.stonePbrTargets.push(
+      { mat: stoneMat, normalScale: 0.48 },
+      { mat: trimMat, normalScale: 0.42 },
+    );
+
     const wallMat = new THREE.MeshStandardMaterial({
       ...(facadeTex ? { map: facadeTex } : {}),
       color: facadeTex ? 0xffffff : 0xd3cbbd,
       roughness: 0.8,
     });
     const slateRoofMat = new THREE.MeshStandardMaterial({ color: 0x3a434c, roughness: 0.72, metalness: 0.16 });
+    this.slatePbrTargets.push(slateRoofMat);
+
     const copperMat = new THREE.MeshStandardMaterial({ color: 0x4b7f6d, roughness: 0.48, metalness: 0.38 });
+    this.applyCopperPbr(copperMat, 0.65);
 
-    const chalet = new THREE.Group();
-    chalet.name = 'chalet-du-mont-royal';
-    chalet.position.set(chaletX, chaletY, chaletZ);
-    chalet.rotation.y = viewYaw;
+    const paverPbr = createLimestonePaverPbrMaps();
+    const plazaPaverMat = new THREE.MeshStandardMaterial({
+      ...(paverPbr
+        ? {
+            map: paverPbr.map,
+            normalMap: paverPbr.normalMap,
+            normalScale: new THREE.Vector2(0.55, 0.55),
+            roughnessMap: paverPbr.roughnessMap,
+          }
+        : {}),
+      color: paverPbr ? 0xffffff : 0xcbc3b4,
+      roughness: paverPbr ? 0.96 : 0.84,
+      metalness: 0.03,
+    });
 
-    // Deep grounded plinth skirt so Chalet never floats on Mount Royal slopes
-    const plinthGeo = new THREE.BoxGeometry(50, 12, 22);
-    const plinth = new THREE.Mesh(plinthGeo, trimMat);
-    plinth.position.set(0, -5.2, 0);
-    chalet.add(plinth);
-
-    const bodyGeo = new THREE.BoxGeometry(44, 11.2, 16);
-    const body = new THREE.Mesh(bodyGeo, wallMat);
-    body.position.set(0, 5.6, 0);
-    body.castShadow = true;
-    body.receiveShadow = true;
-    chalet.add(body);
-
-    // Twin projecting Beaux-Arts end pavilions
-    const wingGeo = new THREE.BoxGeometry(9.5, 12.2, 18.4);
-    for (const sx of [-19.2, 19.2]) {
-      const wing = new THREE.Mesh(wingGeo, stoneMat);
-      wing.position.set(sx, 6.1, 0.2);
-      wing.castShadow = true;
-      chalet.add(wing);
-    }
-
-    // Colonnaded grand loggia piers + entablature cornice facing downtown
-    const corniceGeo = new THREE.BoxGeometry(48.5, 1.4, 19.6);
-    const cornice = new THREE.Mesh(corniceGeo, trimMat);
-    cornice.position.set(0, 11.6, 0.2);
-    chalet.add(cornice);
-
-    const colGeo = new THREE.CylinderGeometry(0.45, 0.52, 8.6, 10);
-    for (const cx of [-12, -6, 0, 6, 12]) {
-      const col = new THREE.Mesh(colGeo, trimMat);
-      col.position.set(cx, 4.3, 8.8);
-      col.castShadow = true;
-      chalet.add(col);
-    }
-    const loggiaRoofGeo = new THREE.BoxGeometry(28.5, 1.1, 3.2);
-    const loggiaRoof = new THREE.Mesh(loggiaRoofGeo, trimMat);
-    loggiaRoof.position.set(0, 9.0, 8.4);
-    chalet.add(loggiaRoof);
-
-    // Pitched slate hip roof + verdigris copper ridge crest + stone chimneys
-    const roofGeo = new THREE.ConeGeometry(28, 7.6, 4);
-    roofGeo.rotateY(Math.PI / 4);
-    roofGeo.scale(1.18, 1.0, 0.48);
-    const roof = new THREE.Mesh(roofGeo, slateRoofMat);
-    roof.position.set(0, 15.8, 0.1);
-    roof.castShadow = true;
-    const ridgeGeo = new THREE.BoxGeometry(28, 0.6, 0.8);
-    const ridge = new THREE.Mesh(ridgeGeo, copperMat);
-    ridge.position.set(0, 19.4, 0.1);
-    const chimGeo = new THREE.BoxGeometry(1.8, 4.6, 1.8);
-    for (const cx of [-18.5, 18.5]) {
-      const chim = new THREE.Mesh(chimGeo, stoneMat);
-      chim.position.set(cx, 15.8, -1.5);
-      chalet.add(chim);
-    }
-    chalet.add(roof, ridge);
-    this.root.add(chalet);
-
-    // Belvédère Kondiaronk terraced semicircular stone overlook plaza facing Place Ville Marie
-    const belv = new THREE.Group();
-    belv.name = 'belvedere-kondiaronk';
-    belv.position.set(lookX, lookY, lookZ);
-    belv.rotation.y = viewYaw;
-
-    const deckRadius = 32;
-    const deckWallGeo = new THREE.CylinderGeometry(deckRadius, deckRadius + 1.8, 22, 24, 1, false, -Math.PI * 0.5, Math.PI);
-    const deckWall = new THREE.Mesh(deckWallGeo, stoneMat);
-    deckWall.position.set(0, -10.8, 0);
-    deckWall.receiveShadow = true;
-    belv.add(deckWall);
-
-    const plazaFloorGeo = new THREE.CylinderGeometry(deckRadius + 0.3, deckRadius + 0.3, 0.45, 24, 1, false, -Math.PI * 0.5, Math.PI);
-    const plazaFloor = new THREE.Mesh(plazaFloorGeo, trimMat);
-    plazaFloor.position.set(0, 0.22, 0);
-    plazaFloor.receiveShadow = true;
-    belv.add(plazaFloor);
-
-    // Rear apron connecting smoothly back toward Chalet du Mont-Royal
-    const rearApronGeo = new THREE.BoxGeometry(deckRadius * 1.9, 10, 42);
-    const rearApron = new THREE.Mesh(rearApronGeo, trimMat);
-    rearApron.position.set(0, -4.6, -21);
-    belv.add(rearApron);
-
-    // Dressed-limestone parapet balustrade arc + stone piers + warm heritage lamp standards
-    const balSegGeo = new THREE.BoxGeometry(5.6, 1.15, 0.95);
-    const capSegGeo = new THREE.BoxGeometry(5.8, 0.26, 1.2);
-    const pierGeo = new THREE.BoxGeometry(1.45, 1.65, 1.45);
-    const poleGeo = new THREE.CylinderGeometry(0.11, 0.14, 3.8, 8);
     const lampMat = new THREE.MeshStandardMaterial({
       color: 0xfff5dc,
       emissive: 0xffd27a,
@@ -1037,67 +1915,338 @@ export class MontrealLandmarks {
     });
     this.twilightGlowMats.push({ mat: lampMat, base: 0.25, boost: 1.45 });
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x242a30, roughness: 0.5, metalness: 0.72 });
-    const globeGeo = new THREE.SphereGeometry(0.32, 8, 8);
 
-    const segCount = 12;
-    for (let i = 0; i <= segCount; i++) {
-      const a = -Math.PI * 0.48 + (i / segCount) * Math.PI * 0.96;
-      const px = Math.sin(a) * (deckRadius - 0.8);
-      const pz = Math.cos(a) * (deckRadius - 0.8);
-      const pier = new THREE.Mesh(pierGeo, stoneMat);
-      pier.position.set(px, 1.15, pz);
-      pier.rotation.y = a;
-      belv.add(pier);
+    // Unified parent group anchored at Belvédère Kondiaronk facing SE toward Place Ville Marie
+    const grp = new THREE.Group();
+    grp.name = 'belvedere-kondiaronk';
+    grp.position.set(lookX, terraceY, lookZ);
+    grp.rotation.y = viewYaw;
 
-      if (i % 3 === 0) {
-        const pole = new THREE.Mesh(poleGeo, ironMat);
-        pole.position.set(px, 3.8, pz);
-        const globe = new THREE.Mesh(globeGeo, lampMat);
-        globe.position.set(px, 5.8, pz);
-        belv.add(pole, globe);
+    const stoneParts: THREE.BufferGeometry[] = [];
+    const trimParts: THREE.BufferGeometry[] = [];
+    const plazaParts: THREE.BufferGeometry[] = [];
+    const ironParts: THREE.BufferGeometry[] = [];
+    const lampParts: THREE.BufferGeometry[] = [];
+
+    // --- A. Chalet du Mont-Royal (placed at z = chaletOffZ, y = chaletOffY inside unified group) ---
+    // Deep grounded plinth skirt so Chalet never floats on Mount Royal slopes
+    const plinthGeo = new THREE.BoxGeometry(50, 14, 22);
+    plinthGeo.translate(0, chaletOffY - 6.2, chaletOffZ);
+    trimParts.push(plinthGeo);
+
+    // Beaux-Arts arched-window main hall (kept separate to preserve its 7-window facade CanvasTexture)
+    const bodyGeo = new THREE.BoxGeometry(44, 11.2, 16);
+    bodyGeo.translate(0, chaletOffY + 5.6, chaletOffZ);
+    const bodyMesh = new THREE.Mesh(bodyGeo, wallMat);
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    grp.add(bodyMesh);
+
+    // Twin projecting Beaux-Arts end pavilions
+    for (const sx of [-19.2, 19.2]) {
+      const wing = new THREE.BoxGeometry(9.5, 12.2, 18.4);
+      wing.translate(sx, chaletOffY + 6.1, chaletOffZ + 0.2);
+      stoneParts.push(wing);
+    }
+
+    // Entablature cornice + colonnaded grand loggia piers with classical bases & capitals
+    const cornice = new THREE.BoxGeometry(48.5, 1.4, 19.6);
+    cornice.translate(0, chaletOffY + 11.6, chaletOffZ + 0.2);
+    trimParts.push(cornice);
+
+    for (const cx of [-12, -6, 0, 6, 12]) {
+      const cz = chaletOffZ + 8.8;
+      const colBase = new THREE.BoxGeometry(1.35, 0.55, 1.35);
+      colBase.translate(cx, chaletOffY + 0.28, cz);
+      const col = new THREE.CylinderGeometry(0.45, 0.52, 7.6, 10);
+      col.translate(cx, chaletOffY + 4.35, cz);
+      const colCap = new THREE.CylinderGeometry(0.72, 0.48, 0.65, 10);
+      colCap.translate(cx, chaletOffY + 8.35, cz);
+      const colAbacus = new THREE.BoxGeometry(1.42, 0.28, 1.42);
+      colAbacus.translate(cx, chaletOffY + 8.75, cz);
+      trimParts.push(colBase, col, colCap, colAbacus);
+    }
+
+    const loggiaRoof = new THREE.BoxGeometry(28.5, 1.1, 3.6);
+    loggiaRoof.translate(0, chaletOffY + 9.25, chaletOffZ + 8.4);
+    trimParts.push(loggiaRoof);
+
+    // Grand wide Beaux-Arts limestone loggia entrance steps descending seamlessly onto the extended esplanade!
+    const stepCount = 4;
+    for (let s = 0; s < stepCount; s++) {
+      const t = (s + 1) / stepCount;
+      const stepH = Math.max(0.22, chaletOffY * (1 - s / stepCount) + 0.25);
+      const stepW = 29.0 + s * 1.4;
+      const step = new THREE.BoxGeometry(stepW, stepH, 1.15);
+      step.translate(0, stepH * 0.5, chaletOffZ + 9.4 + t * 3.6);
+      trimParts.push(step);
+    }
+
+    // Authentic Beaux-Arts hipped slate roof (wide horizontal ridge matching Chalet proportions, zero floating bar!)
+    const roofGeo = new THREE.BufferGeometry();
+    {
+      const bx = 24.4;
+      const bz = 9.8;
+      const rx = 13.5;
+      const rz = 0.65;
+      const yB = chaletOffY + 12.1;
+      const yT = chaletOffY + 19.2;
+      const cz = chaletOffZ + 0.2;
+      // 4 hipped roof planes + top ridge cap (all outward CCW normals)
+      const bNW = [-bx, yB, cz - bz];
+      const bNE = [bx, yB, cz - bz];
+      const bSE = [bx, yB, cz + bz];
+      const bSW = [-bx, yB, cz + bz];
+      const tNW = [-rx, yT, cz - rz];
+      const tNE = [rx, yT, cz - rz];
+      const tSE = [rx, yT, cz + rz];
+      const tSW = [-rx, yT, cz + rz];
+      const verts = new Float32Array([
+        // South slope (+Z facing Belvedere)
+        ...bSW, ...bSE, ...tSE, ...bSW, ...tSE, ...tSW,
+        // North slope (-Z)
+        ...bNE, ...bNW, ...tNW, ...bNE, ...tNW, ...tNE,
+        // West hip (-X)
+        ...bNW, ...bSW, ...tSW, ...bNW, ...tSW, ...tNW,
+        // East hip (+X)
+        ...bSE, ...bNE, ...tNE, ...bSE, ...tNE, ...tSE,
+        // Top flat ridge deck
+        ...tSW, ...tSE, ...tNE, ...tSW, ...tNE, ...tNW,
+      ]);
+      roofGeo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      roofGeo.computeVertexNormals();
+      assignBoxUVs(roofGeo, 5.0);
+    }
+    const roofMesh = new THREE.Mesh(roofGeo, slateRoofMat);
+    roofMesh.castShadow = true;
+    grp.add(roofMesh);
+
+    const ridgeGeo = new THREE.BoxGeometry(27.2, 0.72, 1.35);
+    ridgeGeo.translate(0, chaletOffY + 19.35, chaletOffZ + 0.2);
+    assignBoxUVs(ridgeGeo, 3.5);
+    grp.add(new THREE.Mesh(ridgeGeo, copperMat));
+
+    for (const cx of [-18.5, 18.5]) {
+      const chim = new THREE.BoxGeometry(1.8, 4.6, 1.8);
+      chim.translate(cx, chaletOffY + 15.8, chaletOffZ - 1.5);
+      stoneParts.push(chim);
+    }
+
+    // --- B. Belvédère Kondiaronk semicircular overlook + extended 82 m paved esplanade (+40 m back!) ---
+    const deckRadius = 32;
+    const esplanadeLen = 82.0; // Extends 40 m further back than old 42 m apron -> joins Chalet loggia steps cleanly!
+    const esplanadeHalfW = 27.0;
+
+    // Deep battered dressed-limestone semicircular cliff retaining wall grounded cleanly into mountainside
+    const deckWall = new THREE.CylinderGeometry(
+      deckRadius,
+      deckRadius + 2.4,
+      38,
+      28,
+      1,
+      false,
+      -Math.PI * 0.5,
+      Math.PI,
+    );
+    deckWall.translate(0, -18.8, 0);
+    stoneParts.push(deckWall);
+
+    // Dressed-limestone retaining foundation underneath the entire extended 82 m esplanade
+    const esplanadeSub = new THREE.BoxGeometry(esplanadeHalfW * 2, 28, esplanadeLen);
+    esplanadeSub.translate(0, -13.9, -esplanadeLen * 0.5);
+    stoneParts.push(esplanadeSub);
+
+    // Side transition flare walls bridging esplanade (±27 m) cleanly into semicircle (±32 m)
+    for (const side of [-1, 1]) {
+      const flareSub = new THREE.BoxGeometry(5.5, 28, 8.0);
+      flareSub.translate(side * (esplanadeHalfW + 2.5), -13.9, -3.5);
+      stoneParts.push(flareSub);
+    }
+
+    // Semicircular limestone flagstone plaza floor (z >= 0) + extended 82 m flagstone esplanade (z <= 0)
+    const plazaFloor = new THREE.CylinderGeometry(
+      deckRadius + 0.3,
+      deckRadius + 0.3,
+      0.45,
+      28,
+      1,
+      false,
+      -Math.PI * 0.5,
+      Math.PI,
+    );
+    plazaFloor.translate(0, 0.22, 0);
+    plazaParts.push(plazaFloor);
+
+    const esplanadeFloor = new THREE.BoxGeometry(esplanadeHalfW * 2 + 0.6, 0.45, esplanadeLen);
+    esplanadeFloor.translate(0, 0.22, -esplanadeLen * 0.5);
+    plazaParts.push(esplanadeFloor);
+
+    for (const side of [-1, 1]) {
+      const flareFloor = new THREE.BoxGeometry(5.6, 0.45, 7.2);
+      flareFloor.translate(side * (esplanadeHalfW + 2.4), 0.22, -3.6);
+      plazaParts.push(flareFloor);
+    }
+
+    // Helper: append one open classical stone balustrade bay (plinth rail + sculpted turned balusters + molded coping rail)
+    const addClassicalBalustradeBay = (
+      x0: number,
+      z0: number,
+      x1: number,
+      z1: number,
+      balusterCount: number,
+    ): void => {
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 1.0) return;
+      const yaw = Math.atan2(dx, dz);
+      const mx = (x0 + x1) * 0.5;
+      const mz = (z0 + z1) * 0.5;
+
+      // Molded bottom plinth rail
+      const botRail = new THREE.BoxGeometry(0.68, 0.26, len);
+      botRail.rotateY(yaw);
+      botRail.translate(mx, 0.56, mz);
+      trimParts.push(botRail);
+
+      // Sculpted open classical stone balusters (square foot + vase-turned belly + slim neck)
+      for (let k = 1; k <= balusterCount; k++) {
+        const u = k / (balusterCount + 1);
+        const bx = x0 + dx * u;
+        const bz = z0 + dz * u;
+
+        const bFoot = new THREE.BoxGeometry(0.28, 0.14, 0.28);
+        bFoot.rotateY(yaw);
+        bFoot.translate(bx, 0.76, bz);
+        const bBelly = new THREE.CylinderGeometry(0.11, 0.15, 0.36, 6);
+        bBelly.translate(bx, 0.99, bz);
+        const bNeck = new THREE.CylinderGeometry(0.14, 0.09, 0.30, 6);
+        bNeck.translate(bx, 1.29, bz);
+        trimParts.push(bFoot, bBelly, bNeck);
       }
 
-      if (i < segCount) {
-        const aMid = a + (0.5 / segCount) * Math.PI * 0.96;
-        const bx = Math.sin(aMid) * (deckRadius - 0.8);
-        const bz = Math.cos(aMid) * (deckRadius - 0.8);
-        const rail = new THREE.Mesh(balSegGeo, trimMat);
-        rail.position.set(bx, 0.9, bz);
-        rail.rotation.y = aMid;
-        const cap = new THREE.Mesh(capSegGeo, stoneMat);
-        cap.position.set(bx, 1.56, bz);
-        cap.rotation.y = aMid;
-        belv.add(rail, cap);
+      // Molded overhanging top coping rail (sub-fillet + wide chamfered cap)
+      const subCoping = new THREE.BoxGeometry(0.76, 0.12, len + 0.08);
+      subCoping.rotateY(yaw);
+      subCoping.translate(mx, 1.49, mz);
+      trimParts.push(subCoping);
+
+      const topCoping = new THREE.BoxGeometry(0.98, 0.20, len + 0.14);
+      topCoping.rotateY(yaw);
+      topCoping.translate(mx, 1.65, mz);
+      stoneParts.push(topCoping);
+    };
+
+    // Helper: append one sculpted Beaux-Arts stone balustrade pier (molded base + dressed shaft + cornice cap)
+    const addStonePier = (px: number, pz: number, rotY: number): void => {
+      const pBase = new THREE.BoxGeometry(1.62, 0.34, 1.62);
+      pBase.rotateY(rotY);
+      pBase.translate(px, 0.60, pz);
+      const pShaft = new THREE.BoxGeometry(1.36, 1.04, 1.36);
+      pShaft.rotateY(rotY);
+      pShaft.translate(px, 1.28, pz);
+      const pCap = new THREE.BoxGeometry(1.68, 0.24, 1.68);
+      pCap.rotateY(rotY);
+      pCap.translate(px, 1.88, pz);
+      trimParts.push(pBase);
+      stoneParts.push(pShaft, pCap);
+    };
+
+    // Helper: append a Mount Royal heritage cast-iron lamp standard atop a pier
+    const addHeritageLamp = (px: number, pz: number): void => {
+      const base = new THREE.CylinderGeometry(0.16, 0.24, 0.7, 8);
+      base.translate(px, 2.34, pz);
+      const pole = new THREE.CylinderGeometry(0.10, 0.14, 3.3, 8);
+      pole.translate(px, 4.25, pz);
+      const collar = new THREE.CylinderGeometry(0.24, 0.14, 0.24, 8);
+      collar.translate(px, 5.88, pz);
+      ironParts.push(base, pole, collar);
+
+      const globe = new THREE.SphereGeometry(0.32, 8, 8);
+      globe.translate(px, 6.24, pz);
+      lampParts.push(globe);
+    };
+
+    // Semicircular Kondiaronk Belvedere open classical balustrade arc (12 bays, 13 stone piers, 5 heritage lamps)
+    const segCount = 12;
+    const arcR = deckRadius - 0.85;
+    const arcPts: Array<{ x: number; z: number; a: number }> = [];
+    for (let i = 0; i <= segCount; i++) {
+      const a = -Math.PI * 0.48 + (i / segCount) * Math.PI * 0.96;
+      const px = Math.sin(a) * arcR;
+      const pz = Math.cos(a) * arcR;
+      arcPts.push({ x: px, z: pz, a });
+      addStonePier(px, pz, a);
+      if (i % 3 === 0) addHeritageLamp(px, pz);
+    }
+    for (let i = 0; i < segCount; i++) {
+      const p0 = arcPts[i];
+      const p1 = arcPts[i + 1];
+      addClassicalBalustradeBay(p0.x, p0.z, p1.x, p1.z, 7);
+    }
+
+    // Flanking side open classical balustrades lining both edges of the extended 82 m esplanade back to Chalet
+    const sideBays = 9;
+    const sideZStart = -6.0;
+    const sideZEnd = -74.0;
+    for (const side of [-1, 1]) {
+      const sx = side * (esplanadeHalfW - 0.85);
+      // Connect arc corner pier to start of esplanade flank
+      const arcCorner = side < 0 ? arcPts[0] : arcPts[arcPts.length - 1];
+      addClassicalBalustradeBay(arcCorner.x, arcCorner.z, sx, sideZStart, 6);
+      for (let i = 0; i <= sideBays; i++) {
+        const z = sideZStart + (i / sideBays) * (sideZEnd - sideZStart);
+        addStonePier(sx, z, 0);
+        if (i % 3 === 0 && i > 0) addHeritageLamp(sx, z);
+        if (i < sideBays) {
+          const zNext = sideZStart + ((i + 1) / sideBays) * (sideZEnd - sideZStart);
+          addClassicalBalustradeBay(sx, z, sx, zNext, 7);
+        }
       }
     }
 
-    this.root.add(belv);
+    // Merge all static Chalet & Belvedere geometries by shared material (total: 8 draw calls!)
+    const stoneGeo = assignBoxUVs(mergeGeometries(stoneParts), 5.5);
+    const trimGeo = assignBoxUVs(mergeGeometries(trimParts), 5.0);
+    const plazaGeo = assignBoxUVs(mergeGeometries(plazaParts), 7.5);
+    const stoneMesh = new THREE.Mesh(stoneGeo, stoneMat);
+    stoneMesh.castShadow = true;
+    stoneMesh.receiveShadow = true;
+    const trimMesh = new THREE.Mesh(trimGeo, trimMat);
+    trimMesh.castShadow = true;
+    trimMesh.receiveShadow = true;
+    const plazaMesh = new THREE.Mesh(plazaGeo, plazaPaverMat);
+    plazaMesh.receiveShadow = true;
+    grp.add(stoneMesh, trimMesh, plazaMesh);
+
+    // Fine close-range heritage cast-iron lampposts + glass globes (2 dc, culled >900 m)
+    const lampFineGroup = new THREE.Group();
+    const ironGeo = mergeGeometries(ironParts);
+    const lampGeo = mergeGeometries(lampParts);
+    lampFineGroup.add(new THREE.Mesh(ironGeo, ironMat), new THREE.Mesh(lampGeo, lampMat));
+    grp.add(lampFineGroup);
+    this.registerFineDetail(lampFineGroup, lookX, lookZ, 900);
+
+    this.root.add(grp);
     this.disposables.push(
       ...(facadeTex ? [facadeTex] : []),
+      ...(paverPbr ? [paverPbr.map, paverPbr.normalMap, paverPbr.roughnessMap] : []),
       stoneMat,
       trimMat,
       wallMat,
       slateRoofMat,
       copperMat,
-      plinthGeo,
-      bodyGeo,
-      wingGeo,
-      corniceGeo,
-      colGeo,
-      loggiaRoofGeo,
-      roofGeo,
-      ridgeGeo,
-      chimGeo,
-      deckWallGeo,
-      plazaFloorGeo,
-      rearApronGeo,
-      balSegGeo,
-      capSegGeo,
-      pierGeo,
-      poleGeo,
+      plazaPaverMat,
       lampMat,
       ironMat,
-      globeGeo,
+      bodyGeo,
+      roofGeo,
+      ridgeGeo,
+      stoneGeo,
+      trimGeo,
+      plazaGeo,
+      ironGeo,
+      lampGeo,
     );
   }
 
@@ -1481,9 +2630,10 @@ export class MontrealLandmarks {
 
   /**
    * 4. Moshe Safdie's iconic Habitat 67 interlocking orthogonal Brutalist terraces (45.5001, -73.5436)
-   * Aligned strictly to the same 2 orthogonal axes (0.56 rad & 0.56 + PI/2) with precast concrete
-   * modules, recessed dark-framed windows, roof parapets, green terrace planters, solid stair cores,
-   * and covered pedestrian skywalks grounded on a stone waterfront seawall.
+   * Aligned strictly to 2 orthogonal axes (0.56 rad & 0.56 + PI/2) with cooler weathered taupe-grey
+   * precast concrete formwork PBR, recessed dark reflective glass inside proud charcoal frames +
+   * vertical mullions, slotted skywalks with curved glazed sun-canopies, layered organic terrace
+   * foliage, sloped grassy shoreline embankment & mature boulevard/shoreline trees (full atmospheric fog!).
    */
   private buildHabitat67(): void {
     const hx = 1903.6;
@@ -1496,95 +2646,371 @@ export class MontrealLandmarks {
     grp.position.set(hx, baseY, hz);
     grp.rotation.y = BASE_ROT; // Align ENTIRE complex cleanly to one orthogonal grid!
 
-    // Authentic weathered warm-taupe precast concrete CanvasTexture
-    let concreteTex: THREE.CanvasTexture | null = null;
-    if (typeof document !== 'undefined') {
-      const c = document.createElement('canvas');
-      c.width = 256;
-      c.height = 128;
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#c8bfb0';
-        ctx.fillRect(0, 0, 256, 128);
-        // Subtle precast board/formwork grain
-        for (let i = 0; i < 160; i++) {
-          const rx = (i * 53) % 256;
-          const ry = (i * 29) % 128;
-          ctx.fillStyle = i % 2 === 0 ? 'rgba(92,84,72,0.08)' : 'rgba(255,250,240,0.09)';
-          ctx.fillRect(rx, ry, 18, 5);
-        }
-        ctx.strokeStyle = 'rgba(85, 78, 68, 0.24)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(2, 2, 252, 124);
-        ctx.beginPath();
-        ctx.moveTo(0, 64);
-        ctx.lineTo(256, 64);
-        ctx.stroke();
-        concreteTex = new THREE.CanvasTexture(c);
-        concreteTex.colorSpace = THREE.SRGBColorSpace;
-        concreteTex.anisotropy = 4;
-      }
-    }
+    // Cooler weathered taupe-grey precast concrete (#b8b0a3) with procedural formwork normal & roughness PBR
+    const concretePbr = createPrecastConcretePbrMaps();
 
-    // Waterfront dressed-stone seawall plinth grounding all 3 Habitat 67 clusters
-    const seawallGeo = new THREE.BoxGeometry(96, 5.2, 142);
-    const seawallMat = new THREE.MeshStandardMaterial({ color: 0x6f7479, roughness: 0.92 });
+    // Recessed architectural concrete garden terrace & low street retaining wall (softened by grassy embankment!)
+    const wallParts: THREE.BufferGeometry[] = [];
+    const innerBase = new THREE.BoxGeometry(74, 4.4, 130);
+    innerBase.translate(0, -0.35, 0); // Spans y = -2.55..+1.85 m
+    wallParts.push(innerBase);
+
+    // Low Brutalist perimeter garden retaining wall & shoreline riprap shelf
+    const lowCurbN = new THREE.BoxGeometry(80, 1.35, 1.2);
+    lowCurbN.translate(0, 1.55, -66.2);
+    const lowCurbS = lowCurbN.clone();
+    lowCurbS.translate(0, 0, 132.4);
+    const lowCurbW = new THREE.BoxGeometry(1.2, 1.35, 133.6);
+    lowCurbW.translate(-39.6, 1.55, 0);
+    const lowCurbE = lowCurbW.clone();
+    lowCurbE.translate(79.2, 0, 0);
+    wallParts.push(lowCurbN, lowCurbS, lowCurbW, lowCurbE);
+
+    const seawallGeo = assignBoxUVs(mergeGeometries(wallParts), 6.0);
+    const seawallMat = new THREE.MeshStandardMaterial({
+      ...(concretePbr
+        ? {
+            normalMap: concretePbr.normalMap,
+            normalScale: new THREE.Vector2(0.45, 0.45),
+            roughnessMap: concretePbr.roughnessMap,
+          }
+        : {}),
+      color: 0x8b867d,
+      roughness: 0.92,
+      metalness: 0.03,
+    });
     const seawall = new THREE.Mesh(seawallGeo, seawallMat);
-    seawall.position.y = -0.2;
     seawall.receiveShadow = true;
     grp.add(seawall);
 
-    const modMat = new THREE.MeshStandardMaterial({
-      ...(concreteTex ? { map: concreteTex } : {}),
-      color: concreteTex ? 0xffffff : 0xc8bfb0,
+    // Sloped grassy embankment softening all 4 sides of the waterfront peninsula (matching Cité du Havre!)
+    const grassParts: THREE.BufferGeometry[] = [];
+    // Broad upper lawn shelf framing the base of the concrete clusters
+    const lawnTop = new THREE.BoxGeometry(84, 0.55, 138);
+    lawnTop.translate(0, 1.68, 0);
+    grassParts.push(lawnTop);
+
+    // 4 tapered sloped green turf berm aprons descending gracefully to the shoreline/roadside (-2.4 m)
+    const addSlopedBerm = (
+      x0: number,
+      z0: number,
+      x1: number,
+      z1: number,
+      outX: number,
+      outZ: number,
+    ): void => {
+      const geo = new THREE.BufferGeometry();
+      const yTop = 1.92;
+      const yBot = -2.35;
+      const ax = x0;
+      const az = z0;
+      const bx = x1;
+      const bz = z1;
+      const cx = x1 + outX;
+      const cz = z1 + outZ;
+      const dx = x0 + outX;
+      const dz = z0 + outZ;
+      // 2 triangles forming a clean outward-sloping grassy bank (counter-clockwise facing up/out)
+      const verts = new Float32Array([
+        ax, yTop, az,  dx, yBot, dz,  cx, yBot, cz,
+        ax, yTop, az,  cx, yBot, cz,  bx, yTop, bz,
+      ]);
+      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      geo.computeVertexNormals();
+      grassParts.push(geo);
+    };
+    const bw = 42.0;
+    const bd = 69.0;
+    const slopeOut = 13.5;
+    // West (-X), East (+X), North (-Z), South (+Z) sloped embankments + corner bevel fans
+    addSlopedBerm(-bw, bd, -bw, -bd, -slopeOut, 0);
+    addSlopedBerm(bw, -bd, bw, bd, slopeOut, 0);
+    addSlopedBerm(-bw, -bd, bw, -bd, 0, -slopeOut);
+    addSlopedBerm(bw, bd, -bw, bd, 0, slopeOut);
+    // Corner triangular fill wedges connecting adjacent sloped faces seamlessly
+    const corners: Array<[number, number, number, number]> = [
+      [-bw, -bd, -slopeOut, -slopeOut],
+      [bw, -bd, slopeOut, -slopeOut],
+      [bw, bd, slopeOut, slopeOut],
+      [-bw, bd, -slopeOut, slopeOut],
+    ];
+    for (const [kx, kz, ox, oz] of corners) {
+      const cornerGeo = new THREE.BufferGeometry();
+      const yT = 1.92;
+      const yB = -2.35;
+      const pTop = [kx, yT, kz];
+      const pA = [kx + ox, yB, kz];
+      const pB = [kx + ox * 0.78, yB, kz + oz * 0.78];
+      const pC = [kx, yB, kz + oz];
+      const flip = ox * oz > 0;
+      const v = flip
+        ? new Float32Array([...pTop, ...pC, ...pB, ...pTop, ...pB, ...pA])
+        : new Float32Array([...pTop, ...pA, ...pB, ...pTop, ...pB, ...pC]);
+      cornerGeo.setAttribute('position', new THREE.BufferAttribute(v, 3));
+      cornerGeo.computeVertexNormals();
+      grassParts.push(cornerGeo);
+    }
+
+    const embankmentGeo = assignBoxUVs(mergeGeometries(grassParts), 12.0);
+    const habitatGrassMat = new THREE.MeshStandardMaterial({
+      color: 0x557f44,
+      roughness: 0.94,
+      metalness: 0.0,
+    });
+    this.habitatGrassMat = habitatGrassMat;
+    const embankmentMesh = new THREE.Mesh(embankmentGeo, habitatGrassMat);
+    embankmentMesh.receiveShadow = true;
+    grp.add(embankmentMesh);
+
+    // 18 mature shoreline & boulevard trees softening Habitat 67's perimeter (rich ruffled multi-lobe canopies, 2 merged draw calls!)
+    const treeTrunkParts: THREE.BufferGeometry[] = [];
+    const treeLeafParts: Array<{ geo: THREE.BufferGeometry; color: number }> = [];
+    const treeSpecs: Array<[number, number, number, number]> = [
+      // West boulevard side (Pierre-Dupuy grassy embankment, framing without blocking center silhouette)
+      [-43.5, -58, 10.5, 4.4],
+      [-44.0, -34, 12.0, 4.8],
+      [-43.0, -14, 9.2, 3.8],
+      [-43.5, 16, 11.4, 4.6],
+      [-44.0, 38, 12.2, 5.0],
+      [-42.5, 59, 9.8, 4.2],
+      // North & South peninsula tips
+      [-24.0, -70.5, 11.0, 4.5],
+      [2.0, -71.5, 9.5, 4.0],
+      [26.0, -69.5, 11.6, 4.8],
+      [-22.0, 70.5, 10.6, 4.4],
+      [6.0, 71.0, 11.8, 4.9],
+      [28.0, 69.5, 10.2, 4.2],
+      // East river shoreline embankment
+      [42.5, -52, 11.2, 4.6],
+      [44.0, -26, 10.0, 4.1],
+      [43.5, -2, 12.5, 5.2],
+      [43.0, 22, 10.8, 4.4],
+      [44.0, 44, 11.6, 4.7],
+      [42.0, 62, 9.4, 3.9],
+    ];
+    const leafPalette = [0x2f5226, 0x3b642e, 0x4a7638, 0x588741, 0x26441f, 0x678f46];
+
+    treeSpecs.forEach(([tx, tz, h, crownR], idx) => {
+      const groundY = 1.05;
+      const trunkH = h * 0.46;
+      const trunk = new THREE.CylinderGeometry(0.18, 0.34, trunkH, 6);
+      trunk.translate(tx, groundY + trunkH * 0.5, tz);
+      treeTrunkParts.push(trunk);
+
+      // 3 forked structural limbs reaching into the irregular leafy crown
+      for (let b = 0; b < 3; b++) {
+        const bAng = idx * 1.7 + (b * Math.PI * 2) / 3;
+        treeTrunkParts.push(
+          makeBeam(
+            new THREE.Vector3(tx, groundY + trunkH * 0.7, tz),
+            new THREE.Vector3(
+              tx + Math.cos(bAng) * crownR * 0.52,
+              groundY + trunkH + crownR * 0.42,
+              tz + Math.sin(bAng) * crownR * 0.52,
+            ),
+            0.12,
+            0.12,
+          ),
+        );
+      }
+
+      // Layered organic leafy crown: 11 varied smaller ruffled foliage clusters (never smooth round spheres!)
+      const crownBaseY = groundY + trunkH + crownR * 0.28;
+      for (let li = 0; li < 11; li++) {
+        const isTop = li >= 8;
+        const ringAng = (li / 8) * Math.PI * 2 + idx * 0.73;
+        const radDist = isTop ? crownR * 0.24 : crownR * (0.46 + ((li + idx) % 3) * 0.14);
+        const oy = isTop
+          ? crownR * (0.45 + (li - 8) * 0.14)
+          : crownR * (-0.12 + ((li * 7 + idx) % 5) * 0.11);
+        const rSub = crownR * (isTop ? 0.42 : 0.36 + ((li + idx) % 3) * 0.08);
+        const lobe = new THREE.DodecahedronGeometry(rSub, 1);
+        // Subtle organic jitter on vertices for naturalistic leafy silhouette
+        const lp = lobe.attributes.position as THREE.BufferAttribute;
+        for (let vi = 0; vi < lp.count; vi++) {
+          const vx = lp.getX(vi);
+          const vy = lp.getY(vi);
+          const vz = lp.getZ(vi);
+          const n = 0.86 + (((vi * 19 + idx * 7 + li * 13) % 11) / 11) * 0.28;
+          lp.setXYZ(vi, vx * n * 1.12, vy * n * 0.82, vz * n * 1.06);
+        }
+        lobe.computeVertexNormals();
+        lobe.translate(
+          tx + Math.cos(ringAng) * radDist,
+          crownBaseY + oy,
+          tz + Math.sin(ringAng) * radDist,
+        );
+        treeLeafParts.push({
+          geo: lobe,
+          color: leafPalette[(idx + li) % leafPalette.length],
+        });
+      }
+    });
+
+    // Organic low embankment border shrubbery clusters along the retaining curb (matching Cité du Havre landscaping!)
+    for (let s = 0; s < 14; s++) {
+      const side = s < 7 ? -1 : 1;
+      const sz = -54 + (s % 7) * 18;
+      const sx = side * 40.4;
+      for (let k = 0; k < 3; k++) {
+        const bush = new THREE.DodecahedronGeometry(1.15 + (k % 2) * 0.35, 1);
+        bush.scale(1.3, 0.78, 1.45);
+        bush.translate(sx + side * (k * 0.35), 2.15, sz + (k - 1) * 1.5);
+        treeLeafParts.push({
+          geo: bush,
+          color: leafPalette[(s + k) % leafPalette.length],
+        });
+      }
+    }
+
+    const treeTrunksGeo = mergeGeometries(treeTrunkParts);
+    const treeBarkMat = new THREE.MeshStandardMaterial({ color: 0x4c4034, roughness: 0.92 });
+    const treeLeavesGeo = mergeColoredGeometries(treeLeafParts);
+    const treeLeafMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
       roughness: 0.88,
+      metalness: 0.0,
+    });
+    const treeTrunksMesh = new THREE.Mesh(treeTrunksGeo, treeBarkMat);
+    treeTrunksMesh.castShadow = true;
+    const treeLeavesMesh = new THREE.Mesh(treeLeavesGeo, treeLeafMat);
+    treeLeavesMesh.castShadow = true;
+    treeLeavesMesh.receiveShadow = true;
+    grp.add(treeTrunksMesh, treeLeavesMesh);
+
+    // ALL Habitat 67 materials keep fog: true (default) so atmospheric depth matches Old Port!
+    const modMat = new THREE.MeshStandardMaterial({
+      ...(concretePbr
+        ? {
+            map: concretePbr.map,
+            normalMap: concretePbr.normalMap,
+            normalScale: new THREE.Vector2(0.58, 0.58),
+            roughnessMap: concretePbr.roughnessMap,
+          }
+        : {}),
+      color: concretePbr ? 0xf8f3eb : 0xb8b0a3,
+      roughness: concretePbr ? 0.95 : 0.88,
       metalness: 0.04,
-      fog: false,
     });
     const parapetMat = new THREE.MeshStandardMaterial({
-      color: 0xb7ae9e,
-      roughness: 0.9,
-      fog: false,
+      ...(concretePbr
+        ? {
+            normalMap: concretePbr.normalMap,
+            normalScale: new THREE.Vector2(0.45, 0.45),
+            roughnessMap: concretePbr.roughnessMap,
+          }
+        : {}),
+      color: 0xafa79a,
+      roughness: 0.92,
+      metalness: 0.03,
     });
     const frameMat = new THREE.MeshStandardMaterial({
-      color: 0x2a2e33,
-      roughness: 0.55,
-      metalness: 0.45,
-      fog: false,
+      color: 0x22262b,
+      roughness: 0.48,
+      metalness: 0.52,
     });
-    // Realistic dark reflective glass bays in daytime, gently warming only at dusk/night!
+    // Deep reflective dark charcoal-slate architectural glazing in daylight (zero orange/brown cast!),
+    // warming softly only once dusk/night arrives!
+    let habGlassTex: THREE.CanvasTexture | null = null;
+    if (typeof document !== 'undefined') {
+      const gc = document.createElement('canvas');
+      gc.width = 128;
+      gc.height = 128;
+      const gctx = gc.getContext('2d')!;
+      const gg = gctx.createLinearGradient(0, 0, 0, 128);
+      gg.addColorStop(0, '#2a3e50'); // subtle upper sky reflection
+      gg.addColorStop(0.42, '#15202b');
+      gg.addColorStop(1, '#0e161f'); // deep interior shadow
+      gctx.fillStyle = gg;
+      gctx.fillRect(0, 0, 128, 128);
+      // Faint diagonal glass specular reflection streak + subtle interior ceiling recess
+      gctx.fillStyle = 'rgba(175, 205, 232, 0.14)';
+      gctx.beginPath();
+      gctx.moveTo(0, 0);
+      gctx.lineTo(54, 0);
+      gctx.lineTo(18, 128);
+      gctx.lineTo(0, 128);
+      gctx.closePath();
+      gctx.fill();
+      habGlassTex = new THREE.CanvasTexture(gc);
+      habGlassTex.colorSpace = THREE.SRGBColorSpace;
+      this.disposables.push(habGlassTex);
+    }
     this.habitatWinMat = new THREE.MeshStandardMaterial({
-      color: 0x22303c,
-      emissive: 0xffc668,
-      emissiveIntensity: 0.06,
-      roughness: 0.16,
-      metalness: 0.35,
-      fog: false,
+      ...(habGlassTex ? { map: habGlassTex } : {}),
+      color: habGlassTex ? 0xffffff : 0x16222c,
+      emissive: 0xffd082,
+      emissiveIntensity: 0.0,
+      roughness: 0.1,
+      metalness: 0.52,
+      envMapIntensity: 1.5,
     });
     const planterBoxMat = new THREE.MeshStandardMaterial({
-      color: 0xa89f90,
+      color: 0xa29a8d,
       roughness: 0.9,
     });
     const foliageMat = new THREE.MeshStandardMaterial({
-      color: 0x4c6e3b,
-      roughness: 0.88,
-      fog: false,
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.0,
     });
 
     // Exact cantilevered precast concrete apartment module: 11.6 m × 3.8 m × 6.0 m
     const mw = 11.6;
     const mh = 3.8;
     const md = 6.0;
-    const modGeo = new THREE.BoxGeometry(mw, mh, md);
+    const modGeo = assignBoxUVs(new THREE.BoxGeometry(mw, mh, md), 5.8);
 
-    // Crisp recessed dark-framed window bays (dark frame sits flush; glass recessed inside!)
-    const fZ = new THREE.BoxGeometry(mw * 0.72, mh * 0.62, md + 0.06);
-    const fX = new THREE.BoxGeometry(mw + 0.06, mh * 0.56, md * 0.64);
-    const frameGeo = mergeGeometries([fZ, fX]);
+    // Deep reflective dark glass RECESSED cleanly at +0.02 (just +0.01 m proud of concrete face!)
+    const gZ = new THREE.BoxGeometry(mw * 0.68, mh * 0.56, md + 0.02);
+    const gX = new THREE.BoxGeometry(mw + 0.02, mh * 0.52, md * 0.60);
+    const winGeo = mergeGeometries([gZ, gX], true);
 
-    const gZ = new THREE.BoxGeometry(mw * 0.64, mh * 0.52, md + 0.10);
-    const gX = new THREE.BoxGeometry(mw + 0.10, mh * 0.46, md * 0.54);
-    const winGeo = mergeGeometries([gZ, gX]);
+    // Proud dark charcoal picture-frame + crisp vertical mullions OUTSIDE at +0.08 (+0.04 m proud of concrete -> 3 cm in front of recessed glass!)
+    const frameParts: THREE.BufferGeometry[] = [];
+    const barT = 0.16;
+    const mullT = 0.11;
+    const frameDepth = 0.08;
+    // ±Z broad window frames (each with top lintel, bottom sill, left/right jambs & 2 vertical mullions -> 3 glazing bays!)
+    const zwW = mw * 0.72;
+    const zwH = mh * 0.60;
+    for (const sz of [-1, 1]) {
+      const fz = sz * (md * 0.5 + 0.0); // Depth 0.08 spans md/2 - 0.04 .. md/2 + 0.04 (outer width = md + 0.08!)
+      const top = new THREE.BoxGeometry(zwW, barT, frameDepth);
+      top.translate(0, zwH * 0.5 - barT * 0.5, fz);
+      const bot = new THREE.BoxGeometry(zwW, barT * 1.15, frameDepth + 0.02);
+      bot.translate(0, -zwH * 0.5 + barT * 0.5, fz);
+      const left = new THREE.BoxGeometry(barT, zwH, frameDepth);
+      left.translate(-zwW * 0.5 + barT * 0.5, 0, fz);
+      const right = new THREE.BoxGeometry(barT, zwH, frameDepth);
+      right.translate(zwW * 0.5 - barT * 0.5, 0, fz);
+      frameParts.push(top, bot, left, right);
+      for (const mx of [-zwW / 6, zwW / 6]) {
+        const mull = new THREE.BoxGeometry(mullT, zwH - barT * 1.5, frameDepth);
+        mull.translate(mx, 0, fz);
+        frameParts.push(mull);
+      }
+    }
+    // ±X end window frames (top lintel, bottom sill, jambs & 1 central vertical mullion -> 2 glazing bays!)
+    const xwW = md * 0.64;
+    const xwH = mh * 0.56;
+    for (const sx of [-1, 1]) {
+      const fx = sx * (mw * 0.5 + 0.0); // Spans mw/2 - 0.04 .. mw/2 + 0.04 (outer width = mw + 0.08!)
+      const top = new THREE.BoxGeometry(frameDepth, barT, xwW);
+      top.translate(fx, xwH * 0.5 - barT * 0.5, 0);
+      const bot = new THREE.BoxGeometry(frameDepth + 0.02, barT * 1.15, xwW);
+      bot.translate(fx, -xwH * 0.5 + barT * 0.5, 0);
+      const left = new THREE.BoxGeometry(frameDepth, xwH, barT);
+      left.translate(fx, 0, -xwW * 0.5 + barT * 0.5);
+      const right = new THREE.BoxGeometry(frameDepth, xwH, barT);
+      right.translate(fx, 0, xwW * 0.5 - barT * 0.5);
+      const mull = new THREE.BoxGeometry(frameDepth, xwH - barT * 1.5, mullT);
+      mull.translate(fx, 0, 0);
+      frameParts.push(top, bot, left, right, mull);
+    }
+    const frameGeo = mergeGeometries(frameParts);
 
     // Raised crisp concrete roof parapets framing each rooftop terrace
     const pN = new THREE.BoxGeometry(mw, 0.52, 0.42);
@@ -1595,10 +3021,27 @@ export class MontrealLandmarks {
     pW.translate(-mw * 0.5 + 0.21, mh * 0.5 + 0.26, 0);
     const pE = pW.clone();
     pE.translate(mw - 0.42, 0, 0);
-    const parapetGeo = mergeGeometries([pN, pS, pW, pE]);
+    const parapetGeo = assignBoxUVs(mergeGeometries([pN, pS, pW, pE]), 4.5);
 
     const planterGeo = new THREE.BoxGeometry(mw * 0.78, 0.46, md * 0.66);
-    const shrubGeo = new THREE.DodecahedronGeometry(0.95, 0);
+
+    // Layered organic multi-lobed terrace foliage clusters (replaces blocky DodecahedronGeometry!)
+    const shrubLobeParts: Array<{ geo: THREE.BufferGeometry; color: number }> = [];
+    const shrubLobes: Array<[number, number, number, number, number, number, number]> = [
+      [0.0, 0.26, 0.0, 0.72, 0.54, 0.68, 0x3b612e],
+      [-0.58, 0.14, 0.22, 0.56, 0.44, 0.52, 0x2f5025],
+      [0.54, 0.18, -0.18, 0.58, 0.48, 0.54, 0x487237],
+      [0.14, 0.52, 0.10, 0.46, 0.42, 0.44, 0x578342],
+      [-0.24, 0.40, -0.26, 0.42, 0.36, 0.40, 0x4e793b],
+      [0.32, 0.12, 0.38, 0.44, 0.34, 0.42, 0x345829],
+    ];
+    for (const [lx, ly, lz, rx, ry, rz, col] of shrubLobes) {
+      const lobe = new THREE.IcosahedronGeometry(1.0, 1);
+      lobe.scale(rx, ry, rz);
+      lobe.translate(lx, ly, lz);
+      shrubLobeParts.push({ geo: lobe, color: col });
+    }
+    const shrubGeo = mergeColoredGeometries(shrubLobeParts);
 
     // 3 stepped pyramids laid cleanly along the single orthogonal grid (local Z axis)
     const transforms: Array<{ x: number; y: number; z: number; rot: number; hasPlanter: boolean }> = [];
@@ -1649,13 +3092,18 @@ export class MontrealLandmarks {
       parapetInst.setMatrixAt(idx, dummy.matrix);
       if (t.hasPlanter) {
         dummy.position.set(t.x, t.y + mh * 0.5 + 0.24, t.z);
+        dummy.rotation.set(0, t.rot, 0);
+        dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         planterInst.setMatrixAt(pIdx++, dummy.matrix);
-        for (const sx of [-2.0, 2.0]) {
+        for (let si = 0; si < 2; si++) {
+          const sx = si === 0 ? -2.1 : 2.1;
           const ox = t.rot === 0 ? sx : 0;
           const oz = t.rot === 0 ? 0 : sx;
-          dummy.position.set(t.x + ox, t.y + mh * 0.5 + 0.92, t.z + oz);
-          dummy.scale.set(1.25, 0.72, 1.05);
+          const vScale = 0.92 + ((idx + si * 3) % 5) * 0.11;
+          dummy.position.set(t.x + ox, t.y + mh * 0.5 + 0.52, t.z + oz);
+          dummy.rotation.set(0, t.rot + (idx * 1.1 + si * 2.3), 0);
+          dummy.scale.set(vScale * 1.15, vScale * 0.95, vScale * 1.05);
           dummy.updateMatrix();
           shrubInst.setMatrixAt(sIdx++, dummy.matrix);
         }
@@ -1667,10 +3115,14 @@ export class MontrealLandmarks {
     parapetInst.instanceMatrix.needsUpdate = true;
     planterInst.instanceMatrix.needsUpdate = true;
     shrubInst.instanceMatrix.needsUpdate = true;
-    grp.add(modInst, frameInst, winInst, parapetInst, planterInst, shrubInst);
+    grp.add(modInst, frameInst, winInst, parapetInst);
 
-    // 3 solid orthogonal concrete elevator/stair cores + covered pedestrian skywalks linking all 3 pyramids
+    // 3 solid orthogonal concrete elevator/stair cores + 3 pedestrian skywalks with
+    // horizontal slotted parapet openings & curved glazed sun-canopy strips!
     const coreParts: THREE.BufferGeometry[] = [];
+    const canopyGlassParts: THREE.BufferGeometry[] = [];
+    const canopyRibParts: THREE.BufferGeometry[] = [];
+
     for (let tower = -1; tower <= 1; tower++) {
       const tx = tower * 6.0;
       const tz = tower * 40.0;
@@ -1678,23 +3130,111 @@ export class MontrealLandmarks {
       shaft.translate(tx - 6.8, 25.0, tz);
       coreParts.push(shaft);
     }
+
+    const walkLen = 86;
+    const walkX = -6.8;
+    const walkHalfW = 2.15;
+    const pierStep = 4.5;
     for (const y of [17.5, 29.0, 36.6]) {
-      const walkDeck = new THREE.BoxGeometry(4.2, 3.2, 86);
-      walkDeck.translate(-6.8, y, 0);
-      coreParts.push(walkDeck);
+      // Concrete pedestrian deck slab
+      const deckSlab = new THREE.BoxGeometry(walkHalfW * 2 + 0.3, 0.55, walkLen);
+      deckSlab.translate(walkX, y - 1.32, 0);
+      coreParts.push(deckSlab);
+
+      // Slotted concrete parapet walls on both sides: solid lower curb + upper fascia rail + repeating vertical piers!
+      for (const side of [-1, 1]) {
+        const px = walkX + side * (walkHalfW - 0.16);
+        const lowCurb = new THREE.BoxGeometry(0.36, 0.88, walkLen);
+        lowCurb.translate(px, y - 0.62, 0);
+        coreParts.push(lowCurb);
+
+        const topFascia = new THREE.BoxGeometry(0.36, 0.42, walkLen);
+        topFascia.translate(px, y + 0.46, 0);
+        coreParts.push(topFascia);
+
+        for (let z = -walkLen * 0.5 + 1.5; z <= walkLen * 0.5 - 1.0; z += pierStep) {
+          const pier = new THREE.BoxGeometry(0.36, 0.72, 0.48);
+          pier.translate(px, y + 0.02, z);
+          coreParts.push(pier);
+        }
+      }
+
+      // Curved glazed acrylic sun-canopy barrel vault arcing UPWARD over each pedestrian skywalk
+      const vault = new THREE.CylinderGeometry(
+        walkHalfW,
+        walkHalfW,
+        walkLen - 0.6,
+        12,
+        1,
+        true,
+        -Math.PI * 0.42,
+        Math.PI * 0.84,
+      );
+      vault.rotateX(-Math.PI * 0.5);
+      vault.scale(1.0, 0.68, 1.0);
+      vault.translate(walkX, y + 0.42, 0);
+      canopyGlassParts.push(vault);
+
+      // Slim dark-aluminum curved canopy rib arches matching the parapet pier rhythm
+      for (let z = -walkLen * 0.5 + 1.5; z <= walkLen * 0.5 - 1.0; z += pierStep) {
+        const rib = new THREE.TorusGeometry(walkHalfW + 0.04, 0.06, 5, 12, Math.PI * 0.84);
+        rib.rotateZ(Math.PI * 0.08);
+        rib.scale(1.0, 0.68, 1.0);
+        rib.translate(walkX, y + 0.42, z);
+        canopyRibParts.push(rib);
+      }
     }
-    const coresGeo = mergeGeometries(coreParts);
+
+    const coresGeo = assignBoxUVs(mergeGeometries(coreParts), 5.8);
     const coresMat = new THREE.MeshStandardMaterial({
-      color: 0xbcb3a4,
-      roughness: 0.9,
-      fog: false,
+      ...(concretePbr
+        ? {
+            map: concretePbr.map,
+            normalMap: concretePbr.normalMap,
+            normalScale: new THREE.Vector2(0.5, 0.5),
+            roughnessMap: concretePbr.roughnessMap,
+          }
+        : {}),
+      color: concretePbr ? 0xf6f4f0 : 0xb3aba0,
+      roughness: concretePbr ? 0.96 : 0.9,
+      metalness: 0.04,
     });
     grp.add(new THREE.Mesh(coresGeo, coresMat));
 
+    const canopyGlassGeo = mergeGeometries(canopyGlassParts);
+    const canopyGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x5c7484,
+      roughness: 0.16,
+      metalness: 0.24,
+      transparent: true,
+      opacity: 0.46,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      envMapIntensity: 1.2,
+    });
+    const canopyRibsGeo = mergeGeometries(canopyRibParts);
+
+    // Fine close-range terrace planters, organic shrubs & skywalk glazed canopies (culled >900 m; visible from Old Port at ~690 m!)
+    const habitatFineGroup = new THREE.Group();
+    habitatFineGroup.add(
+      planterInst,
+      shrubInst,
+      new THREE.Mesh(canopyGlassGeo, canopyGlassMat),
+      new THREE.Mesh(canopyRibsGeo, frameMat),
+    );
+    grp.add(habitatFineGroup);
+    this.registerFineDetail(habitatFineGroup, hx, hz, 900);
+
     this.disposables.push(
-      ...(concreteTex ? [concreteTex] : []),
+      ...(concretePbr ? [concretePbr.map, concretePbr.normalMap, concretePbr.roughnessMap] : []),
       seawallGeo,
       seawallMat,
+      embankmentGeo,
+      habitatGrassMat,
+      treeTrunksGeo,
+      treeBarkMat,
+      treeLeavesGeo,
+      treeLeafMat,
       modGeo,
       modMat,
       frameGeo,
@@ -1715,6 +3255,9 @@ export class MontrealLandmarks {
       shrubInst,
       coresGeo,
       coresMat,
+      canopyGlassGeo,
+      canopyGlassMat,
+      canopyRibsGeo,
     );
     this.root.add(grp);
   }
@@ -1889,11 +3432,12 @@ export class MontrealLandmarks {
     grp.position.set(ox, yBase, oz);
     grp.rotation.y = -2.20;
 
-    // DC 1: Sculpted hillside skirt overlapping east past manifest.bounds.minX (-3600)
-    const hillGeo = new THREE.CylinderGeometry(110, 380, 165, 16);
-    hillGeo.scale(1.05, 1, 1.15);
+    // DC 1: Sculpted hillside skirt seated cleanly under the basilica so the NW monumental staircases
+    // cascade dramatically down the front slope (top plateau ends cleanly at z = +60 m!)
+    const hillGeo = new THREE.CylinderGeometry(64, 380, 165, 24);
+    hillGeo.scale(1.06, 1, 1.04);
     const hillMesh = new THREE.Mesh(hillGeo, this.oratoryHillMat);
-    hillMesh.position.y = -82.5; // Spans world y = 0..165 m
+    hillMesh.position.set(0, -82.5, -8); // Front rim begins sloping right at z = 58.6 m where grand stairs begin!
     grp.add(hillMesh);
 
     // DC 2: Merged limestone cruciform nave + transept + portico + pediment + steps + drum
@@ -1925,20 +3469,99 @@ export class MontrealLandmarks {
     pediment.translate(0, 36, 51);
     stoneParts.push(pediment);
 
-    // 6 iconic colonnade portico columns
+    // 6 iconic colonnade portico columns with sculpted classical bases & Corinthian capitals
     for (let i = 0; i < 6; i++) {
       const colX = -22 + i * 8.8;
-      const col = new THREE.CylinderGeometry(1.75, 2.0, 29, 10);
+      const colPlinth = new THREE.BoxGeometry(4.8, 1.4, 4.8);
+      colPlinth.translate(colX, 0.7, 58);
+      const colBase = new THREE.CylinderGeometry(2.15, 2.35, 1.1, 12);
+      colBase.translate(colX, 1.9, 58);
+      const col = new THREE.CylinderGeometry(1.75, 2.0, 26.2, 12);
       col.translate(colX, 15.5, 58);
-      stoneParts.push(col);
+      const colCap = new THREE.CylinderGeometry(2.55, 1.8, 1.8, 12);
+      colCap.translate(colX, 29.4, 58);
+      const colAbacus = new THREE.BoxGeometry(5.1, 0.85, 5.1);
+      colAbacus.translate(colX, 30.6, 58);
+      stoneParts.push(colPlinth, colBase, col, colCap, colAbacus);
     }
 
-    // Grand NW 283-step terraced approach staircase cascading toward Queen-Mary
-    for (let s = 0; s < 5; s++) {
-      const stepW = 46 + s * 6;
-      const step = new THREE.BoxGeometry(stepW, 7, 13);
-      step.translate(0, -3.5 - s * 6.5, 68 + s * 11);
-      stoneParts.push(step);
+    // Grand NW 283-step terraced approach: flanked broad twin side staircases + central balustrade landings!
+    const oratoryFlights = 4;
+    for (let f = 0; f < oratoryFlights; f++) {
+      const yTop = -f * 7.2;
+      const yBot = -(f + 1) * 7.2;
+      const zBack = 63 + f * 13.5;
+      const zFront = zBack + 13.5;
+      const landingHalfW = 11.2 + f * 1.4;
+      const sideStairW = 13.5 + f * 1.2;
+
+      // Grounded central terrace landing deck + solid retaining masonry foundation descending deep into hill
+      const foundationH = 16.0;
+      const centralSub = new THREE.BoxGeometry(landingHalfW * 2, foundationH, 14.0);
+      centralSub.translate(0, yTop - foundationH * 0.5, (zBack + zFront) * 0.5);
+      stoneParts.push(centralSub);
+
+      // Central monumental balustrade landing front parapet: molded plinth + open balusters + overhanging coping rail + corner piers
+      const balZ = zFront - 0.8;
+      const balW = landingHalfW * 2 - 2.4;
+      const balPlinth = new THREE.BoxGeometry(balW, 0.55, 0.9);
+      balPlinth.translate(0, yTop + 0.28, balZ);
+      const balCap = new THREE.BoxGeometry(balW + 0.5, 0.42, 1.25);
+      balCap.translate(0, yTop + 2.05, balZ);
+      stoneParts.push(balPlinth, balCap);
+
+      const balCount = Math.max(8, Math.floor(balW / 1.45));
+      for (let b = 0; b < balCount; b++) {
+        const bx = -balW * 0.46 + (b / (balCount - 1)) * (balW * 0.92);
+        const baluster = new THREE.CylinderGeometry(0.18, 0.24, 1.35, 6);
+        baluster.translate(bx, yTop + 1.2, balZ);
+        stoneParts.push(baluster);
+      }
+
+      // Flanking stone balustrade piers & blind-arched retaining wall pilasters across the central terrace face
+      for (const sx of [-1, 1]) {
+        const pier = new THREE.BoxGeometry(2.1, 2.75, 2.1);
+        pier.translate(sx * (landingHalfW - 0.6), yTop + 1.35, balZ);
+        const pierCap = new THREE.BoxGeometry(2.5, 0.42, 2.5);
+        pierCap.translate(sx * (landingHalfW - 0.6), yTop + 2.88, balZ);
+        stoneParts.push(pier, pierCap);
+      }
+      for (const px of [-landingHalfW * 0.52, 0, landingHalfW * 0.52]) {
+        const wallPil = new THREE.BoxGeometry(1.5, 7.2, 1.1);
+        wallPil.translate(px, (yTop + yBot) * 0.5, zFront + 0.35);
+        stoneParts.push(wallPil);
+      }
+
+      // Flanking broad twin monumental side staircases (4 crisp stepped stone risers per flight + sloped cheek stringers!)
+      const subSteps = 4;
+      for (const side of [-1, 1]) {
+        const stairCenterX = side * (landingHalfW + sideStairW * 0.5 + 0.6);
+        for (let r = 0; r < subSteps; r++) {
+          const frac = (r + 1) / subSteps;
+          const stepY = yTop - frac * 7.2;
+          const stepZ = zBack + (r + 0.5) * (13.5 / subSteps);
+          const riserH = 11.5;
+          const tread = new THREE.BoxGeometry(sideStairW, riserH, 13.5 / subSteps + 0.35);
+          tread.translate(stairCenterX, stepY - riserH * 0.5 + 1.8, stepZ);
+          stoneParts.push(tread);
+        }
+
+        // Outer & inner sloped stone balustrade stringer cheek walls framing each flanking staircase
+        for (const edge of [-1, 1]) {
+          const wallX = stairCenterX + edge * (sideStairW * 0.5 + 0.45);
+          stoneParts.push(
+            makeBeam(
+              new THREE.Vector3(wallX, yTop + 1.8, zBack),
+              new THREE.Vector3(wallX, yBot + 1.8, zFront),
+              1.1,
+              2.6,
+            ),
+          );
+          const endNewel = new THREE.BoxGeometry(1.85, 3.0, 1.85);
+          endNewel.translate(wallX, yBot + 1.4, zFront + 0.4);
+          stoneParts.push(endNewel);
+        }
+      }
     }
 
     // Cylindrical tambour / drum supporting the massive copper dome (y = 38..64 m)
@@ -1968,14 +3591,39 @@ export class MontrealLandmarks {
     this.stonePbrTargets.push({ mat: stoneMat, normalScale: 0.36 });
     grp.add(new THREE.Mesh(stoneGeo, stoneMat));
 
-    // DC 3: Oxidized verdigris copper dome (r = 19.5 m, y = 64..92 m)
-    const domeGeo = new THREE.SphereGeometry(19.5, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.52);
+    // Recessed dark bronze-oak sanctuary portals behind the 6 colossal portico columns
+    const oratoryPortals: THREE.BufferGeometry[] = [];
+    for (const px of [-13.5, 0, 13.5]) {
+      const pw = px === 0 ? 7.2 : 5.4;
+      const ph = px === 0 ? 13.5 : 11.2;
+      const pDoor = new THREE.BoxGeometry(pw, ph, 0.8);
+      pDoor.translate(px, ph * 0.5, 50.25);
+      oratoryPortals.push(pDoor);
+    }
+    const oratoryPortalGeo = mergeGeometries(oratoryPortals);
+    const oratoryPortalMat = new THREE.MeshStandardMaterial({
+      color: 0x241c16,
+      roughness: 0.72,
+      metalness: 0.18,
+    });
+    const oratoryPortalMesh = new THREE.Mesh(oratoryPortalGeo, oratoryPortalMat);
+    grp.add(oratoryPortalMesh);
+    this.registerFineDetail(oratoryPortalMesh, ox, oz, 900);
+    this.disposables.push(oratoryPortalGeo, oratoryPortalMat);
+
+    // DC 3: Standing-seam mottled verdigris copper dome (r = 19.5 m, y = 64..92 m)
+    const domeGeo = scaleUVs(
+      new THREE.SphereGeometry(19.5, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      10,
+      3.5,
+    );
     domeGeo.scale(1, 28 / 19.5, 1);
     const domeMat = new THREE.MeshStandardMaterial({
-      color: 0x4e8f7a,
+      color: 0x52947f,
       roughness: 0.48,
-      metalness: 0.34,
+      metalness: 0.38,
     });
+    this.applyCopperPbr(domeMat, 0.76);
     const domeMesh = new THREE.Mesh(domeGeo, domeMat);
     domeMesh.position.set(0, 64, -2);
     grp.add(domeMesh);
@@ -2716,6 +4364,7 @@ export class MontrealLandmarks {
         new THREE.Mesh(liGeo, darkIronMat),
       );
       this.root.add(lockGrp);
+      this.registerFineDetail(lockGrp, ECLUSE_SAINT_GABRIEL.x, ECLUSE_SAINT_GABRIEL.z, 900);
       this.disposables.push(lsGeo, ltGeo, liGeo, timberMat);
     }
 
@@ -2945,6 +4594,7 @@ export class MontrealLandmarks {
         new THREE.Mesh(lGeo, this.warmLanternMat),
       );
       this.root.add(grp);
+      this.registerFineDetail(grp, st.centerX, st.centerZ, 900);
       this.disposables.push(aGeo, tGeo, dGeo, lGeo, archMat, trimMat, deckMat);
     };
 
@@ -3092,7 +4742,11 @@ export class MontrealLandmarks {
       if (pedalHullInst.instanceColor) pedalHullInst.instanceColor.needsUpdate = true;
 
       this.boatInstMeshes.push(kayakHullInst, kayakTopInst, pedalHullInst, pedalTopInst);
-      this.root.add(kayakHullInst, kayakTopInst, pedalHullInst, pedalTopInst);
+      const boatsGroup = new THREE.Group();
+      boatsGroup.add(kayakHullInst, kayakTopInst, pedalHullInst, pedalTopInst);
+      this.canalBoatsGroup = boatsGroup;
+      this.root.add(boatsGroup);
+      this.registerFineDetail(boatsGroup, 580, 1840, 900);
       this.disposables.push(
         kayakHullGeo,
         kayakTopGeo,
@@ -3212,6 +4866,14 @@ export class MontrealLandmarks {
         roughness: 0.44,
         metalness: 0.38,
       });
+      const atwaterWinMat = new THREE.MeshStandardMaterial({
+        color: 0xf4c977,
+        emissive: 0xff9f38,
+        emissiveIntensity: 0.25,
+        roughness: 0.28,
+        metalness: 0.1,
+      });
+      this.twilightGlowMats.push({ mat: atwaterWinMat, base: 0.22, boost: 1.55 });
 
       const bGeo = mergeGeometries(brickParts);
       const tGeo = mergeGeometries(trimParts);
@@ -3221,7 +4883,7 @@ export class MontrealLandmarks {
         new THREE.Mesh(bGeo, brickMat),
         new THREE.Mesh(tGeo, trimMat),
         new THREE.Mesh(cGeo, copperMat),
-        new THREE.Mesh(wGeo, this.stainedGlassMat),
+        new THREE.Mesh(wGeo, atwaterWinMat),
       );
 
       // 4 glowing Art-Deco clock faces on all 4 sides of the clock stage (y = 26.8m)
@@ -3274,7 +4936,10 @@ export class MontrealLandmarks {
       const signBack = new THREE.Mesh(signGeo, atwaterMat);
       signBack.position.set(0, 12.6, -11.75);
       signBack.rotation.y = Math.PI;
-      grp.add(signFront, signBack);
+      const atwaterSignFine = new THREE.Group();
+      atwaterSignFine.add(signFront, signBack);
+      grp.add(atwaterSignFine);
+      this.registerFineDetail(atwaterSignFine, ax, az, 900);
 
       this.root.add(grp);
       this.disposables.push(
@@ -3285,6 +4950,7 @@ export class MontrealLandmarks {
         brickMat,
         trimMat,
         copperMat,
+        atwaterWinMat,
         clockTex,
         clockMat,
         clockGeo,
@@ -3363,6 +5029,7 @@ export class MontrealLandmarks {
         { x: 725, z: 1715, bankOffset: 28.5, yaw: -0.8 },
       ];
 
+      const canalPicnicGroup = new THREE.Group();
       picnicSpots.forEach((sp, i) => {
         const st = sampleLachineCanalNearest(sp.x, sp.z, stations);
         const px = st.centerX + st.nx * sp.bankOffset;
@@ -3373,7 +5040,7 @@ export class MontrealLandmarks {
         blanket.position.set(px, py, pz);
         blanket.rotation.y = sp.yaw;
         blanket.receiveShadow = true;
-        this.root.add(blanket);
+        canalPicnicGroup.add(blanket);
 
         // Tiny retro picnic cooler + crisp white lid sitting on the corner of the mat
         const cx = px + Math.cos(sp.yaw) * 0.85;
@@ -3395,7 +5062,9 @@ export class MontrealLandmarks {
         vertexColors: true,
         roughness: 0.85,
       });
-      this.root.add(new THREE.Mesh(coolerGeo, coolerMat));
+      canalPicnicGroup.add(new THREE.Mesh(coolerGeo, coolerMat));
+      this.root.add(canalPicnicGroup);
+      this.registerFineDetail(canalPicnicGroup, 560, 1860, 900);
       this.disposables.push(coolerGeo, coolerMat);
 
       // 2-segment overhead bistro string lights along Griffintown's north waterfront promenade (zero basin/building collisions)
@@ -3474,13 +5143,16 @@ export class MontrealLandmarks {
         });
         bulbInst.instanceMatrix.needsUpdate = true;
         this.root.add(bulbInst);
+        this.registerFineDetail(bulbInst, 550, 1860, 900);
         this.disposables.push(bulbGeo, bulbInst);
       }
     }
 
     // Flush merged canal ironwork (mooring bollards + Griffintown bistro posts & cables)
     const ironGeo = mergeGeometries(canalIronParts);
-    this.root.add(new THREE.Mesh(ironGeo, darkIronMat));
+    const canalIronMesh = new THREE.Mesh(ironGeo, darkIronMat);
+    this.root.add(canalIronMesh);
+    this.registerFineDetail(canalIronMesh, 540, 1880, 900);
     this.disposables.push(ironGeo);
   }
 
@@ -3504,15 +5176,17 @@ export class MontrealLandmarks {
       metalness: 0.04,
     });
     const verdigrisCopperMat = new THREE.MeshStandardMaterial({
-      color: 0x478a78,
+      color: 0x4f9280,
       roughness: 0.44,
-      metalness: 0.36,
-    });
-    const emeraldCopperMat = new THREE.MeshStandardMaterial({
-      color: 0x3a8a68,
-      roughness: 0.42,
       metalness: 0.38,
     });
+    this.applyCopperPbr(verdigrisCopperMat, 0.72);
+    const emeraldCopperMat = new THREE.MeshStandardMaterial({
+      color: 0x3e906e,
+      roughness: 0.42,
+      metalness: 0.4,
+    });
+    this.applyCopperPbr(emeraldCopperMat, 0.72);
     const slateRoofMat = new THREE.MeshStandardMaterial({
       color: 0x3b424c,
       roughness: 0.78,
@@ -3528,6 +5202,13 @@ export class MontrealLandmarks {
       roughness: 0.82,
       metalness: 0.18,
     });
+    const darkOakTex = createDarkOakDoorTexture();
+    const darkOakMat = new THREE.MeshStandardMaterial({
+      ...(darkOakTex ? { map: darkOakTex } : {}),
+      color: darkOakTex ? 0xffffff : 0x322117,
+      roughness: 0.68,
+      metalness: 0.12,
+    });
     const goldMat = new THREE.MeshStandardMaterial({
       color: 0xf0c24b,
       emissive: 0x996d1a,
@@ -3540,9 +5221,9 @@ export class MontrealLandmarks {
     const roseMat = this.stainedGlassMat.clone();
     roseMat.map = roseTex;
     roseMat.emissiveMap = roseTex;
-    roseMat.color.setHex(0xffffff);
-    roseMat.emissive.setHex(0xffc978);
-    this.twilightGlowMats.push({ mat: roseMat, base: 0.35, boost: 1.75 });
+    roseMat.color.setHex(0xebe6dc);
+    roseMat.emissive.setHex(0xffcf82);
+    this.twilightGlowMats.push({ mat: roseMat, base: 0.26, boost: 1.85 });
 
     const gothicClockTex = createClockFaceTexture(false);
     const gothicClockMat = this.clockGlowMat.clone();
@@ -3557,6 +5238,8 @@ export class MontrealLandmarks {
       emeraldCopperMat,
       slateRoofMat,
       darkLouverMat,
+      ...(darkOakTex ? [darkOakTex] : []),
+      darkOakMat,
       goldMat,
       roseTex,
       roseMat,
@@ -3573,7 +5256,37 @@ export class MontrealLandmarks {
       parts.push(arm);
     };
 
-    // 9a. Notre-Dame Basilica (919.9, 58.8) — existing Overture nave h=24m, facing NW toward Place d'Armes
+    /**
+     * Helper: build a hollow pointed Gothic stone archivolt arch ring (3D extruded arch border
+     * with open interior so recessed dark-oak doors & tympanum sit authentically inside!).
+     */
+    const makePointedArchivolt = (
+      outerW: number,
+      outerH: number,
+      ringThick: number,
+      depth: number,
+    ): THREE.BufferGeometry => {
+      const hw = outerW * 0.5;
+      const springY = outerH * 0.62;
+      const shape = new THREE.Shape();
+      shape.moveTo(-hw, 0);
+      shape.lineTo(-hw, springY);
+      shape.quadraticCurveTo(-hw * 0.92, outerH * 0.88, 0, outerH);
+      shape.quadraticCurveTo(hw * 0.92, outerH * 0.88, hw, springY);
+      shape.lineTo(hw, 0);
+      const ihw = Math.max(0.3, hw - ringThick);
+      const ih = Math.max(springY + 0.4, outerH - ringThick * 1.15);
+      shape.lineTo(ihw, 0);
+      shape.lineTo(ihw, springY);
+      shape.quadraticCurveTo(ihw * 0.92, ih * 0.88, 0, ih);
+      shape.quadraticCurveTo(-ihw * 0.92, ih * 0.88, -ihw, springY);
+      shape.lineTo(-ihw, 0);
+      shape.closePath();
+      return new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 8 });
+    };
+
+    // 9a. Notre-Dame Basilica (919.9, 58.8) — twin 69m Gothic towers, sculpted torus Rose Window frame,
+    // recessed carved dark-oak triple doors inside stepped stone archivolts & -3 m sunken foundation skirt
     {
       const nx = 919.9;
       const nz = 58.8;
@@ -3586,9 +5299,22 @@ export class MontrealLandmarks {
       const stoneParts: THREE.BufferGeometry[] = [];
       const louverParts: THREE.BufferGeometry[] = [];
       const slateParts: THREE.BufferGeometry[] = [];
-      const portalParts: THREE.BufferGeometry[] = [];
+      const oakDoorParts: THREE.BufferGeometry[] = [];
+      const tympanumParts: THREE.BufferGeometry[] = [];
       const goldParts: THREE.BufferGeometry[] = [];
       const facadeZ = 34.0;
+
+      // -3.2 m sunken greystone foundation plinth skirt grounding the entire basilica & entrance steps on Old Montreal slopes
+      const ndPlinth = new THREE.BoxGeometry(43.6, 4.0, 77.0);
+      ndPlinth.translate(0, -1.2, 2.0); // Spans y = -3.2..+0.8 m
+      stoneParts.push(ndPlinth);
+
+      // 3 grand entrance steps spanning the triple Gothic portals
+      for (let s = 0; s < 3; s++) {
+        const step = new THREE.BoxGeometry(22.5 + s * 0.8, 3.6 - s * 0.24, 1.4);
+        step.translate(0, -1.3 - s * 0.12, facadeZ + 5.2 + s * 0.9);
+        stoneParts.push(step);
+      }
 
       // Twin soaring 69m neo-Gothic towers: Persévérance (west) & Tempérance (east), spaced ±15m
       for (const side of [-1, 1]) {
@@ -3661,6 +5387,26 @@ export class MontrealLandmarks {
       centerWall.translate(0, 18.0, facadeZ - 0.8);
       stoneParts.push(centerWall);
 
+      // Sculpted Gothic stringcourse molding separating the triple portal arcade from the Rose Window gallery
+      const galleryLedge = new THREE.BoxGeometry(21.4, 1.0, 1.8);
+      galleryLedge.translate(0, 15.2, facadeZ + 4.3);
+      stoneParts.push(galleryLedge);
+
+      // 3 iconic Gothic niche statues (St. Joseph, Virgin Mary, St. John the Baptist) above the triple portals!
+      for (const sx of [-6.4, 0, 6.4]) {
+        const nichePed = new THREE.BoxGeometry(1.4, 1.0, 1.0);
+        nichePed.translate(sx, 16.0, facadeZ + 4.3);
+        const canopySpire = new THREE.ConeGeometry(0.9, 2.2, 4);
+        canopySpire.rotateY(Math.PI / 4);
+        canopySpire.translate(sx, 20.1, facadeZ + 4.3);
+        stoneParts.push(nichePed, canopySpire);
+        const robe = new THREE.CylinderGeometry(0.32, 0.44, 2.3, 8);
+        robe.translate(sx, 17.6, facadeZ + 4.35);
+        const head = new THREE.SphereGeometry(0.26, 8, 6);
+        head.translate(sx, 18.95, facadeZ + 4.35);
+        goldParts.push(robe, head);
+      }
+
       const gableShape = new THREE.Shape();
       gableShape.moveTo(-10.2, 0);
       gableShape.lineTo(10.2, 0);
@@ -3682,50 +5428,110 @@ export class MontrealLandmarks {
       naveRoof.translate(0, 23.8, facadeZ - 67.5);
       slateParts.push(naveRoof);
 
-      // Three pointed Gothic arch portals with cobalt-blue/gold interior glow at street level!
+      // Triple recessed Gothic portals: 3 stepped concentric stone archivolts projecting cleanly IN FRONT of
+      // centerWall (front face z = facadeZ + 4.0) so recessed dark-oak double doors & leaded tympanums are 100% visible!
       for (const px of [-6.4, 0, 6.4]) {
-        const portalW = px === 0 ? 5.2 : 4.2;
-        const portalH = px === 0 ? 11.4 : 10.2;
-        const archShape = new THREE.Shape();
-        archShape.moveTo(-portalW * 0.5, 0);
-        archShape.lineTo(portalW * 0.5, 0);
-        archShape.lineTo(portalW * 0.5, portalH * 0.65);
-        archShape.quadraticCurveTo(portalW * 0.45, portalH * 0.9, 0, portalH);
-        archShape.quadraticCurveTo(-portalW * 0.45, portalH * 0.9, -portalW * 0.5, portalH * 0.65);
-        archShape.closePath();
-        const portal = new THREE.ExtrudeGeometry(archShape, { depth: 1.4, bevelEnabled: false });
-        portal.translate(px, 0.2, facadeZ + 3.4);
-        portalParts.push(portal);
+        const isCenter = px === 0;
+        const outerW = isCenter ? 6.4 : 5.2;
+        const outerH = isCenter ? 12.8 : 11.4;
 
-        // Pointed Gothic gablet trim & golden accent framing each portal
-        const goldRim = new THREE.BoxGeometry(portalW * 0.35, 0.5, 0.5);
-        goldRim.translate(px, portalH + 0.6, facadeZ + 4.8);
-        goldParts.push(goldRim);
+        // 3 receding stepped stone Gothic archivolt orders stepping from z = facadeZ + 5.75 back to z = facadeZ + 4.05!
+        for (let step = 0; step < 3; step++) {
+          const w = outerW - step * 0.72;
+          const h = outerH - step * 0.52;
+          const arch = makePointedArchivolt(w, h, 0.44, 0.62);
+          arch.translate(px, 0.4, facadeZ + 5.15 - step * 0.52);
+          stoneParts.push(arch);
+
+          // Slim Gothic clustered stone jamb colonnettes inside each archivolt step
+          for (const side of [-1, 1]) {
+            const col = new THREE.CylinderGeometry(0.14, 0.16, h * 0.62, 6);
+            col.translate(px + side * (w * 0.5 - 0.24), 0.4 + h * 0.31, facadeZ + 5.45 - step * 0.52);
+            stoneParts.push(col);
+          }
+        }
+
+        // Pointed stone Gothic gablet hood (wimperg) + gilded finial crowning each archivolt
+        const gHalf = outerW * 0.52;
+        stoneParts.push(
+          makeBeam(
+            new THREE.Vector3(px - gHalf, outerH * 0.66, facadeZ + 5.65),
+            new THREE.Vector3(px, outerH + 1.45, facadeZ + 5.65),
+            0.38,
+            0.48,
+          ),
+          makeBeam(
+            new THREE.Vector3(px + gHalf, outerH * 0.66, facadeZ + 5.65),
+            new THREE.Vector3(px, outerH + 1.45, facadeZ + 5.65),
+            0.38,
+            0.48,
+          ),
+        );
+        const finial = new THREE.ConeGeometry(0.24, 0.85, 4);
+        finial.translate(px, outerH + 1.85, facadeZ + 5.65);
+        goldParts.push(finial);
+
+        // Recessed carved dark-oak Gothic double doors set cleanly in front of centerWall (z = 4.0) yet deeply recessed inside archivolts (z = 4.11..5.77)!
+        const doorW = outerW - 2.02;
+        const doorH = outerH * 0.62;
+        const doorBox = new THREE.BoxGeometry(doorW, doorH, 0.36);
+        doorBox.translate(px, 0.4 + doorH * 0.5, facadeZ + 4.16);
+        oakDoorParts.push(doorBox);
+
+        // Carved stone transom lintel bar separating dark-oak doors from leaded Gothic tympanum
+        const lintel = new THREE.BoxGeometry(doorW + 0.56, 0.38, 0.62);
+        lintel.translate(px, 0.4 + doorH + 0.16, facadeZ + 4.34);
+        stoneParts.push(lintel);
+
+        // Warm leaded stained-glass pointed tympanum deeply recessed above the oak double doors
+        const tympH = outerH - 1.5 - doorH;
+        const tympBox = new THREE.BoxGeometry(doorW * 0.88, Math.max(1.4, tympH), 0.28);
+        tympBox.translate(px, 0.4 + doorH + tympH * 0.46, facadeZ + 4.12);
+        tympanumParts.push(tympBox);
       }
 
-      // Glowing stained-glass Rose Window centered above the triple Gothic portals
-      const roseGeo = new THREE.CircleGeometry(4.4, 28);
-      roseGeo.translate(0, 25.5, facadeZ + 4.3);
+      // Sculpted stone torus Rose Window frame (deep outer molded torus + inner chamfered ring + surround!)
+      const roseOuterTorus = new THREE.TorusGeometry(4.78, 0.52, 12, 36);
+      roseOuterTorus.translate(0, 26.2, facadeZ + 4.35);
+      const roseInnerTorus = new THREE.TorusGeometry(4.32, 0.24, 10, 32);
+      roseInnerTorus.translate(0, 26.2, facadeZ + 4.22);
+      const roseBackingRing = new THREE.CylinderGeometry(5.15, 5.15, 0.6, 28, 1, true);
+      roseBackingRing.rotateX(Math.PI / 2);
+      roseBackingRing.translate(0, 26.2, facadeZ + 4.05);
+      stoneParts.push(roseOuterTorus, roseInnerTorus, roseBackingRing);
+
+      // Glowing 512px leaded Rose Window recessed cleanly inside the sculpted torus stone frame
+      const roseGeo = new THREE.CircleGeometry(4.28, 32);
+      roseGeo.translate(0, 26.2, facadeZ + 4.18);
       const roseMesh = new THREE.Mesh(roseGeo, roseMat);
       grp.add(roseMesh);
 
       const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
       const lGeo = mergeGeometries(louverParts);
       const slGeo = assignBoxUVs(mergeGeometries(slateParts), 6.0);
-      const pGeo = mergeGeometries(portalParts);
+      const dGeo = mergeGeometries(oakDoorParts, true);
+      const tGeo = mergeGeometries(tympanumParts, true);
       const gGeo = mergeGeometries(goldParts);
+
+      const ndFineGroup = new THREE.Group();
+      ndFineGroup.add(
+        new THREE.Mesh(lGeo, darkLouverMat),
+        new THREE.Mesh(dGeo, darkOakMat),
+      );
       grp.add(
         new THREE.Mesh(sGeo, greystoneMat),
-        new THREE.Mesh(lGeo, darkLouverMat),
         new THREE.Mesh(slGeo, slateRoofMat),
-        new THREE.Mesh(pGeo, this.notreDamePortalMat),
+        new THREE.Mesh(tGeo, this.notreDamePortalMat),
         new THREE.Mesh(gGeo, goldMat),
+        ndFineGroup,
       );
+      this.registerFineDetail(ndFineGroup, nx, nz, 900);
       this.root.add(grp);
-      this.disposables.push(sGeo, lGeo, slGeo, pGeo, gGeo, roseGeo);
+      this.disposables.push(sGeo, lGeo, slGeo, dGeo, tGeo, gGeo, roseGeo);
     }
 
-    // 9b. Mary, Queen of the World Cathedral (-22.9, 644.5) — 77m oxidized verdigris-copper St. Peter's dome
+    // 9b. Mary, Queen of the World Cathedral (-22.9, 644.5) — 77m standing-seam verdigris-copper dome,
+    // Corinthian column capitals & bases, 13 sculpted roof patron-saint statues & -3 m sunken foundation skirt
     {
       const mx = -22.9;
       const mz = 644.5;
@@ -3740,37 +5546,59 @@ export class MontrealLandmarks {
       const copperParts: THREE.BufferGeometry[] = [];
       const goldParts: THREE.BufferGeometry[] = [];
 
-      // Classical octagonal plinth + cylindrical drum cleanly enveloping the Overture 63m white core (r=12.4m -> r=14.0m)
-      const plinth = new THREE.CylinderGeometry(15.2, 15.6, 4.5, 16);
+      // -3.2 m sunken greystone foundation plinth skirts under main cathedral body & front portico + entrance steps
+      const navePlinth = new THREE.BoxGeometry(33.0, 3.8, 66.0);
+      navePlinth.translate(0, -1.3, 4.0); // Spans y = -3.2..+0.6 m
+      const porticoPlinth = new THREE.BoxGeometry(32.0, 4.0, 12.5);
+      porticoPlinth.translate(0, -1.2, 35.5);
+      stoneParts.push(navePlinth, porticoPlinth);
+      for (let s = 0; s < 3; s++) {
+        const step = new THREE.BoxGeometry(28.5 + s * 1.2, 3.4 - s * 0.25, 1.3);
+        step.translate(0, -1.4 - s * 0.12, 41.2 + s * 1.0);
+        stoneParts.push(step);
+      }
+
+      // Classical octagonal plinth + cylindrical drum cleanly enveloping the Overture 63m white core
+      const plinth = new THREE.CylinderGeometry(15.6, 16.0, 4.5, 16);
       plinth.translate(0, 34.5, 0);
       stoneParts.push(plinth);
 
-      const drum = new THREE.CylinderGeometry(14.0, 14.3, 18.5, 28);
+      const drum = new THREE.CylinderGeometry(14.5, 14.8, 18.5, 28);
       drum.translate(0, 45.8, 0);
       stoneParts.push(drum);
 
-      const drumCornice = new THREE.CylinderGeometry(15.1, 14.4, 2.2, 28);
+      const drumCornice = new THREE.CylinderGeometry(15.6, 14.9, 2.2, 28);
       drumCornice.translate(0, 55.6, 0);
       stoneParts.push(drumCornice);
 
-      // 16 paired Corinthian buttress pilasters & recessed dark arched windows ringing the drum
+      // 16 paired Corinthian buttress pilasters (with molded bases & capitals!) & recessed arched windows ringing the drum
       for (let i = 0; i < 16; i++) {
         const ang = (i / 16) * Math.PI * 2;
-        const pil = new THREE.BoxGeometry(1.35, 17.5, 1.8);
+        const pil = new THREE.BoxGeometry(1.35, 16.2, 1.8);
         pil.rotateY(-ang);
-        pil.translate(Math.cos(ang) * 14.35, 45.8, Math.sin(ang) * 14.35);
-        stoneParts.push(pil);
+        pil.translate(Math.cos(ang) * 14.85, 45.8, Math.sin(ang) * 14.85);
+        const pilBase = new THREE.BoxGeometry(1.75, 0.9, 2.15);
+        pilBase.rotateY(-ang);
+        pilBase.translate(Math.cos(ang) * 14.9, 37.3, Math.sin(ang) * 14.9);
+        const pilCap = new THREE.BoxGeometry(1.85, 0.95, 2.2);
+        pilCap.rotateY(-ang);
+        pilCap.translate(Math.cos(ang) * 14.9, 54.1, Math.sin(ang) * 14.9);
+        stoneParts.push(pil, pilBase, pilCap);
 
         const midAng = ((i + 0.5) / 16) * Math.PI * 2;
         const win = new THREE.BoxGeometry(1.9, 9.2, 0.5);
         win.rotateY(-midAng + Math.PI / 2);
-        win.translate(Math.cos(midAng) * 14.12, 46.2, Math.sin(midAng) * 14.12);
+        win.translate(Math.cos(midAng) * 14.62, 46.2, Math.sin(midAng) * 14.62);
         winParts.push(win);
       }
 
-      // Iconic scaled St. Peter's oxidized verdigris-copper dome rising from y=56m cleanly past 75m (apex ~77m)
-      const dome = new THREE.SphereGeometry(13.8, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52);
-      dome.scale(1, 20.5 / 13.8, 1);
+      // Iconic scaled St. Peter's standing-seam verdigris-copper dome rising from y=56m cleanly past 75m (enveloping Overture core cleanly!)
+      const dome = scaleUVs(
+        new THREE.SphereGeometry(14.4, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        8,
+        3,
+      );
+      dome.scale(1, 20.8 / 14.4, 1);
       dome.translate(0, 56.2, 0);
       copperParts.push(dome);
 
@@ -3781,14 +5609,14 @@ export class MontrealLandmarks {
           const p0 = (s / 5) * Math.PI * 0.48;
           const p1 = ((s + 1) / 5) * Math.PI * 0.48;
           const v0 = new THREE.Vector3(
-            Math.cos(ang) * Math.cos(p0) * 14.0,
-            56.2 + Math.sin(p0) * 20.7,
-            Math.sin(ang) * Math.cos(p0) * 14.0,
+            Math.cos(ang) * Math.cos(p0) * 14.55,
+            56.2 + Math.sin(p0) * 21.0,
+            Math.sin(ang) * Math.cos(p0) * 14.55,
           );
           const v1 = new THREE.Vector3(
-            Math.cos(ang) * Math.cos(p1) * 14.0,
-            56.2 + Math.sin(p1) * 20.7,
-            Math.sin(ang) * Math.cos(p1) * 14.0,
+            Math.cos(ang) * Math.cos(p1) * 14.55,
+            56.2 + Math.sin(p1) * 21.0,
+            Math.sin(ang) * Math.cos(p1) * 14.55,
           );
           copperParts.push(makeBeam(v0, v1, 0.42, 0.42));
         }
@@ -3810,9 +5638,11 @@ export class MontrealLandmarks {
 
       // Neoclassical front portico colonnade + pediment facing René-Lévesque / Dorchester Square
       const porticoZ = 34.0;
-      const porticoEntab = new THREE.BoxGeometry(28, 3.6, 8.5);
-      porticoEntab.translate(0, 21.5, porticoZ);
-      stoneParts.push(porticoEntab);
+      const porticoEntab = new THREE.BoxGeometry(28.6, 3.6, 8.8);
+      porticoEntab.translate(0, 21.6, porticoZ);
+      const porticoBalustrade = new THREE.BoxGeometry(28.8, 1.35, 1.1);
+      porticoBalustrade.translate(0, 23.9, porticoZ + 3.5);
+      stoneParts.push(porticoEntab, porticoBalustrade);
 
       const pedShape = new THREE.Shape();
       pedShape.moveTo(-14.5, 0);
@@ -3820,37 +5650,78 @@ export class MontrealLandmarks {
       pedShape.lineTo(0, 6.4);
       pedShape.closePath();
       const pediment = new THREE.ExtrudeGeometry(pedShape, { depth: 7.4, bevelEnabled: false });
-      pediment.translate(0, 23.2, porticoZ - 3.7);
+      pediment.translate(0, 23.3, porticoZ - 3.7);
       stoneParts.push(pediment);
 
+      // 6 colossal portico columns with sculpted square plinths, Attic torus bases, flared Corinthian capitals & abaci!
       for (let i = 0; i < 6; i++) {
         const cx = -11.0 + i * 4.4;
-        const col = new THREE.CylinderGeometry(0.95, 1.1, 19.8, 10);
-        col.translate(cx, 9.9, porticoZ + 2.8);
-        stoneParts.push(col);
+        const cz = porticoZ + 2.8;
+        const colPlinth = new THREE.BoxGeometry(2.75, 0.85, 2.75);
+        colPlinth.translate(cx, 1.0, cz);
+        const colTorus = new THREE.CylinderGeometry(1.26, 1.42, 0.65, 12);
+        colTorus.translate(cx, 1.72, cz);
+        const colShaft = new THREE.CylinderGeometry(0.95, 1.12, 16.4, 12);
+        colShaft.translate(cx, 10.2, cz);
+        const colNeck = new THREE.TorusGeometry(1.0, 0.12, 6, 12);
+        colNeck.rotateX(Math.PI / 2);
+        colNeck.translate(cx, 18.35, cz);
+        const colCap = new THREE.CylinderGeometry(1.48, 0.96, 1.25, 12);
+        colCap.translate(cx, 18.95, cz);
+        const colAbacus = new THREE.BoxGeometry(2.8, 0.45, 2.8);
+        colAbacus.translate(cx, 19.75, cz);
+        stoneParts.push(colPlinth, colTorus, colShaft, colNeck, colCap, colAbacus);
       }
-      // Subtle silhouette of the iconic rooftop patron-saint statues crowning the parapet
-      for (let i = -3; i <= 3; i++) {
-        const statue = new THREE.CylinderGeometry(0.42, 0.55, 3.4, 6);
-        statue.translate(i * 3.8, 25.0 + (i === 0 ? 5.6 : 0), porticoZ + 3.4);
-        stoneParts.push(statue);
+
+      // 13 iconic sculpted patron-saint statues crowning the horizontal roofline balustrade (patinated bronze-copper on solid limestone pedestals!)
+      for (let i = -6; i <= 6; i++) {
+        const sx = i * 2.25;
+        const baseY = 24.5;
+        const pedH = i === 0 ? 1.85 : 1.25;
+        const sz = porticoZ + 3.45;
+
+        const pedestal = new THREE.BoxGeometry(1.05, pedH, 1.05);
+        pedestal.translate(sx, baseY + pedH * 0.5, sz);
+        const pedCap = new THREE.BoxGeometry(1.22, 0.22, 1.22);
+        pedCap.translate(sx, baseY + pedH + 0.11, sz);
+        stoneParts.push(pedestal, pedCap);
+
+        // Sculpted multi-part classical saint silhouette (robed skirt + draped mantle/shoulders + sculpted head + staff/gesture)
+        const sy0 = baseY + pedH + 0.22;
+        const skirt = new THREE.CylinderGeometry(0.32, 0.48, 1.95, 8);
+        skirt.translate(sx, sy0 + 0.98, sz);
+        const torso = new THREE.BoxGeometry(0.82, 0.95, 0.46);
+        torso.rotateY((i % 3 - 1) * 0.22);
+        torso.translate(sx, sy0 + 2.35, sz);
+        const head = new THREE.SphereGeometry(0.28, 8, 6);
+        head.translate(sx, sy0 + 3.06, sz);
+        // Subtle raised arm or bishop's crosier silhouette giving each patron saint distinct posture
+        const armSide = i % 2 === 0 ? 1 : -1;
+        const arm = new THREE.BoxGeometry(0.18, 0.9, 0.18);
+        arm.rotateZ(armSide * -0.45);
+        arm.translate(sx + armSide * 0.48, sy0 + 2.55, sz + 0.12);
+        copperParts.push(skirt, torso, head, arm);
       }
 
       const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
       const wGeo = mergeGeometries(winParts);
-      const cGeo = mergeGeometries(copperParts);
+      const cGeo = mergeGeometries(copperParts, true);
       const gGeo = mergeGeometries(goldParts);
+      const mqFineGroup = new THREE.Group();
+      mqFineGroup.add(new THREE.Mesh(wGeo, darkLouverMat));
       grp.add(
         new THREE.Mesh(sGeo, warmLimestoneMat),
-        new THREE.Mesh(wGeo, darkLouverMat),
+        mqFineGroup,
         new THREE.Mesh(cGeo, verdigrisCopperMat),
         new THREE.Mesh(gGeo, goldMat),
       );
+      this.registerFineDetail(mqFineGroup, mx, mz, 900);
       this.root.add(grp);
       this.disposables.push(sGeo, wGeo, cGeo, gGeo);
     }
 
-    // 9c. Christ Church Cathedral (-166.7, 138.6) — 70m oxidized verdigris-copper Gothic needle spire!
+    // 9c. Christ Church Cathedral (-166.7, 138.6) — 70m standing-seam verdigris-copper Gothic needle spire,
+    // leaded Gothic lancet stained glass & -3 m sunken cruciform foundation skirt
     {
       const cx = -166.7;
       const cz = 138.6;
@@ -3864,6 +5735,13 @@ export class MontrealLandmarks {
       const slateParts: THREE.BufferGeometry[] = [];
       const glassParts: THREE.BufferGeometry[] = [];
       const goldParts: THREE.BufferGeometry[] = [];
+
+      // -3.2 m sunken cruciform greystone foundation plinth skirt grounding Christ Church on Ste-Catherine slopes
+      const navePlinth = new THREE.BoxGeometry(20.6, 3.8, 47.2);
+      navePlinth.translate(0, -1.3, 0);
+      const tranPlinth = new THREE.BoxGeometry(33.2, 3.8, 20.4);
+      tranPlinth.translate(0, -1.3, 0);
+      stoneParts.push(navePlinth, tranPlinth);
 
       // Steep Gothic slate nave & transept roofs crowning the 12.5m Overture cruciform base
       const roofShape = new THREE.Shape();
@@ -3903,36 +5781,36 @@ export class MontrealLandmarks {
         }
       }
 
-      // Glowing Gothic lancet stained-glass windows on all 4 sides of the tower + gable ends
+      // Glowing leaded Gothic lancet stained-glass windows on all 4 sides of the tower + gable ends
       for (let f = 0; f < 4; f++) {
         const ang = (f * Math.PI) / 2;
         for (const wx of [-1.8, 1.8]) {
-          const lancet = new THREE.BoxGeometry(1.45, 7.2, 0.35);
+          const lancet = new THREE.BoxGeometry(1.55, 7.4, 0.35);
           lancet.translate(wx, 29.5, 5.08);
           lancet.rotateY(ang);
           glassParts.push(lancet);
         }
       }
       for (const gz of [-23.1, 23.1]) {
-        const gw = new THREE.BoxGeometry(4.4, 8.2, 0.35);
+        const gw = new THREE.BoxGeometry(4.6, 8.6, 0.35);
         gw.translate(0, 15.6, gz);
         glassParts.push(gw);
       }
 
-      // Unmistakable soaring 70m oxidized verdigris-copper octagonal Gothic needle spire!
-      const spireBase = new THREE.CylinderGeometry(4.2, 4.9, 4.0, 8);
+      // Unmistakable soaring 70m standing-seam verdigris-copper octagonal Gothic needle spire!
+      const spireBase = scaleUVs(new THREE.CylinderGeometry(4.2, 4.9, 4.0, 8), 4, 1);
       spireBase.translate(0, 37.2, 0);
       copperParts.push(spireBase);
 
-      const needleSpire = new THREE.ConeGeometry(4.25, 31.2, 8);
+      const needleSpire = scaleUVs(new THREE.ConeGeometry(4.25, 31.2, 8), 4, 5);
       needleSpire.translate(0, 54.6, 0); // Apex reaches 70.2m!
       copperParts.push(needleSpire);
       addCross(goldParts, 0, 69.8, 0, 2.8);
 
       const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
-      const cGeo = mergeGeometries(copperParts);
+      const cGeo = mergeGeometries(copperParts, true);
       const slGeo = assignBoxUVs(mergeGeometries(slateParts), 6.0);
-      const glGeo = mergeGeometries(glassParts);
+      const glGeo = mergeGeometries(glassParts, true);
       const gGeo = mergeGeometries(goldParts);
       grp.add(
         new THREE.Mesh(sGeo, greystoneMat),
@@ -3945,7 +5823,8 @@ export class MontrealLandmarks {
       this.disposables.push(sGeo, cGeo, slGeo, glGeo, gGeo);
     }
 
-    // 9d. St. Patrick's Basilica (239.3, 160.3) — 69m emerald-copper Gothic steeple, clock tower & gable
+    // 9d. St. Patrick's Basilica (239.3, 160.3) — 69m standing-seam emerald-copper Gothic steeple,
+    // leaded Gothic lancet stained glass, clock tower & -3 m sunken foundation skirt
     {
       const sx = 239.3;
       const sz = 160.3;
@@ -3959,6 +5838,13 @@ export class MontrealLandmarks {
       const glassParts: THREE.BufferGeometry[] = [];
       const goldParts: THREE.BufferGeometry[] = [];
 
+      // -3.2 m sunken greystone foundation plinth skirt + front threshold grounding St. Patrick's on René-Lévesque hill
+      const stpPlinth = new THREE.BoxGeometry(30.4, 3.8, 56.8);
+      stpPlinth.translate(0, -1.3, 0.6);
+      const stpEntry = new THREE.BoxGeometry(15.0, 3.8, 6.2);
+      stpEntry.translate(0, -1.3, 27.6);
+      stoneParts.push(stpPlinth, stpEntry);
+
       // Pointed Gothic gable & steep emerald-patinated nave roof rising over the 15.5m Overture base
       const gableShape = new THREE.Shape();
       gableShape.moveTo(-14.5, 0);
@@ -3969,7 +5855,10 @@ export class MontrealLandmarks {
       frontGable.translate(0, 15.2, 22.5);
       stoneParts.push(frontGable);
 
-      const naveRoof = new THREE.ExtrudeGeometry(gableShape, { depth: 50, bevelEnabled: false });
+      const naveRoof = assignBoxUVs(
+        new THREE.ExtrudeGeometry(gableShape, { depth: 50, bevelEnabled: false }),
+        5.0,
+      );
       naveRoof.translate(0, 15.2, -26.5);
       copperParts.push(naveRoof);
 
@@ -3990,22 +5879,22 @@ export class MontrealLandmarks {
         }
       }
 
-      // Warm Gothic lancet stained-glass windows on tower front & sides
-      const mainLancet = new THREE.BoxGeometry(3.2, 10.2, 0.4);
+      // Warm leaded Gothic lancet stained-glass windows on tower front & sides
+      const mainLancet = new THREE.BoxGeometry(3.4, 10.6, 0.4);
       mainLancet.translate(0, 22.5, 27.95);
       glassParts.push(mainLancet);
       for (const side of [-1, 1]) {
-        const sWin = new THREE.BoxGeometry(0.4, 8.2, 2.6);
+        const sWin = new THREE.BoxGeometry(0.4, 8.4, 2.8);
         sWin.translate(side * 5.95, 24.5, 22.0);
         glassParts.push(sWin);
       }
 
-      // Soaring 69m emerald-copper Gothic steeple + gilded cross
-      const steepleCollar = new THREE.CylinderGeometry(4.4, 5.2, 3.6, 8);
+      // Soaring 69m standing-seam emerald-copper Gothic steeple + gilded cross
+      const steepleCollar = scaleUVs(new THREE.CylinderGeometry(4.4, 5.2, 3.6, 8), 4, 1);
       steepleCollar.translate(0, 42.6, 22.0);
       copperParts.push(steepleCollar);
 
-      const steeple = new THREE.ConeGeometry(4.45, 25.0, 8);
+      const steeple = scaleUVs(new THREE.ConeGeometry(4.45, 25.0, 8), 4, 4.5);
       steeple.translate(0, 56.5, 22.0); // Apex reaches 69.0m!
       copperParts.push(steeple);
       addCross(goldParts, 0, 68.8, 22.0, 2.8);
@@ -4021,22 +5910,25 @@ export class MontrealLandmarks {
       }
 
       const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
-      const cGeo = mergeGeometries(copperParts);
-      const glGeo = mergeGeometries(glassParts);
+      const cGeo = mergeGeometries(copperParts, true);
+      const glGeo = mergeGeometries(glassParts, true);
       const gGeo = mergeGeometries(goldParts);
       const clGeo = mergeGeometries(clockParts, true);
+      const clockMesh = new THREE.Mesh(clGeo, gothicClockMat);
       grp.add(
         new THREE.Mesh(sGeo, greystoneMat),
         new THREE.Mesh(cGeo, emeraldCopperMat),
         new THREE.Mesh(glGeo, this.stainedGlassMat),
         new THREE.Mesh(gGeo, goldMat),
-        new THREE.Mesh(clGeo, gothicClockMat),
+        clockMesh,
       );
+      this.registerFineDetail(clockMesh, sx, sz, 900);
       this.root.add(grp);
       this.disposables.push(sGeo, cGeo, glGeo, gGeo, clGeo);
     }
 
-    // 9e. Saint-Jean-Baptiste Church (Plateau) (-827.8, -1763.2) — Baroque-Revival twin 54m copper-domed towers + central dome
+    // 9e. Saint-Jean-Baptiste Church (Plateau) (-827.8, -1763.2) — Baroque-Revival twin 54m standing-seam
+    // copper-domed towers, central dome, leaded stained glass & -3 m sunken foundation skirt
     {
       const jx = -827.8;
       const jz = -1763.2;
@@ -4050,6 +5942,13 @@ export class MontrealLandmarks {
       const copperParts: THREE.BufferGeometry[] = [];
       const glassParts: THREE.BufferGeometry[] = [];
       const goldParts: THREE.BufferGeometry[] = [];
+
+      // -3.2 m sunken greystone foundation plinth skirt + entrance apron grounding Saint-Jean-Baptiste on Rue Rachel
+      const sjbPlinth = new THREE.BoxGeometry(40.6, 3.8, 54.0);
+      sjbPlinth.translate(0, -1.3, 2.0);
+      const sjbSteps = new THREE.BoxGeometry(28.0, 3.8, 5.2);
+      sjbSteps.translate(0, -1.3, 27.6);
+      stoneParts.push(sjbPlinth, sjbSteps);
 
       // Baroque-Revival pedimented frontispiece linking the twin bell towers
       const frontWall = new THREE.BoxGeometry(28.0, 24.5, 9.0);
@@ -4065,7 +5964,7 @@ export class MontrealLandmarks {
       barPed.translate(0, 24.2, 24.2);
       stoneParts.push(barPed);
 
-      // Twin 54m Baroque-Revival copper-domed bell towers
+      // Twin 54m Baroque-Revival standing-seam copper-domed bell towers
       for (const side of [-1, 1]) {
         const tx = side * 14.5;
         const shaft = new THREE.BoxGeometry(9.6, 34.0, 9.6);
@@ -4077,7 +5976,11 @@ export class MontrealLandmarks {
         stoneParts.push(belfry);
 
         // Baroque ogee verdigris-copper bell dome + lantern cupola peaking at 54m
-        const tDome = new THREE.SphereGeometry(4.5, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56);
+        const tDome = scaleUVs(
+          new THREE.SphereGeometry(4.5, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
+          3.5,
+          2,
+        );
         tDome.scale(1, 7.6 / 4.5, 1);
         tDome.translate(tx, 41.0, 22.0);
         copperParts.push(tDome);
@@ -4086,13 +5989,13 @@ export class MontrealLandmarks {
         tLantern.translate(tx, 49.6, 22.0);
         stoneParts.push(tLantern);
 
-        const tCap = new THREE.ConeGeometry(1.35, 2.4, 8);
+        const tCap = scaleUVs(new THREE.ConeGeometry(1.35, 2.4, 8), 2, 1.5);
         tCap.translate(tx, 52.4, 22.0);
         copperParts.push(tCap);
         addCross(goldParts, tx, 53.4, 22.0, 2.2);
 
-        // Warm lit belfry arch windows
-        const win = new THREE.BoxGeometry(2.2, 5.2, 0.4);
+        // Warm lit leaded Gothic lancet belfry arch windows
+        const win = new THREE.BoxGeometry(2.4, 5.4, 0.4);
         win.translate(tx, 37.4, 26.5);
         glassParts.push(win);
       }
@@ -4106,7 +6009,11 @@ export class MontrealLandmarks {
       sancCornice.translate(0, 30.8, -4.0);
       stoneParts.push(sancCornice);
 
-      const sancDome = new THREE.SphereGeometry(11.4, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
+      const sancDome = scaleUVs(
+        new THREE.SphereGeometry(11.4, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        7,
+        3,
+      );
       sancDome.scale(1, 14.0 / 11.4, 1);
       sancDome.translate(0, 31.4, -4.0);
       copperParts.push(sancDome);
@@ -4116,15 +6023,17 @@ export class MontrealLandmarks {
       stoneParts.push(sancLantern);
       addCross(goldParts, 0, 48.8, -4.0, 3.0);
 
-      // Central warm stained-glass facade rose & arched clerestory glow
-      const frontWin = new THREE.CylinderGeometry(3.2, 3.2, 0.4, 20);
-      frontWin.rotateX(Math.PI / 2);
-      frontWin.translate(0, 18.2, 26.6);
-      glassParts.push(frontWin);
+      // Sculpted stone torus surround + leaded stained-glass facade rose window
+      const sjbRoseTorus = new THREE.TorusGeometry(3.35, 0.34, 8, 24);
+      sjbRoseTorus.translate(0, 18.2, 26.62);
+      stoneParts.push(sjbRoseTorus);
+      const frontRoseGeo = new THREE.CircleGeometry(3.2, 24);
+      frontRoseGeo.translate(0, 18.2, 26.58);
+      grp.add(new THREE.Mesh(frontRoseGeo, roseMat));
 
       const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
-      const cGeo = mergeGeometries(copperParts);
-      const glGeo = mergeGeometries(glassParts);
+      const cGeo = mergeGeometries(copperParts, true);
+      const glGeo = mergeGeometries(glassParts, true);
       const gGeo = mergeGeometries(goldParts);
       grp.add(
         new THREE.Mesh(sGeo, warmLimestoneMat),
@@ -4133,7 +6042,7 @@ export class MontrealLandmarks {
         new THREE.Mesh(gGeo, goldMat),
       );
       this.root.add(grp);
-      this.disposables.push(sGeo, cGeo, glGeo, gGeo);
+      this.disposables.push(sGeo, cGeo, glGeo, gGeo, frontRoseGeo);
     }
   }
 
@@ -4949,7 +6858,9 @@ export class MontrealLandmarks {
         roughness: 0.28,
         metalness: 0.15,
       });
-      grp.add(new THREE.Mesh(pinkGeo, pinkMat));
+      const pinkMesh = new THREE.Mesh(pinkGeo, pinkMat);
+      const palaisFineGroup = new THREE.Group();
+      palaisFineGroup.add(pinkMesh);
 
       // Single clean architectural Palais des congrès venue sign (no stacked ad-copy banners)
       const bannerConfigs: Array<{
@@ -5007,10 +6918,12 @@ export class MontrealLandmarks {
         const mBack = new THREE.Mesh(bannerGeo, mat);
         mBack.position.set(cfg.x, hallH + 3.2, -(hallD * 0.5 + 1.95));
         mBack.rotation.y = Math.PI;
-        grp.add(mFront, mBack);
+        palaisFineGroup.add(mFront, mBack);
         this.disposables.push(tex, mat);
       }
 
+      grp.add(palaisFineGroup);
+      this.registerFineDetail(palaisFineGroup, px, pz, 900);
       this.root.add(grp);
       this.disposables.push(frameGeo, frameMat, glassGeo, pinkGeo, pinkMat, bannerGeo);
     }
@@ -5101,6 +7014,7 @@ export class MontrealLandmarks {
       );
 
       this.root.add(grp);
+      this.registerFineDetail(grp, vx, vz, 900);
       this.disposables.push(tGeo, pGeo, fGeo, tentMat, poleMat, flagMat);
     }
   }
@@ -5281,6 +7195,8 @@ export class MontrealLandmarks {
       this.root.add(pdaCrown);
 
       this.root.add(grp);
+      this.registerFineDetail(grp, qx, qz, 900);
+      this.registerFineDetail(pdaCrown, 109, -311, 900);
       this.disposables.push(
         waGeo,
         naGeo,
@@ -5447,12 +7363,39 @@ export class MontrealLandmarks {
       grp.add(front, back);
 
       this.root.add(grp);
+      this.registerFineDetail(grp, opts.x, opts.z, 900);
       this.disposables.push(boxGeo, legGeo, tex, mat, planeGeo);
     };
 
     // Boulevard Saint-Laurent ("The Main" Nightlife) along (-468, -944) + adjacent Rue Clark / Boul. St-Laurent block
+    const flushFestoonCorridor = (anchorX: number, anchorZ: number): void => {
+      if (festoonIronParts.length === 0) return;
+      const corridorGroup = new THREE.Group();
+      const fIronGeo = mergeGeometries(festoonIronParts);
+      festoonIronParts.length = 0;
+      corridorGroup.add(new THREE.Mesh(fIronGeo, poleMat));
+      this.disposables.push(fIronGeo);
+      if (festoonBulbs.length > 0) {
+        const fBulbGeo = new THREE.SphereGeometry(0.18, 6, 5);
+        const fBulbInst = new THREE.InstancedMesh(fBulbGeo, this.warmLanternMat, festoonBulbs.length);
+        const d = new THREE.Object3D();
+        festoonBulbs.forEach((p, idx) => {
+          d.position.copy(p);
+          d.updateMatrix();
+          fBulbInst.setMatrixAt(idx, d.matrix);
+        });
+        fBulbInst.instanceMatrix.needsUpdate = true;
+        festoonBulbs.length = 0;
+        corridorGroup.add(fBulbInst);
+        this.disposables.push(fBulbGeo, fBulbInst);
+      }
+      this.root.add(corridorGroup);
+      this.registerFineDetail(corridorGroup, anchorX, anchorZ, 900);
+    };
+
     addFestoonCorridor([-495, -994], [-405, -936], 6.4, 6, 7.6);
     addFestoonCorridor([-365, -994], [-465, -1059], 6.8, 6, 7.7);
+    flushFestoonCorridor(-435, -996);
 
     // Single clean understated sign per nightlife corridor
     addNeonMarqueeSign({
@@ -5489,6 +7432,7 @@ export class MontrealLandmarks {
 
     // Rue Crescent (Downtown Nightlife) along (-648, 789) -> exact Rue Crescent centerline (-726, 782) to (-612, 861)
     addFestoonCorridor([-726, 782], [-612, 861], 6.6, 8, 7.6);
+    flushFestoonCorridor(-670, 821);
 
     addNeonMarqueeSign({
       x: -670.0,
@@ -5505,24 +7449,6 @@ export class MontrealLandmarks {
       textGlow: '#000000',
       subColor: '#cfd8e0',
     });
-
-    const fIronGeo = mergeGeometries(festoonIronParts);
-    this.root.add(new THREE.Mesh(fIronGeo, poleMat));
-    this.disposables.push(fIronGeo);
-
-    if (festoonBulbs.length > 0) {
-      const fBulbGeo = new THREE.SphereGeometry(0.18, 6, 5);
-      const fBulbInst = new THREE.InstancedMesh(fBulbGeo, this.warmLanternMat, festoonBulbs.length);
-      const d = new THREE.Object3D();
-      festoonBulbs.forEach((p, idx) => {
-        d.position.copy(p);
-        d.updateMatrix();
-        fBulbInst.setMatrixAt(idx, d.matrix);
-      });
-      fBulbInst.instanceMatrix.needsUpdate = true;
-      this.root.add(fBulbInst);
-      this.disposables.push(fBulbGeo, fBulbInst);
-    }
   }
 
   /**
@@ -5608,7 +7534,21 @@ export class MontrealLandmarks {
   }
 
   /**
-   * Optional weather sync for Saint Joseph's Oratory hillside skirt & Lachine Canal bank lawns.
+   * Distance-cull fine close-range landmark sub-props beyond 900 m while keeping all
+   * skyline silhouettes (church spires/domes, Mount Royal Cross, Chalet/Belvedere stone massing,
+   * Habitat 67 towers, Place Ville Marie, Biosphère, Oratory, Jacques-Cartier Bridge & Crowns) visible.
+   */
+  updateVisibility(camX: number, camZ: number): void {
+    for (let i = 0; i < this.fineDetailGroups.length; i++) {
+      const entry = this.fineDetailGroups[i];
+      const dx = camX - entry.x;
+      const dz = camZ - entry.z;
+      entry.obj.visible = dx * dx + dz * dz <= entry.maxDistSq;
+    }
+  }
+
+  /**
+   * Optional weather sync for Saint Joseph's Oratory hillside skirt, Habitat 67 grassy embankment & Lachine Canal bank lawns.
    */
   setSnowFactor(snowFactor: number): void {
     this.currentSnowFactor = snowFactor;
@@ -5619,6 +7559,15 @@ export class MontrealLandmarks {
     this.canalParkMat.color
       .copy(MontrealLandmarks.CANAL_PARK_GREEN)
       .lerp(MontrealLandmarks.CANAL_PARK_SNOW, t);
+    if (this.habitatGrassMat) {
+      this.habitatGrassMat.color
+        .copy(MontrealLandmarks.HABITAT_GRASS_GREEN)
+        .lerp(MontrealLandmarks.HABITAT_GRASS_SNOW, t);
+      if (this.habitatGrassMat.normalMap) {
+        const hns = 0.56 * (1 - t * 0.62);
+        this.habitatGrassMat.normalScale.set(hns, hns);
+      }
+    }
     if (this.oratoryHillMat.normalMap) {
       const ons = 0.54 * (1 - t * 0.62);
       this.oratoryHillMat.normalScale.set(ons, ons);
@@ -5664,7 +7613,13 @@ export class MontrealLandmarks {
       this.pvmBeamMat.opacity = 0;
     }
     this.pvmHubMat.emissiveIntensity = 0.15 + beamStrength * 1.15;
-    this.crossMat.emissiveIntensity = 0.85 + twilightFactor * 0.9;
+    // Mount Royal Cross twilight-gated LEDs (crisp galvanized steel in daylight, glowing warmly at dusk/night!)
+    const crossGlow = THREE.MathUtils.smoothstep(twilightFactor, 0.22, 0.78);
+    this.crossMat.emissiveIntensity = crossGlow * 3.8;
+    if (this.crossHaloSprite && this.crossHaloMat) {
+      this.crossHaloSprite.visible = crossGlow > 0.01;
+      this.crossHaloMat.opacity = crossGlow * 0.36;
+    }
     // Farine Five Roses bright crimson neon boost at dusk/night
     const neonBoost = 0.95 + twilightFactor * 0.55;
     this.fiveRosesMat.color.setRGB(neonBoost, neonBoost * 0.96, neonBoost * 0.96);
@@ -5674,7 +7629,8 @@ export class MontrealLandmarks {
     const bridgeGain = 0.95 + twilightFactor * 0.55;
     this.bridgeLedMat.color.setHSL(bridgeHue, 0.92, 0.58).multiplyScalar(bridgeGain);
     if (this.habitatWinMat) {
-      this.habitatWinMat.emissiveIntensity = 0.06 + twilightFactor * 1.15;
+      const habNightGlow = THREE.MathUtils.smoothstep(twilightFactor, 0.35, 0.9);
+      this.habitatWinMat.emissiveIntensity = habNightGlow * 0.95;
     }
 
     // Shimmering Lachine Canal turquoise Fresnel ripple scroll & twilight tone
@@ -5688,8 +7644,8 @@ export class MontrealLandmarks {
       .lerp(MontrealLandmarks.CANAL_WATER_EMISSIVE_NIGHT, twilightFactor);
     this.canalWaterMat.emissiveIntensity = 0.34 + twilightFactor * 0.24 + Math.sin(this.elapsed * 1.3) * 0.03;
 
-    // Gentle wave bobbing for the 10 moored kayaks & pedal boats on the Lachine Canal
-    if (this.canalBoats.length > 0) {
+    // Gentle wave bobbing for the 10 moored kayaks & pedal boats on the Lachine Canal (skip when culled >900 m)
+    if (this.canalBoats.length > 0 && (!this.canalBoatsGroup || this.canalBoatsGroup.visible)) {
       for (let i = 0; i < this.canalBoats.length; i++) {
         const b = this.canalBoats[i];
         const wave = Math.sin(this.elapsed * 1.4 + b.phase);
@@ -5706,10 +7662,10 @@ export class MontrealLandmarks {
       }
     }
 
-    // Warm lanterns, bistro strings, street festoons, church stained glass, clocks & Palais rainbow glow
+    // Warm lanterns, bistro strings, street festoons, leaded Gothic stained glass, clocks & Palais rainbow glow
     this.warmLanternMat.emissiveIntensity = 0.35 + twilightFactor * 1.85;
-    this.stainedGlassMat.emissiveIntensity = 0.2 + twilightFactor * 1.65;
-    this.notreDamePortalMat.emissiveIntensity = 0.24 + twilightFactor * 1.95;
+    this.stainedGlassMat.emissiveIntensity = 0.18 + twilightFactor * 1.85;
+    this.notreDamePortalMat.emissiveIntensity = 0.12 + twilightFactor * 1.25;
     this.clockGlowMat.emissiveIntensity = 0.28 + twilightFactor * 1.35;
     this.palaisGlassMat.emissiveIntensity = 0.24 + twilightFactor * 1.5;
     for (let i = 0; i < this.twilightGlowMats.length; i++) {
