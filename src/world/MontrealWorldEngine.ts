@@ -198,6 +198,7 @@ export class MontrealWorldEngine {
   private rafId = 0;
   private lastTime = performance.now();
   private lastHudEmit = 0;
+  private qaFps = 0;
   private wasHidden = false;
   private disposed = false;
 
@@ -406,6 +407,26 @@ export class MontrealWorldEngine {
     if (opts.autoCruiseOnStart) this.physics.setCruising(true);
     this.applyMood('drift', null);
     this.bindEvents();
+
+    if (hasWindow && new URLSearchParams(window.location.search).get('qa') === '1') {
+      (window as unknown as Record<string, unknown>).__mtlQA = {
+        snapshot: () => ({
+          drawCalls: this.renderer.info.render.calls,
+          triangles: this.renderer.info.render.triangles,
+          fps: Math.round(this.qaFps * 10) / 10,
+          pedestrians: null,
+          buses: null,
+          roadGraph: null,
+          bixiStations: null,
+        }),
+        teleport: (spotId: string) => {
+          const match = MONTREAL_SPOTS.find((s) => s.id === spotId);
+          if (match) this.jumpToSpot(match, false);
+          return Boolean(match);
+        },
+        setView: (view: BikeViewMode) => this.setViewMode(view),
+      };
+    }
 
     this.lastTime = performance.now();
     this.loop();
@@ -1125,6 +1146,9 @@ export class MontrealWorldEngine {
       this.bellSquirrelTimer = null;
     }
     this.unbindEvents();
+    if (typeof window !== 'undefined' && '__mtlQA' in window) {
+      delete (window as unknown as Record<string, unknown>).__mtlQA;
+    }
 
     this.chunkStore.dispose();
     this.lod2.dispose();
@@ -2032,6 +2056,10 @@ export class MontrealWorldEngine {
     }
 
     const nextBudget = this.quality.recordFrame(rawFrameMs, now);
+    if (rawFrameMs > 0) {
+      const instFps = 1000 / rawFrameMs;
+      this.qaFps = this.qaFps > 0 ? this.qaFps * 0.9 + instFps * 0.1 : instFps;
+    }
     if (nextBudget) this.applyQualityBudget(nextBudget);
 
     if (immediateHudFlush || now - this.lastHudEmit >= 180) {
