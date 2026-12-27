@@ -28,6 +28,7 @@ function parseArgs(argv) {
   const positional = [];
   const opts = {
     mobile: false,
+    landscape: false,
     spots: null,
     query: 'qa=1',
     urlSpot: null,
@@ -38,6 +39,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--mobile') opts.mobile = true;
+    else if (a === '--landscape') { opts.mobile = true; opts.landscape = true; }
     else if (a === '--spots') opts.spots = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--query') opts.query = argv[++i] ?? '';
     else if (a === '--url-spot') opts.urlSpot = argv[++i];
@@ -83,8 +85,8 @@ mkdirSync(outDir, { recursive: true });
 
 const bin = findChrome();
 const port = 9300 + Math.floor(Math.random() * 500);
-const width = opts.mobile ? 390 : 1440;
-const height = opts.mobile ? 844 : 900;
+const width = opts.landscape ? 844 : opts.mobile ? 390 : 1440;
+const height = opts.landscape ? 390 : opts.mobile ? 844 : 900;
 const dpr = opts.mobile ? 2 : 1;
 
 const proc = spawn(
