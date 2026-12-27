@@ -2,6 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type Ke
 import {
   Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CloudRain,
   CloudSnow,
   HelpCircle,
@@ -29,6 +31,7 @@ import type { RoadSegmentIndex } from '../../world/chunkBuilder';
 import type { MontrealWeather } from '../../types/montreal';
 import { Minimap } from '../Minimap';
 import { WayfinderChip } from './WayfinderChip';
+import { useHorizontalScrollHints } from './useHorizontalScrollHints';
 import {
   MOOD_OPTIONS,
   SEASON_OPTIONS,
@@ -188,6 +191,10 @@ export const TopBar = memo(function TopBar({
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
   const moreRootRef = useRef<HTMLDivElement | null>(null);
   const prevOverlayRef = useRef<HudOverlay>(activeOverlay);
+  const mobilePlacesScroll = useHorizontalScrollHints(
+    showTopPlacesStrip ? activeSpotId : null,
+    24,
+  );
 
   const moodOpen = activeOverlay === 'mood';
 
@@ -641,35 +648,84 @@ export const TopBar = memo(function TopBar({
           </div>
         </div>
 
-        {/* Row 2 (Phone Portrait / Compact Portrait ONLY): Horizontal scrollable Places + Real Montréal switch */}
+        {/* Row 2 (Phone Portrait / Compact Portrait ONLY): Unified frosted Places capsule + Real Montréal switch */}
         {showTopPlacesStrip && (
-          <div className="flex items-center gap-1.5">
-            <div
-              className="thin-scroll pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-1 pr-4"
-              style={{
-                touchAction: 'pan-x',
-                WebkitOverflowScrolling: 'touch',
-                maskImage: 'linear-gradient(to right, #000 calc(100% - 18px), transparent)',
-                WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 18px), transparent)',
-              }}
+          <div className="flex items-center gap-2">
+            <nav
+              aria-label={locale === 'fr' ? 'Quartiers de Montréal' : 'Montreal neighborhoods'}
+              className={`pointer-events-auto relative flex min-h-[44px] min-w-0 flex-1 items-center rounded-full p-1 ${glassClass}`}
             >
-              {MONTREAL_SPOTS.map((spot) => {
-                const active = activeSpotId === spot.id;
-                return (
-                  <button
-                    key={spot.id}
-                    type="button"
-                    onClick={() => actions.jumpSpot(spot)}
-                    style={{ touchAction: 'pan-x' }}
-                    className={`apple-btn min-h-[40px] shrink-0 cursor-pointer rounded-full px-3 text-[11px] font-medium ${focusCls} ${
-                      active ? 'bg-[#0071e3] text-white' : glassClass
-                    }`}
-                  >
-                    {locale === 'fr' ? spot.shortFr : spot.shortEn}
-                  </button>
-                );
-              })}
-            </div>
+              {mobilePlacesScroll.canScrollLeft && (
+                <button
+                  type="button"
+                  onClick={() => mobilePlacesScroll.nudge(-1)}
+                  aria-label={
+                    locale === 'fr'
+                      ? 'Défiler les quartiers vers la gauche'
+                      : 'Scroll neighborhoods left'
+                  }
+                  style={{ touchAction: 'manipulation' }}
+                  className={`apple-btn flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full ${mutedTextCls} ${focusCls} ${
+                    isDark ? 'hover:bg-white/12' : 'hover:bg-black/8'
+                  }`}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+
+              <div
+                ref={mobilePlacesScroll.scrollerRef}
+                className="thin-scroll flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
+                style={{
+                  touchAction: 'pan-x',
+                  WebkitOverflowScrolling: 'touch',
+                  scrollSnapType: 'x proximity',
+                  maskImage: mobilePlacesScroll.maskImage,
+                  WebkitMaskImage: mobilePlacesScroll.maskImage,
+                }}
+              >
+                {MONTREAL_SPOTS.map((spot) => {
+                  const active = activeSpotId === spot.id;
+                  return (
+                    <button
+                      key={spot.id}
+                      data-spot-id={spot.id}
+                      type="button"
+                      onClick={() => actions.jumpSpot(spot)}
+                      aria-current={active ? 'location' : undefined}
+                      style={{ touchAction: 'pan-x', scrollSnapAlign: 'center' }}
+                      className={`apple-btn min-h-[36px] shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 text-[11px] font-medium ${focusCls} ${
+                        active
+                          ? 'bg-[#0071e3] text-white'
+                          : isDark
+                            ? 'hover:bg-white/10'
+                            : 'hover:bg-black/6'
+                      }`}
+                    >
+                      {locale === 'fr' ? spot.shortFr : spot.shortEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {mobilePlacesScroll.canScrollRight && (
+                <button
+                  type="button"
+                  onClick={() => mobilePlacesScroll.nudge(1)}
+                  aria-label={
+                    locale === 'fr'
+                      ? 'Défiler les quartiers vers la droite'
+                      : 'Scroll neighborhoods right'
+                  }
+                  style={{ touchAction: 'manipulation' }}
+                  className={`apple-btn flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full ${mutedTextCls} ${focusCls} ${
+                    isDark ? 'hover:bg-white/12' : 'hover:bg-black/8'
+                  }`}
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </nav>
 
             {showRealMontrealInRow2 && realMontrealSwitch}
           </div>

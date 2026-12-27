@@ -4,6 +4,7 @@ import { Keyboard, X } from 'lucide-react';
 import type { Locale, MetroLine } from '../world/types';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { StmLineBadge } from './StmLineBadge';
+import { CREDIT_SECTIONS, MONTREAL_CREDITS, getLicenceUrl } from './creditsData';
 
 export interface KeyboardHelpModalProps {
   open: boolean;
@@ -202,100 +203,94 @@ export function KeyboardHelpModal({
           </div>
         </div>
 
-        {/* Complete Bilingual Data, Assets & Open-Source Credits */}
+        {/* Complete Structured Bilingual Data, Assets & Open-Source Credits */}
         <div
-          className={`mt-3 space-y-2 rounded-2xl border px-3 py-3 text-[11px] leading-relaxed ${
+          className={`mt-3 space-y-3 rounded-2xl border px-3.5 py-3 text-[11px] leading-relaxed ${
             isDark
               ? 'border-white/12 bg-white/[0.04] text-slate-300'
               : 'border-black/8 bg-black/[0.03] text-[#52525b]'
           }`}
         >
-          <div className="text-[10px] font-semibold tracking-wider uppercase opacity-80">
-            {isFr ? 'Données, textures, modèles et crédits' : 'Data, Textures, Models & Credits'}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold tracking-wider uppercase opacity-80">
+              {isFr ? 'Données, textures, modèles et crédits' : 'Data, Textures, Models & Credits'}
+            </span>
+            <span className="text-[10px] opacity-65">
+              {isFr ? 'Données ouvertes & CC0 / CC-BY / MIT' : 'Open Data & CC0 / CC-BY / MIT'}
+            </span>
           </div>
 
-          <p>
-            <span className="font-semibold">
-              {isFr ? 'Données géographiques et temps réel :' : 'Civic Data & Live Feeds:'}
-            </span>{' '}
-            <a href="https://donnees.montreal.ca/" target="_blank" rel="noreferrer" className={linkClass}>
-              Ville de Montréal
-            </a>{' '}
-            — {isFr ? 'Maquette numérique 3D (géométrie LOD2, CC-BY 4.0)' : 'Maquette numérique 3D (LOD2 geometry, CC-BY 4.0)'};{' '}
-            <a href="https://overturemaps.org/" target="_blank" rel="noreferrer" className={linkClass}>
-              Overture Maps Foundation
-            </a>{' '}
-            &amp;{' '}
-            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className={linkClass}>
-              OpenStreetMap
-            </a>{' '}
-            (ODbL);{' '}
-            <a href="https://gbfs.velobixi.com/" target="_blank" rel="noreferrer" className={linkClass}>
-              BIXI Montréal
-            </a>{' '}
-            (GBFS);{' '}
-            <a href="https://www.stm.info/" target="_blank" rel="noreferrer" className={linkClass}>
-              STM
-            </a>{' '}
-            (GTFS);{' '}
-            <a href="https://open-meteo.com/" target="_blank" rel="noreferrer" className={linkClass}>
-              Open-Meteo
-            </a>
-            .
-          </p>
-
-          <p>
-            <span className="font-semibold">
-              {isFr ? 'Textures PBR et ciels HDRI :' : 'PBR Scans & HDRI Skies:'}
-            </span>{' '}
-            <a href="https://polyhaven.com/" target="_blank" rel="noreferrer" className={linkClass}>
-              Poly Haven
-            </a>{' '}
-            (CC0 1.0) —{' '}
-            {isFr
-              ? 'asphalte, pavés, brique, pierre, béton, écorces, gazon, ardoise et ciel HDRI 1K'
-              : 'asphalt, cobblestone, brick, stone, concrete, bark, grass, slate & 1K sky HDRI'}.
-          </p>
-
-          <p>
-            <span className="font-semibold">
-              {isFr ? 'Modèles 3D, foules et animation :' : '3D Assets, Crowds & Motion:'}
-            </span>{' '}
-            <a href="https://github.com/terminum-labs/boris-bikes" target="_blank" rel="noreferrer" className={linkClass}>
-              terminum-labs/boris-bikes
-            </a>{' '}
-            (MIT — {isFr ? 'véhicules précalculés, pipeline MakeHuman et poses' : 'baked vehicles, MakeHuman crowd pipeline & poses'});{' '}
-            <a href="https://github.com/Parthgit0/mumbai-darshan" target="_blank" rel="noreferrer" className={linkClass}>
-              Parthgit0/mumbai-darshan
-            </a>{' '}
-            (MIT — {isFr ? 'navigation routière' : 'road-following nav pattern'});{' '}
-            <a href="http://www.makehumancommunity.org/" target="_blank" rel="noreferrer" className={linkClass}>
-              MakeHuman / MPFB2
-            </a>{' '}
-            (CC0 — {isFr ? 'maillages humains adultes réalistes et morphs' : 'realistic adult human base meshes & morph targets'});{' '}
-            <a href="https://www.ianmason.com/100style/" target="_blank" rel="noreferrer" className={linkClass}>
-              100STYLE
-            </a>{' '}
-            (CC-BY 4.0 — Mason, Starke, Komura,{' '}
-            <em>Real-Time Style Modelling of Human Locomotion</em>, 2022);{' '}
-            <a href="https://github.com/majidmanzarpour/threejs-procedural-animals" target="_blank" rel="noreferrer" className={linkClass}>
-              majidmanzarpour/threejs-procedural-animals
-            </a>{' '}
-            (MIT — {isFr ? 'référence de chien procédural' : 'procedural dog reference'});{' '}
-            <a href="https://github.com/yomotsu/camera-controls" target="_blank" rel="noreferrer" className={linkClass}>
-              yomotsu/camera-controls
-            </a>{' '}
-            (MIT).
-          </p>
-
-          <p>
-            <span className="font-semibold">
-              {isFr ? 'Photographies de repères :' : 'Landmark Reference Photos:'}
-            </span>{' '}
-            {isFr
-              ? 'Photographies publiques de référence (Wikimedia Commons / références ouvertes de Montréal).'
-              : 'Public reference photographs of Montreal landmarks (Wikimedia Commons / open public refs).'}
-          </p>
+          <div className="space-y-3">
+            {CREDIT_SECTIONS.map((section) => {
+              const items = MONTREAL_CREDITS.filter((c) => c.category === section.id);
+              if (items.length === 0) return null;
+              return (
+                <section key={section.id} className="space-y-1.5">
+                  <h3
+                    className={`text-[10px] font-semibold tracking-wider uppercase ${
+                      isDark ? 'text-slate-200' : 'text-[#1d1d1f]'
+                    }`}
+                  >
+                    {isFr ? section.titleFr : section.titleEn}
+                  </h3>
+                  <ul className="space-y-1.5">
+                    {items.map((item) => {
+                      const licUrl = getLicenceUrl(item);
+                      return (
+                        <li
+                          key={item.id}
+                          className={`rounded-xl px-2.5 py-1.5 ${
+                            isDark ? 'bg-white/[0.03]' : 'bg-white/60'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                            <span className="font-semibold">
+                              <a
+                                href={item.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={linkClass}
+                              >
+                                {item.name}
+                              </a>{' '}
+                              <span className="font-normal opacity-80">
+                                {isFr ? 'par' : 'by'} {item.by}
+                              </span>
+                            </span>
+                            {licUrl ? (
+                              <a
+                                href={licUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold tracking-wide uppercase ${
+                                  isDark
+                                    ? 'bg-white/10 text-slate-200 hover:bg-white/18'
+                                    : 'bg-black/7 text-[#1d1d1f] hover:bg-black/12'
+                                }`}
+                              >
+                                {item.licence}
+                              </a>
+                            ) : (
+                              <span
+                                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold tracking-wide uppercase ${
+                                  isDark ? 'bg-white/10 text-slate-200' : 'bg-black/7 text-[#1d1d1f]'
+                                }`}
+                              >
+                                {item.licence}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[10.5px] opacity-80">
+                            {isFr ? item.changedFr : item.changedEn}
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>,
