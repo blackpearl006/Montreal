@@ -58,7 +58,28 @@ describe('Montreal Architectural Facades & Interior-Mapping System', () => {
     expect(applyMontrealFacadeShader(custom, { style: 'greystone', useUvCoords: false })).toBe(custom);
     mats.push(custom);
 
-    for (const m of mats) m.dispose();
+    // Verify every facade variant produces balanced GLSL with distance-LOD gating & bound uniforms
+    for (const m of mats) {
+      const shader = {
+        uniforms: {} as Record<string, THREE.IUniform>,
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+      };
+      m.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
+      for (const src of [shader.vertexShader, shader.fragmentShader]) {
+        let depth = 0;
+        for (let i = 0; i < src.length; i++) {
+          if (src[i] === '{') depth++;
+          else if (src[i] === '}') depth--;
+          expect(depth).toBeGreaterThanOrEqual(0);
+        }
+        expect(depth).toBe(0);
+      }
+      expect(shader.fragmentShader).toContain('runMontrealFacade();');
+      expect(shader.fragmentShader).toContain('facDist');
+      expect(shader.uniforms.uGlow).toBe(FACADE_UNIFORMS.uGlow);
+      m.dispose();
+    }
     disposeSharedFacadeTextures();
   });
 
