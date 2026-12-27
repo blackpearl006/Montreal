@@ -1,5 +1,7 @@
 import type { CastMemberDef } from './castRegistry';
 
+// Palette constants adapted from boris-bikes/src/people/cast.js (MIT, terminum-labs)
+// and extended for Montréal winter-city outerwear & knitwear.
 const NAVY = 0x26314a;
 const CHAR = 0x3b3f46;
 const BLK = 0x222328;
@@ -19,8 +21,16 @@ const RUST = 0x9f4b2c;
 const PINK = 0xd6a2a5;
 const TAN = 0x915c35;
 const BRN = 0x4c3221;
+const PLUM = 0x563248;
+const TEAL = 0x2c595e;
+const SLATE = 0x516072;
+const OAT = 0xd4c6ae;
+const BERRY = 0x7f2f45;
+const PINE = 0x233b32;
+const COCOA = 0x5a3e30;
 
 export const CAST_WOMEN: readonly CastMemberDef[] = [
+  // ── Existing boris-bikes women (MIT) ─────────────────────────────────────
   {
     id: 'trench_woman',
     file: 'trench_woman.json',
@@ -28,7 +38,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [1.12, 1.48],
     canCarry: ['cup', 'phone', 'bag'],
-    gaitStyle: 'walk',
+    gaitStyle: 'handsInPockets',
     baseSkinHex: 0xe8bea4,
     colourways: [
       { hair: 0xb46338, top: BLK, jacket: 0xcab28e, shoes: BLK, acc2: BLK },
@@ -44,7 +54,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [1.22, 1.58],
     canCarry: ['cup', 'phone', 'bag'],
-    gaitStyle: 'brisk',
+    gaitStyle: 'proud',
     baseSkinHex: 0xe6bca2,
     smoothSlot: 4,
     colourways: [
@@ -60,7 +70,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [1.24, 1.55],
     canCarry: ['cup', 'phone', 'bag'],
-    gaitStyle: 'brisk',
+    gaitStyle: 'proud',
     baseSkinHex: 0xdba98c,
     colourways: [
       { hair: 0xd6b47e, top: WHITE, jacket: 0x303238, bottom: 0x36383e, shoes: BLK, acc: TAN },
@@ -75,7 +85,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [1.14, 1.46],
     canCarry: ['cup', 'phone', 'none'],
-    gaitStyle: 'casual',
+    gaitStyle: 'handsInPockets',
     baseSkinHex: 0xa87553,
     smoothSlot: 4,
     colourways: [
@@ -93,7 +103,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [2.45, 3.25],
     canCarry: ['phone', 'none'],
-    gaitStyle: 'jog',
+    gaitStyle: 'neutral_fr',
     baseSkinHex: 0xdba588,
     smoothSlot: 4,
     colourways: [
@@ -109,7 +119,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [1.05, 1.38],
     canCarry: ['cup', 'phone', 'bag'],
-    gaitStyle: 'casual',
+    gaitStyle: 'neutral',
     baseSkinHex: 0x5e3d2c,
     darkBakedSkin: true,
     colourways: [
@@ -125,7 +135,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [1.18, 1.56],
     canCarry: ['cup', 'phone', 'bag'],
-    gaitStyle: 'brisk',
+    gaitStyle: 'onPhoneRight',
     baseSkinHex: 0xdcab8c,
     smoothSlot: 4,
     colourways: [
@@ -142,7 +152,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [1.2, 1.52],
     canCarry: ['cup', 'phone', 'bag'],
-    gaitStyle: 'walk',
+    gaitStyle: 'rushed',
     baseSkinHex: 0xe0b095,
     colourways: [
       { hair: 0x734b31, top: CREAM, jacket: CAMEL, bottom: BLK, shoes: 0x261f1c, acc: 0x9a3736, acc2: TAN },
@@ -158,7 +168,7 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [1.1, 1.44],
     canCarry: ['cup', 'phone', 'bag'],
-    gaitStyle: 'walk',
+    gaitStyle: 'neutral',
     baseSkinHex: 0xcf9a78,
     colourways: [
       { top: BLK, jacket: 0x464a56, bottom: BLK, shoes: BLK, acc: 0xc9a79d, acc2: BLK },
@@ -174,12 +184,265 @@ export const CAST_WOMEN: readonly CastMemberDef[] = [
     gender: 'woman',
     speedRange: [0.98, 1.32],
     canCarry: ['cup', 'phone', 'bag'],
-    gaitStyle: 'casual',
+    gaitStyle: 'elated',
     baseSkinHex: 0xe2b394,
     colourways: [
       { hair: 0x2b231f, top: WHITE, jacket: DEN2, bottom: STONE, shoes: WHITE, acc: TAN },
       { hair: 0x462d21, top: 0xedd5c5, jacket: DEN, bottom: WHITE, shoes: 0xd6d0c2, acc: BLK },
       { hair: 0x643c25, top: WHITE, jacket: 0x96a5b2, bottom: BLK, shoes: BLK, acc: MUST },
+    ],
+  },
+
+  // ── High-detail (1024px) baked boris-bikes women (MIT) ───────────────────
+  {
+    id: 'mum',
+    file: 'mum.json',
+    as: 'ped_woman',
+    gender: 'woman',
+    speedRange: [1.05, 1.34],
+    canCarry: ['cup', 'phone', 'bag'],
+    gaitStyle: 'neutral',
+    baseSkinHex: 0x8a5c42,
+    darkBakedSkin: true,
+    smoothSlot: 4,
+    colourways: [
+      { hair: 0x1e1612, top: WHITE, jacket: OLIVE, bottom: DEN, shoes: WHITE },
+      { hair: 0x1e1612, top: CREAM, jacket: NAVY, bottom: BLK, shoes: WHITE },
+      { hair: 0x362218, top: PINK, jacket: 0x8d6248, bottom: DEN3, shoes: OAT },
+      { hair: 0x1e1612, top: WHITE, jacket: BLK, bottom: DEN2, shoes: BLK },
+    ],
+  },
+  {
+    id: 'old_woman',
+    file: 'old_woman.json',
+    as: 'ped_woman',
+    gender: 'woman',
+    speedRange: [0.82, 1.08],
+    canCarry: ['bag', 'none'],
+    gaitStyle: 'old',
+    baseSkinHex: 0xdcae95,
+    gait: 0.8,
+    stoop: 0.17,
+    colourways: [
+      { hair: 0xe4e0da, top: CREAM, jacket: 0x765670, bottom: 0x766e7c, shoes: BLK, acc: PINK, acc2: 0x645248 },
+      { hair: 0xcbc6c0, top: WHITE, jacket: NAVY, bottom: 0x565e70, shoes: BRN, acc: 0xa8bcd0, acc2: 0x564840 },
+      { hair: 0xece8e2, top: PINK, jacket: FOREST, bottom: 0x6a6654, shoes: BRN, acc: MUST, acc2: 0x645248 },
+      { hair: 0xb49674, top: CREAM, jacket: 0x943c34, bottom: CHAR, shoes: BLK, acc: CREAM, acc2: 0x463c3c },
+    ],
+  },
+
+  // ── Montréal winter-city women (1024px / 12k tris, MakeHuman CC0) ────────
+  {
+    id: 'mtl_w_mcgill_parka',
+    file: 'mtl_w_mcgill_parka.json',
+    as: 'ped_young',
+    gender: 'woman',
+    speedRange: [1.22, 1.56],
+    canCarry: ['cup', 'phone', 'none'],
+    gaitStyle: 'rushed',
+    baseSkinHex: 0xe6c4a4,
+    darkBakedSkin: true,
+    smoothSlot: 4,
+    colourways: [
+      { hair: 0x1a1512, top: CREAM, jacket: PINE, bottom: DEN3, shoes: BRN, acc: CHAR, acc2: OAT },
+      { hair: 0x241a15, top: GREY, jacket: NAVY, bottom: DEN, shoes: BLK, acc: BURG, acc2: CREAM },
+      { hair: 0x1a1512, top: OAT, jacket: BLK, bottom: DEN2, shoes: TAN, acc: OLIVE, acc2: MUST },
+      { hair: 0x33241c, top: WHITE, jacket: BURG, bottom: BLK, shoes: BLK, acc: NAVY, acc2: GREY },
+    ],
+  },
+  {
+    id: 'mtl_w_concordia_scarf',
+    file: 'mtl_w_concordia_scarf.json',
+    as: 'ped_young',
+    gender: 'woman',
+    speedRange: [1.14, 1.48],
+    canCarry: ['cup', 'phone', 'bag'],
+    gaitStyle: 'elated',
+    baseSkinHex: 0x9c6b48,
+    darkBakedSkin: true,
+    smoothSlot: 4,
+    colourways: [
+      { hair: 0x18120f, top: OAT, jacket: RUST, bottom: CHAR, shoes: BLK, acc: CREAM, acc2: BLK },
+      { hair: 0x201611, top: CREAM, jacket: FOREST, bottom: BLK, shoes: BRN, acc: MUST, acc2: TAN },
+      { hair: 0x18120f, top: GREY, jacket: PLUM, bottom: DEN3, shoes: BLK, acc: OAT, acc2: CHAR },
+      { hair: 0x2a1c14, top: WHITE, jacket: NAVY, bottom: STONE, shoes: BRN, acc: BERRY, acc2: NAVY },
+    ],
+  },
+  {
+    id: 'mtl_w_plateau_coat',
+    file: 'mtl_w_plateau_coat.json',
+    as: 'ped_woman',
+    gender: 'woman',
+    speedRange: [1.12, 1.44],
+    canCarry: ['cup', 'phone', 'bag'],
+    gaitStyle: 'handsInPockets',
+    baseSkinHex: 0xebc5ac,
+    colourways: [
+      { hair: 0x6e462c, top: BLK, jacket: CAMEL, bottom: BLK, shoes: BLK, acc: BURG, acc2: BRN },
+      { hair: 0x3b281d, top: CREAM, jacket: CHAR, bottom: BLK, shoes: BLK, acc: OAT, acc2: BLK },
+      { hair: 0xa47448, top: OAT, jacket: FOREST, bottom: CHAR, shoes: BRN, acc: MUST, acc2: TAN },
+      { hair: 0x8e4c2e, top: BLK, jacket: SLATE, bottom: DEN3, shoes: BLK, acc: CREAM, acc2: BLK },
+    ],
+  },
+  {
+    id: 'mtl_w_haitian_winter',
+    file: 'mtl_w_haitian_winter.json',
+    as: 'ped_woman',
+    gender: 'woman',
+    speedRange: [1.15, 1.48],
+    canCarry: ['cup', 'phone', 'bag'],
+    gaitStyle: 'proud',
+    baseSkinHex: 0x563626,
+    darkBakedSkin: true,
+    smoothSlot: 4,
+    colourways: [
+      { hair: 0x18120f, top: CREAM, jacket: BERRY, bottom: BLK, shoes: BLK, acc: OAT, acc2: BLK },
+      { hair: 0x1e1612, top: OAT, jacket: BLK, bottom: CHAR, shoes: BRN, acc: MUST, acc2: TAN },
+      { hair: 0x18120f, top: GREY, jacket: TEAL, bottom: BLK, shoes: BLK, acc: CREAM, acc2: BRN },
+      { hair: 0x261a14, top: WHITE, jacket: COCOA, bottom: DEN3, shoes: BRN, acc: RUST, acc2: BLK },
+    ],
+  },
+  {
+    id: 'mtl_w_maghreb_hijab_parka',
+    file: 'mtl_w_maghreb_hijab_parka.json',
+    as: 'ped_woman',
+    gender: 'woman',
+    speedRange: [1.08, 1.4],
+    canCarry: ['cup', 'phone', 'bag'],
+    gaitStyle: 'neutral',
+    baseSkinHex: 0xc58e68,
+    darkBakedSkin: true,
+    smoothSlot: 4,
+    colourways: [
+      { top: CREAM, jacket: NAVY, bottom: CHAR, shoes: BLK, acc: OAT, acc2: TAN },
+      { top: BLK, jacket: OLIVE, bottom: BLK, shoes: BRN, acc: CREAM, acc2: BRN },
+      { top: OAT, jacket: PLUM, bottom: BLK, shoes: BLK, acc: 0xcbb2a6, acc2: BLK },
+      { top: GREY, jacket: COCOA, bottom: DEN3, shoes: BRN, acc: SLATE, acc2: BLK },
+    ],
+  },
+  {
+    id: 'mtl_w_latina_office',
+    file: 'mtl_w_latina_office.json',
+    as: 'ped_city',
+    gender: 'woman',
+    speedRange: [1.22, 1.55],
+    canCarry: ['cup', 'phone', 'bag'],
+    gaitStyle: 'onPhoneRight',
+    baseSkinHex: 0xb88159,
+    darkBakedSkin: true,
+    colourways: [
+      { hair: 0x201610, top: CREAM, jacket: CHAR, bottom: BLK, shoes: BLK, acc: TAN },
+      { hair: 0x2c1c14, top: BLK, jacket: CAMEL, bottom: CHAR, shoes: BRN, acc: BLK },
+      { hair: 0x1a120e, top: WHITE, jacket: SLATE, bottom: NAVY, shoes: BLK, acc: BURG },
+      { hair: 0x3b261b, top: OAT, jacket: COCOA, bottom: BLK, shoes: BRN, acc: COCOA },
+    ],
+  },
+  {
+    id: 'mtl_w_indigenous_parka',
+    file: 'mtl_w_indigenous_parka.json',
+    as: 'ped_young',
+    gender: 'woman',
+    speedRange: [1.18, 1.52],
+    canCarry: ['cup', 'phone', 'none'],
+    gaitStyle: 'proud',
+    baseSkinHex: 0xb9825c,
+    darkBakedSkin: true,
+    smoothSlot: 4,
+    colourways: [
+      { hair: 0x181310, top: CREAM, jacket: PINE, bottom: DEN, shoes: TAN, acc: COCOA, acc2: RUST },
+      { hair: 0x1f1713, top: OAT, jacket: BURG, bottom: DEN3, shoes: BRN, acc: CHAR, acc2: OAT },
+      { hair: 0x181310, top: GREY, jacket: NAVY, bottom: DEN2, shoes: BRN, acc: OLIVE, acc2: MUST },
+      { hair: 0x261c16, top: WHITE, jacket: OLIVE, bottom: BLK, shoes: TAN, acc: BLK, acc2: BERRY },
+    ],
+  },
+  {
+    id: 'mtl_w_senior_outremont',
+    file: 'mtl_w_senior_outremont.json',
+    as: 'ped_woman',
+    gender: 'woman',
+    speedRange: [0.82, 1.08],
+    canCarry: ['bag', 'none'],
+    gaitStyle: 'old',
+    baseSkinHex: 0xe2b69d,
+    gait: 0.82,
+    stoop: 0.14,
+    colourways: [
+      { hair: 0xdcd8d1, top: CREAM, jacket: PLUM, bottom: CHAR, shoes: BLK, acc: OAT, acc2: BRN },
+      { hair: 0xcac5be, top: OAT, jacket: NAVY, bottom: SLATE, shoes: BLK, acc: BERRY, acc2: BLK },
+      { hair: 0xe8e4de, top: WHITE, jacket: CAMEL, bottom: COCOA, shoes: BRN, acc: FOREST, acc2: TAN },
+      { hair: 0xb8b2aa, top: GREY, jacket: FOREST, bottom: CHAR, shoes: BLK, acc: CREAM, acc2: BLK },
+    ],
+  },
+  {
+    id: 'mtl_w_senior_chinatown',
+    file: 'mtl_w_senior_chinatown.json',
+    as: 'ped_woman',
+    gender: 'woman',
+    speedRange: [0.85, 1.12],
+    canCarry: ['bag', 'cup', 'none'],
+    gaitStyle: 'old',
+    baseSkinHex: 0xdab492,
+    darkBakedSkin: true,
+    smoothSlot: 4,
+    gait: 0.84,
+    stoop: 0.12,
+    colourways: [
+      { hair: 0x5c5856, top: CREAM, jacket: BERRY, bottom: CHAR, shoes: BLK, acc: OAT, acc2: BLK },
+      { hair: 0x76726e, top: OAT, jacket: TEAL, bottom: BLK, shoes: BLK, acc: CREAM, acc2: BRN },
+      { hair: 0x4c4846, top: GREY, jacket: NAVY, bottom: DEN3, shoes: BRN, acc: PINK, acc2: CHAR },
+      { hair: 0x8a8682, top: WHITE, jacket: PLUM, bottom: BLK, shoes: BLK, acc: STONE, acc2: BLK },
+    ],
+  },
+  {
+    id: 'mtl_w_mileend_puffer',
+    file: 'mtl_w_mileend_puffer.json',
+    as: 'ped_young',
+    gender: 'woman',
+    speedRange: [1.24, 1.58],
+    canCarry: ['cup', 'phone', 'none'],
+    gaitStyle: 'rushed',
+    baseSkinHex: 0x9e6c4e,
+    darkBakedSkin: true,
+    smoothSlot: 4,
+    colourways: [
+      { hair: 0x1c140f, top: BLK, jacket: OLIVE, bottom: BLK, shoes: BLK, acc: OAT, acc2: CHAR },
+      { hair: 0x2a1c14, top: CREAM, jacket: BLK, bottom: CHAR, shoes: BLK, acc: RUST, acc2: BLK },
+      { hair: 0x1c140f, top: GREY, jacket: SLATE, bottom: OLIVE, shoes: BRN, acc: CREAM, acc2: BLK },
+      { hair: 0x35241a, top: OAT, jacket: BURG, bottom: BLK, shoes: BLK, acc: GREY, acc2: CHAR },
+    ],
+  },
+  {
+    id: 'mtl_w_oldport_stroller',
+    file: 'mtl_w_oldport_stroller.json',
+    as: 'ped_woman',
+    gender: 'woman',
+    speedRange: [1.02, 1.34],
+    canCarry: ['cup', 'phone', 'bag'],
+    gaitStyle: 'handsInPockets',
+    baseSkinHex: 0x8a5b3c,
+    darkBakedSkin: true,
+    colourways: [
+      { hair: 0x18120e, top: OAT, jacket: BURG, bottom: CHAR, shoes: BLK, acc: CREAM, acc2: BLK },
+      { hair: 0x221812, top: CREAM, jacket: CAMEL, bottom: COCOA, shoes: BRN, acc: FOREST, acc2: BRN },
+      { hair: 0x18120e, top: GREY, jacket: TEAL, bottom: BLK, shoes: BLK, acc: MUST, acc2: BLK },
+      { hair: 0x2b1e16, top: WHITE, jacket: NAVY, bottom: SLATE, shoes: BRN, acc: RUST, acc2: TAN },
+    ],
+  },
+  {
+    id: 'mtl_w_mcgill_hoodie',
+    file: 'mtl_w_mcgill_hoodie.json',
+    as: 'ped_young',
+    gender: 'woman',
+    speedRange: [1.18, 1.54],
+    canCarry: ['cup', 'phone', 'none'],
+    gaitStyle: 'neutral',
+    baseSkinHex: 0x6a432d,
+    darkBakedSkin: true,
+    colourways: [
+      { hair: 0x18120f, top: GREY, jacket: BURG, bottom: DEN, shoes: BRN, acc: BLK, acc2: OAT },
+      { hair: 0x1e1612, top: OAT, jacket: FOREST, bottom: DEN3, shoes: BLK, acc: NAVY, acc2: MUST },
+      { hair: 0x18120f, top: NAVY, jacket: RUST, bottom: DEN2, shoes: TAN, acc: CHAR, acc2: CREAM },
+      { hair: 0x281c15, top: BLK, jacket: SLATE, bottom: BLK, shoes: BLK, acc: OLIVE, acc2: BERRY },
     ],
   },
 ];
