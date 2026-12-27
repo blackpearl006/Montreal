@@ -3,6 +3,7 @@ import type { CafeEntry, ChunkData, TerrainGrid } from '../types';
 import type { TerrainHeightSampler } from '../terrainHeight';
 import { pointInPolygonXZ, type BuildingCollider } from '../collision';
 import { isInGrandeRoueWaterMoat, isOnOldPortQuayDeck } from '../oldPort';
+import { LACHINE_CANAL_COLLIDERS_BOUNDS, sampleLachineCanalNearest } from '../lachineCanal';
 import type { MuralWallCandidate } from '../montrealSoul';
 
 /**
@@ -52,6 +53,8 @@ export interface ChunkBuildPayload {
   parkPath: PackedGeometry | null;
   /** Montreal REV & protected bike-track ribbons (kind 4/5, yOff = 0.13m) */
   rev: PackedGeometry | null;
+  /** Lachine Canal & Peel Basin weathered dark asphalt multi-use path (yOff = 0.13m) */
+  canalPath: PackedGeometry | null;
   /** Raised flanking sidewalk aprons with granite curb lips & skirts (yOff = 0.20m, vertexColors) */
   sidewalk: PackedGeometry | null;
   /** Zebra crosswalk stripes at true street junctions (yOff = 0.155m) */
@@ -60,6 +63,14 @@ export interface ChunkBuildPayload {
   areas: (PackedGeometry | null)[];
   /** World-space café signboards mapped to the compact 48-slot atlas */
   cafeSigns: PackedGeometry | null;
+  /** Circular cast-iron street manhole covers (count * 16 column-major slope-aligned matrices) */
+  manholeMatrices: Float32Array;
+  /** Curb-gutter cast-iron storm drain grates (count * 16 column-major slope-aligned matrices) */
+  stormGrateMatrices: Float32Array;
+  /** Urban sidewalk cast-iron tree-pit grates around street maples (count * 16 matrices) */
+  treeGrateMatrices: Float32Array;
+  /** Subtle Montréal REV flexible bollard delineator posts (count * 16 matrices) */
+  revFlexPostMatrices: Float32Array;
   /** Avenue Sugar Maple transforms (count * 16 column-major TRS, ty <= 48m) */
   mapleMatrices: Float32Array;
   /** Avenue Sugar Maple linear RGB instance colors (count * 3) */
@@ -372,6 +383,59 @@ class FloatBuffer {
     m[i + 8] = s * sz;
     m[i + 9] = 0;
     m[i + 10] = c * sz;
+    m[i + 11] = 0;
+    m[i + 12] = tx;
+    m[i + 13] = ty;
+    m[i + 14] = tz;
+    m[i + 15] = 1;
+    this.len = i + 16;
+  }
+
+  /** Push a right-handed slope-aligned 4x4 matrix with +Y along surface normal and +Z along (fwdX, fwdZ). */
+  pushSurfaceAlignedMatrix(
+    tx: number,
+    ty: number,
+    tz: number,
+    fwdX: number,
+    fwdZ: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    scale = 1,
+  ): void {
+    this.grow(16);
+    // Project horizontal forward onto tangent plane perpendicular to unit normal (nx, ny, nz)
+    const dot = fwdX * nx + fwdZ * nz;
+    let zx = fwdX - dot * nx;
+    let zy = -dot * ny;
+    let zz = fwdZ - dot * nz;
+    const zLen = Math.hypot(zx, zy, zz) || 1;
+    zx /= zLen;
+    zy /= zLen;
+    zz /= zLen;
+
+    // Right axis X = Y x Z
+    let xx = ny * zz - nz * zy;
+    let xy = nz * zx - nx * zz;
+    let xz = nx * zy - ny * zx;
+    const xLen = Math.hypot(xx, xy, xz) || 1;
+    xx /= xLen;
+    xy /= xLen;
+    xz /= xLen;
+
+    const i = this.len;
+    const m = this.buf;
+    m[i] = xx * scale;
+    m[i + 1] = xy * scale;
+    m[i + 2] = xz * scale;
+    m[i + 3] = 0;
+    m[i + 4] = nx * scale;
+    m[i + 5] = ny * scale;
+    m[i + 6] = nz * scale;
+    m[i + 7] = 0;
+    m[i + 8] = zx * scale;
+    m[i + 9] = zy * scale;
+    m[i + 10] = zz * scale;
     m[i + 11] = 0;
     m[i + 12] = tx;
     m[i + 13] = ty;
@@ -2454,6 +2518,9 @@ function addFlankingSidewalkWithCurb(
     const sn = terrain.getSurfaceNormal(qmx, qmz);
 
     // 1. Top sidewalk deck (1.0x vertex color, sloped terrain normal, upward +Y)
+    // Normalize U so u=0 is ALWAYS the road-facing granite curb edge and u=1 is the building edge!
+    const uLeft = side === 1 ? 0 : 1;
+    const uRight = side === 1 ? 1 : 0;
     pushColoredQuad(
       acc,
       alx, yAL, alz,
@@ -2461,11 +2528,12 @@ function addFlankingSidewalkWithCurb(
       brx, yBR, brz,
       blx, yBL, blz,
       sn.nx, sn.ny, sn.nz,
-      0, v0, 1, v1,
+      uLeft, v0, uRight, v1,
       1.0, 1.0, 1.0,
     );
 
     // 2. Anchored granite curb lip facing into the road (0.78x) + deepened outer hillside skirt (0.76x)
+    // Curb face UVs: u = street distance / 12 (matches top curbstone joints!), v = 0 bottom -> 1 top arris
     if (side === 1) {
       pushColoredQuad(
         acc,
@@ -2474,7 +2542,7 @@ function addFlankingSidewalkWithCurb(
         alx, yAL, alz,
         blx, yBL, blz,
         -rx, 0, -rz,
-        0, v0, 1, v1,
+        v1, 0, v0, 1,
         0.78, 0.78, 0.78,
       );
       pushColoredQuad(
@@ -2484,7 +2552,7 @@ function addFlankingSidewalkWithCurb(
         brx, yBR, brz,
         arx, yAR, arz,
         rx, 0, rz,
-        0, v0, 1, v1,
+        v0, 0, v1, 1,
         0.76, 0.76, 0.76,
       );
     } else {
@@ -2495,7 +2563,7 @@ function addFlankingSidewalkWithCurb(
         brx, yBR, brz,
         arx, yAR, arz,
         rx, 0, rz,
-        0, v0, 1, v1,
+        v0, 0, v1, 1,
         0.78, 0.78, 0.78,
       );
       pushColoredQuad(
@@ -2505,7 +2573,7 @@ function addFlankingSidewalkWithCurb(
         alx, yAL, alz,
         blx, yBL, blz,
         -rx, 0, -rz,
-        0, v0, 1, v1,
+        v1, 0, v0, 1,
         0.76, 0.76, 0.76,
       );
     }
@@ -2617,7 +2685,11 @@ function emitOuterSidewalkBendArc(
     const yO1 = hO1 + Y_OFF_SIDEWALK;
     const sn = terrain.getSurfaceNormal(qmx, qmz);
 
-    // Ensure upward +Y deck winding based on sweep sign
+    const arcStepV = ((rInner + SIDEWALK_WIDTH_M * 0.5) * (arcAngle / slices)) / 12;
+    const vArc0 = k * arcStepV;
+    const vArc1 = (k + 1) * arcStepV;
+
+    // Ensure upward +Y deck winding based on sweep sign (u=0 at inner curb edge, u=1 at outer edge)
     if (sSign === 1) {
       pushColoredQuad(
         acc,
@@ -2626,7 +2698,7 @@ function emitOuterSidewalkBendArc(
         i1x, yI1, i1z,
         o1x, yO1, o1z,
         sn.nx, sn.ny, sn.nz,
-        0, 0, 1, 0.25,
+        1, vArc0, 0, vArc1,
         1.0, 1.0, 1.0,
       );
       pushColoredQuad(
@@ -2636,7 +2708,7 @@ function emitOuterSidewalkBendArc(
         i0x, yI0, i0z,
         i1x, yI1, i1z,
         -prevNx, 0, -prevNz,
-        0, 0, 1, 0.25,
+        0, vArc0, 1, vArc1,
         0.78, 0.78, 0.78,
       );
       pushColoredQuad(
@@ -2646,7 +2718,7 @@ function emitOuterSidewalkBendArc(
         o1x, yO1, o1z,
         o0x, yO0, o0z,
         prevNx, 0, prevNz,
-        0, 0, 1, 0.25,
+        0, vArc0, 1, vArc1,
         0.76, 0.76, 0.76,
       );
     } else {
@@ -2657,7 +2729,7 @@ function emitOuterSidewalkBendArc(
         o1x, yO1, o1z,
         i1x, yI1, i1z,
         sn.nx, sn.ny, sn.nz,
-        0, 0, 1, 0.25,
+        0, vArc0, 1, vArc1,
         1.0, 1.0, 1.0,
       );
       pushColoredQuad(
@@ -2667,7 +2739,7 @@ function emitOuterSidewalkBendArc(
         i1x, yI1, i1z,
         i0x, yI0, i0z,
         -prevNx, 0, -prevNz,
-        0, 0, 1, 0.25,
+        0, vArc0, 1, vArc1,
         0.78, 0.78, 0.78,
       );
       pushColoredQuad(
@@ -2677,7 +2749,7 @@ function emitOuterSidewalkBendArc(
         o0x, yO0, o0z,
         o1x, yO1, o1z,
         prevNx, 0, prevNz,
-        0, 0, 1, 0.25,
+        0, vArc0, 1, vArc1,
         0.76, 0.76, 0.76,
       );
     }
@@ -2925,8 +2997,14 @@ export function buildChunkBuffers(
   const roadAcc = makeAcc(false);
   const parkPathAcc = makeAcc(false);
   const revAcc = makeAcc(false);
+  const canalPathAcc = makeAcc(false);
   const sidewalkAcc = makeAcc(true);
   const crosswalkAcc = makeAcc(false);
+
+  const manholeMatrices = new FloatBuffer(16 * 32);
+  const stormGrateMatrices = new FloatBuffer(16 * 48);
+  const treeGrateMatrices = new FloatBuffer(16 * 48);
+  const revFlexPostMatrices = new FloatBuffer(16 * 48);
 
   interface PolyRecord {
     polyId: number;
@@ -3255,8 +3333,78 @@ export function buildChunkBuffers(
     }
   };
 
+  const CANAL_PATH_NAME_RE = /canal|lachine|multifonctionnelle|atwater|parcs canada|passerelle/i;
+  const URBAN_STREET_NAME_RE = /^(Rue |Boulevard |Avenue |Chemin |Place )/i;
+  const isLachineCanalBikePoly = (poly: PolyRecord): boolean => {
+    const nm = poly.nameIdx >= 0 && poly.nameIdx < data.n.length ? (data.n[poly.nameIdx] ?? '') : '';
+    if (nm && CANAL_PATH_NAME_RE.test(nm)) return true;
+    if (nm && URBAN_STREET_NAME_RE.test(nm)) return false;
+    const f = poly.flat;
+    const nPts = f.length >> 1;
+    const midIdx = (nPts >> 1) * 2;
+    const probes: [number, number][] = [
+      [f[0], f[1]],
+      [f[midIdx], f[midIdx + 1]],
+      [f[f.length - 2], f[f.length - 1]],
+    ];
+    for (let p = 0; p < probes.length; p++) {
+      const [px, pz] = probes[p];
+      if (
+        px >= LACHINE_CANAL_COLLIDERS_BOUNDS.minX - 60 &&
+        px <= LACHINE_CANAL_COLLIDERS_BOUNDS.maxX + 60 &&
+        pz >= LACHINE_CANAL_COLLIDERS_BOUNDS.minZ - 60 &&
+        pz <= LACHINE_CANAL_COLLIDERS_BOUNDS.maxZ + 60
+      ) {
+        if (sampleLachineCanalNearest(px, pz).edgeDist < 62) return true;
+        // Peel Basin perimeter bike paths
+        if (px >= 900 && px <= 1295 && pz >= 980 && pz <= 1620) return true;
+      }
+    }
+    return false;
+  };
+
+  const revPolys: PolyRecord[] = [];
+  const canalPathPolys: PolyRecord[] = [];
+  // Primary (non-singleChunk) bike polylines used to suppress exact co-located w<=3.3 duplicate overlays
+  // that otherwise cause double white edge lines & co-planar z-fighting (e.g., Lachine Canal & De Maisonneuve).
+  const primaryBikeSegs: Array<{ x0: number; z0: number; x1: number; z1: number }> = [];
+  for (let i = 0; i < bikePolys.length; i++) {
+    const bp = bikePolys[i];
+    if (bp.singleChunk) continue;
+    const f = bp.flat;
+    for (let k = 0; k < f.length - 2; k += 2) {
+      primaryBikeSegs.push({ x0: f[k], z0: f[k + 1], x1: f[k + 2], z1: f[k + 3] });
+    }
+  }
+  const isDuplicateOverlayBikePoly = (bp: PolyRecord): boolean => {
+    if (!bp.singleChunk || primaryBikeSegs.length === 0) return false;
+    const f = bp.flat;
+    const nPts = f.length >> 1;
+    for (let p = 0; p < nPts; p++) {
+      const px = f[p * 2];
+      const pz = f[p * 2 + 1];
+      let nearPrimary = false;
+      for (let s = 0; s < primaryBikeSegs.length; s++) {
+        const seg = primaryBikeSegs[s];
+        if (distSqPointToSegment(px, pz, seg.x0, seg.z0, seg.x1, seg.z1).distSq <= 2.2 * 2.2) {
+          nearPrimary = true;
+          break;
+        }
+      }
+      if (!nearPrimary) return false;
+    }
+    return true;
+  };
+
+  for (let i = 0; i < bikePolys.length; i++) {
+    const bp = bikePolys[i];
+    if (isDuplicateOverlayBikePoly(bp)) continue;
+    if (isLachineCanalBikePoly(bp)) canalPathPolys.push(bp);
+    else revPolys.push(bp);
+  }
+
   // Emit kind=0 highways (+6mm above regular streets to avoid co-planar z-fighting where they cross),
-  // kind=3 crushed-limestone park trails, and kind=4/5 REV bikeways
+  // kind=3 crushed-limestone park trails, urban REV bikeways, and Lachine Canal dark-asphalt paths
   emitNonStreetGroup(
     highwayPolys,
     roadAcc,
@@ -3282,7 +3430,7 @@ export function buildChunkBuffers(
     12,
   );
   emitNonStreetGroup(
-    bikePolys,
+    revPolys,
     revAcc,
     Y_OFF_REV,
     ROAD_RIBBON_UMIN,
@@ -3293,6 +3441,139 @@ export function buildChunkBuffers(
     0.15,
     12,
   );
+  emitNonStreetGroup(
+    canalPathPolys,
+    canalPathAcc,
+    Y_OFF_REV,
+    ROAD_RIBBON_UMIN,
+    ROAD_RIBBON_UMAX,
+    ROAD_CAP_UMIN,
+    ROAD_CAP_UMAX,
+    18.0,
+    0.15,
+    12,
+  );
+
+  // Emit subtle Montréal REV flexible bollard delineators strictly along the road-facing buffer edge
+  // of primary urban REV bikeways (clear of intersections, crossings & duplicate spacing).
+  const MAX_FLEX_POSTS_PER_CHUNK = 140;
+  const placedFlexPosts: [number, number][] = [];
+  let flexPostCount = 0;
+  for (let pi = 0; pi < revPolys.length && flexPostCount < MAX_FLEX_POSTS_PER_CHUNK; pi++) {
+    const poly = revPolys[pi];
+    if (poly.singleChunk) continue;
+    const f = poly.flat;
+    const nPts = f.length >> 1;
+    if (nPts < 2) continue;
+    const polyOwns = ownsPoint;
+    let totalLen = 0;
+    for (let k = 0; k < nPts - 1; k++) {
+      totalLen += Math.hypot(f[(k + 1) * 2] - f[k * 2], f[(k + 1) * 2 + 1] - f[k * 2 + 1]);
+    }
+    if (totalLen < 16.0) continue;
+
+    // Helper: find signed lateral side (+1 right, -1 left, 0 none) toward the nearest parallel kind 1/2 road
+    const findRoadFacingSide = (mx: number, mz: number, ux: number, uz: number): -1 | 0 | 1 => {
+      const rx = -uz;
+      const rz = ux;
+      const cgx = Math.floor(mx / CORRIDOR_GRID_CELL_M);
+      const cgz = Math.floor(mz / CORRIDOR_GRID_CELL_M);
+      let bestDistSq = 14.0 * 14.0;
+      let bestLat = 0;
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const clist = roadCorridorGrid.get(`${cgx + ox},${cgz + oz}`);
+          if (!clist) continue;
+          for (let ci = 0; ci < clist.length; ci++) {
+            const cseg = clist[ci];
+            if (cseg.kind !== 1 && cseg.kind !== 2) continue;
+            if (Math.abs(ux * cseg.ux + uz * cseg.uz) < 0.78) continue;
+            const res = distSqPointToSegment(mx, mz, cseg.x0, cseg.z0, cseg.x1, cseg.z1);
+            if (res.distSq < bestDistSq) {
+              bestDistSq = res.distSq;
+              bestLat = (res.closestX - mx) * rx + (res.closestZ - mz) * rz;
+            }
+          }
+        }
+      }
+      if (Math.abs(bestLat) < 1.2) return 0;
+      return bestLat > 0 ? 1 : -1;
+    };
+
+    let accum = 0;
+    let nextS = 7.0;
+    const spacingM = 18.0;
+    for (let k = 0; k < nPts - 1 && flexPostCount < MAX_FLEX_POSTS_PER_CHUNK; k++) {
+      const x0 = f[k * 2];
+      const z0 = f[k * 2 + 1];
+      const x1 = f[(k + 1) * 2];
+      const z1 = f[(k + 1) * 2 + 1];
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const segL = Math.hypot(dx, dz);
+      if (segL < 0.25) continue;
+      const ux = dx / segL;
+      const uz = dz / segL;
+      const rx = -uz;
+      const rz = ux;
+
+      while (nextS <= accum + segL && nextS <= totalLen - 7.0 && flexPostCount < MAX_FLEX_POSTS_PER_CHUNK) {
+        const localD = nextS - accum;
+        const cx = x0 + ux * localD;
+        const cz = z0 + uz * localD;
+        nextS += spacingM;
+
+        const sideSign = findRoadFacingSide(cx, cz, ux, uz);
+        if (sideSign === 0) continue;
+        const latOff = sideSign * Math.max(0.45, poly.halfW - 0.06);
+        const px = cx + rx * latOff;
+        const pz = cz + rz * latOff;
+
+        if (polyOwns && !polyOwns(px, pz)) continue;
+        if (terrain.isWater(px, pz) || isInGrandeRoueWaterMoat(px, pz)) continue;
+
+        let tooClose = false;
+        for (let fi = 0; fi < placedFlexPosts.length; fi++) {
+          const fdx = placedFlexPosts[fi][0] - px;
+          const fdz = placedFlexPosts[fi][1] - pz;
+          if (fdx * fdx + fdz * fdz < 11.0 * 11.0) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+
+        // Skip posts that fall inside an intersecting vehicular street lane
+        const cgx = Math.floor(px / CORRIDOR_GRID_CELL_M);
+        const cgz = Math.floor(pz / CORRIDOR_GRID_CELL_M);
+        let inCrossTraffic = false;
+        for (let ox = -1; ox <= 1 && !inCrossTraffic; ox++) {
+          for (let oz = -1; oz <= 1 && !inCrossTraffic; oz++) {
+            const clist = roadCorridorGrid.get(`${cgx + ox},${cgz + oz}`);
+            if (!clist) continue;
+            for (let ci = 0; ci < clist.length; ci++) {
+              const cseg = clist[ci];
+              if (cseg.kind !== 1 && cseg.kind !== 2) continue;
+              const align = Math.abs(ux * cseg.ux + uz * cseg.uz);
+              if (align > 0.72) continue;
+              const res = distSqPointToSegment(px, pz, cseg.x0, cseg.z0, cseg.x1, cseg.z1);
+              if (res.distSq < (cseg.halfW + 2.4) * (cseg.halfW + 2.4)) {
+                inCrossTraffic = true;
+                break;
+              }
+            }
+          }
+        }
+        if (inCrossTraffic) continue;
+
+        const py = terrain.getHeight(px, pz) + Y_OFF_REV;
+        revFlexPostMatrices.pushMatrixTRS(px, py, pz, 0, 1, 1, 1);
+        placedFlexPosts.push([px, pz]);
+        flexPostCount++;
+      }
+      accum += segL;
+    }
+  }
 
   // Stage 2: Radius-based 3x3 junction clustering (SNAP_RADIUS_M = 2.2m) for urban streets (kind 1/2)
   const junctionNodes: JunctionNode[] = [];
@@ -3684,6 +3965,13 @@ export function buildChunkBuffers(
   }
 
   // Stage 4: Emit raised flanking sidewalks with per-side angular setbacks & corridor overlap guard
+  // + Instanced cast-iron street manholes & curb-gutter storm drain grates (clear of intersections)
+  const MAX_MANHOLES_PER_CHUNK = 140;
+  const MAX_STORM_GRATES_PER_CHUNK = 200;
+  let manholeCount = 0;
+  let stormGrateCount = 0;
+  const SAINT_PAUL_RE = /Saint-Paul/i;
+
   for (let i = 0; i < streetSubSegs.length; i++) {
     const seg = streetSubSegs[i];
     const startL = seg.startSetbackL;
@@ -3719,6 +4007,54 @@ export function buildChunkBuffers(
         ownsPoint,
       );
     }
+
+    // Skip Old Montreal cobblestone Rue Saint-Paul overlay for road ironwork
+    const segName = seg.nameIdx >= 0 && seg.nameIdx < data.n.length ? (data.n[seg.nameIdx] ?? '') : '';
+    if (segName && SAINT_PAUL_RE.test(segName)) continue;
+
+    const rx = -seg.uz;
+    const rz = seg.ux;
+
+    // 1) Cast-iron manholes in street lanes (every ~26m, clear of junctions & crossings)
+    const mhStart = Math.max(startL, startR) + 4.5;
+    const mhEnd = Math.min(endL, endR) - 4.5;
+    if (mhEnd - mhStart >= 3.0 && manholeCount < MAX_MANHOLES_PER_CHUNK) {
+      const segSeed = Math.abs(Math.sin(seg.x0 * 0.173 + seg.z0 * 0.317 + i * 1.13));
+      const firstOff = 2.5 + segSeed * 11.0;
+      for (let d = mhStart + firstOff; d <= mhEnd && manholeCount < MAX_MANHOLES_PER_CHUNK; d += 26.0) {
+        const laneSide = ((Math.floor(d) + i) & 1) === 0 ? 1 : -1;
+        const lat = laneSide * seg.halfW * 0.40;
+        const mx = seg.x0 + seg.ux * d + rx * lat;
+        const mz = seg.z0 + seg.uz * d + rz * lat;
+        if (ownsPoint && !ownsPoint(mx, mz)) continue;
+        if (hitsCrossingRoadCorridor(mx, mz, seg, roadCorridorGrid)) continue;
+        const my = terrain.getHeight(mx, mz) + Y_OFF_ROAD + 0.011;
+        const sn = terrain.getSurfaceNormal(mx, mz);
+        manholeMatrices.pushSurfaceAlignedMatrix(mx, my, mz, seg.ux, seg.uz, sn.nx, sn.ny, sn.nz, 1.0);
+        manholeCount++;
+      }
+    }
+
+    // 2) Cast-iron curb-gutter storm drain grates flush against the granite curb (every ~22m)
+    const gutterLat = Math.max(0.8, seg.halfW - 0.28);
+    const emitCurbGrates = (side: -1 | 1, s0: number, s1: number) => {
+      const gStart = s0 + 3.5;
+      const gEnd = s1 - 3.5;
+      if (gEnd - gStart < 2.5) return;
+      const seed = Math.abs(Math.sin(seg.x0 * 0.231 - seg.z0 * 0.149 + side * 3.7));
+      for (let d = gStart + seed * 9.0; d <= gEnd && stormGrateCount < MAX_STORM_GRATES_PER_CHUNK; d += 22.0) {
+        const gx = seg.x0 + seg.ux * d + rx * (side * gutterLat);
+        const gz = seg.z0 + seg.uz * d + rz * (side * gutterLat);
+        if (ownsPoint && !ownsPoint(gx, gz)) continue;
+        if (hitsCrossingRoadCorridor(gx, gz, seg, roadCorridorGrid)) continue;
+        const gy = terrain.getHeight(gx, gz) + Y_OFF_ROAD + 0.011;
+        const sn = terrain.getSurfaceNormal(gx, gz);
+        stormGrateMatrices.pushSurfaceAlignedMatrix(gx, gy, gz, seg.ux, seg.uz, sn.nx, sn.ny, sn.nz, 1.0);
+        stormGrateCount++;
+      }
+    };
+    if (stormGrateCount < MAX_STORM_GRATES_PER_CHUNK) emitCurbGrates(-1, startL, endL);
+    if (stormGrateCount < MAX_STORM_GRATES_PER_CHUNK) emitCurbGrates(1, startR, endR);
   }
 
   // 1. Batched Multi-Tier Overture Buildings + Merged Vertex-Colored Roofs + Plateau Exterior Stairs
@@ -4295,6 +4631,44 @@ export function buildChunkBuffers(
             (MAPLE_PALETTE_LINEAR.length - 1);
       const [mr, mg, mb] = MAPLE_PALETTE_LINEAR[palIdx];
       mapleColors.push3(mr, mg, mb);
+
+      // Emit a flush cast-iron sidewalk tree-pit grate when this street maple stands on a concrete sidewalk
+      if (treeGrateMatrices.len < 160 * 16 && (!ownsPoint || ownsPoint(tx, tz))) {
+        const tgx = Math.floor(tx / CORRIDOR_GRID_CELL_M);
+        const tgz = Math.floor(tz / CORRIDOR_GRID_CELL_M);
+        let bestStreet: CorridorSeg | null = null;
+        let bestClr = Infinity;
+        for (let ox = -1; ox <= 1; ox++) {
+          for (let oz = -1; oz <= 1; oz++) {
+            const list = roadCorridorGrid.get(`${tgx + ox},${tgz + oz}`);
+            if (!list) continue;
+            for (let sIdx = 0; sIdx < list.length; sIdx++) {
+              const s = list[sIdx];
+              if (s.kind !== 1 && s.kind !== 2) continue;
+              const res = distSqPointToSegment(tx, tz, s.x0, s.z0, s.x1, s.z1);
+              const clr = Math.sqrt(res.distSq) - s.halfW;
+              if (clr < bestClr) {
+                bestClr = clr;
+                bestStreet = s;
+              }
+            }
+          }
+        }
+        if (bestStreet && bestClr >= 0.7 && bestClr <= SIDEWALK_WIDTH_M + 0.35) {
+          const sn = terrain.getSurfaceNormal(tx, tz);
+          treeGrateMatrices.pushSurfaceAlignedMatrix(
+            tx,
+            ty + Y_OFF_SIDEWALK + 0.008,
+            tz,
+            bestStreet.ux,
+            bestStreet.uz,
+            sn.nx,
+            sn.ny,
+            sn.nz,
+            1.0,
+          );
+        }
+      }
     }
   }
 
@@ -4427,10 +4801,15 @@ export function buildChunkBuffers(
     road: packAcc(roadAcc),
     parkPath: packAcc(parkPathAcc),
     rev: packAcc(revAcc),
+    canalPath: packAcc(canalPathAcc),
     sidewalk: packAcc(sidewalkAcc),
     crosswalk: packAcc(crosswalkAcc),
     areas: areaAccs.map(packAcc),
     cafeSigns: packAcc(signAcc),
+    manholeMatrices: manholeMatrices.toTypedArray(),
+    stormGrateMatrices: stormGrateMatrices.toTypedArray(),
+    treeGrateMatrices: treeGrateMatrices.toTypedArray(),
+    revFlexPostMatrices: revFlexPostMatrices.toTypedArray(),
     mapleMatrices: mapleMatrices.toTypedArray(),
     mapleColors: mapleColors.toTypedArray(),
     coniferMatrices: coniferMatrices.toTypedArray(),
@@ -4537,10 +4916,16 @@ export function collectTransferables(payload: ChunkBuildPayload): Transferable[]
   addPacked(payload.road);
   addPacked(payload.parkPath);
   addPacked(payload.rev);
+  addPacked(payload.canalPath);
   addPacked(payload.sidewalk);
   addPacked(payload.crosswalk);
   for (const a of payload.areas) addPacked(a);
   addPacked(payload.cafeSigns);
+
+  addBuf(payload.manholeMatrices);
+  addBuf(payload.stormGrateMatrices);
+  addBuf(payload.treeGrateMatrices);
+  addBuf(payload.revFlexPostMatrices);
 
   addBuf(payload.mapleMatrices);
   addBuf(payload.mapleColors);

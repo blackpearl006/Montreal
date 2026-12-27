@@ -10,6 +10,7 @@ import {
   createRealisticTreeAssets,
   type RealisticTreeAssets,
 } from './realisticTrees';
+import { createRoadMaterialSet, type RoadMaterialSet } from './roadMaterials';
 import {
   AWNING_PALETTE,
   CAFE_ATLAS_COLS,
@@ -44,6 +45,7 @@ export interface BuiltChunk {
 
 interface SharedChunkAssets {
   trees: RealisticTreeAssets;
+  roads: RoadMaterialSet;
   lampPoleGeo: THREE.BufferGeometry;
   lampBulbGeo: THREE.BufferGeometry;
   plexStairGeo: THREE.BufferGeometry;
@@ -576,6 +578,7 @@ function getSharedAssets(): SharedChunkAssets {
 
   // 1 & 2. Realistic Multi-Branch Montreal Sugar Maples & Mount Royal Conifers (<= 4 draw calls/chunk)
   const trees = createRealisticTreeAssets();
+  const roads = createRoadMaterialSet();
 
   // 3. Sidewalk Streetlamps
   const lampPoleGeo = new THREE.CylinderGeometry(0.08, 0.13, 7.2, 5);
@@ -810,6 +813,7 @@ function getSharedAssets(): SharedChunkAssets {
 
   sharedAssets = {
     trees,
+    roads,
     lampPoleGeo,
     lampBulbGeo,
     plexStairGeo,
@@ -877,6 +881,7 @@ export function updateSharedChunkMood(opts: {
   sharedAssets.parkPathMat.envMapIntensity = isRain ? 0.42 : 0.30;
 
   sharedAssets.trees.updateMood(snowClamped, isNight, isGolden, isRain, season);
+  sharedAssets.roads.updateMood({ isNight, isGolden, snowFactor: snowClamped, isRain, season });
 }
 
 /**
@@ -896,6 +901,7 @@ export function disposeSharedChunkAssets(): void {
   sharedAssets = null;
 
   sa.trees.dispose();
+  sa.roads.dispose();
   sa.lampPoleGeo.dispose();
   sa.lampBulbGeo.dispose();
   sa.plexStairGeo.dispose();
@@ -1136,11 +1142,12 @@ export function buildChunkMeshFromBuffers(
     group.add(mesh);
   }
 
-  // 2. Raised Flanking Sidewalks with Curbs, Road Asphalt, Zebra Crosswalks & REV Bike Lanes
+  // 2. Raised Flanking Sidewalks with Granite Curb Reveals, 2K CC0 Asphalt, Weathered Crosswalks,
+  //    Muted REV Bike Lanes, Dark-Asphalt Lachine Canal Paths & Instanced Ironwork / REV Flex Posts
   if (payload.sidewalk) {
     const swGeo = hydratePackedGeometry(payload.sidewalk);
     disposables.push(swGeo);
-    const swMesh = new THREE.Mesh(swGeo, materials.sidewalkMat);
+    const swMesh = new THREE.Mesh(swGeo, sa.roads.sidewalkMat);
     swMesh.receiveShadow = true;
     group.add(swMesh);
   }
@@ -1148,7 +1155,7 @@ export function buildChunkMeshFromBuffers(
   if (payload.road) {
     const roadGeo = hydratePackedGeometry(payload.road);
     disposables.push(roadGeo);
-    const roadMesh = new THREE.Mesh(roadGeo, materials.roadMat);
+    const roadMesh = new THREE.Mesh(roadGeo, sa.roads.roadMat);
     roadMesh.receiveShadow = true;
     group.add(roadMesh);
   }
@@ -1164,7 +1171,7 @@ export function buildChunkMeshFromBuffers(
   if (payload.crosswalk) {
     const cwGeo = hydratePackedGeometry(payload.crosswalk);
     disposables.push(cwGeo);
-    const cwMesh = new THREE.Mesh(cwGeo, resolved.crosswalkMat);
+    const cwMesh = new THREE.Mesh(cwGeo, sa.roads.crosswalkMat);
     cwMesh.receiveShadow = true;
     group.add(cwMesh);
   }
@@ -1172,9 +1179,71 @@ export function buildChunkMeshFromBuffers(
   if (payload.rev) {
     const revGeo = hydratePackedGeometry(payload.rev);
     disposables.push(revGeo);
-    const revMesh = new THREE.Mesh(revGeo, materials.revBikeMat);
+    const revMesh = new THREE.Mesh(revGeo, sa.roads.revBikeMat);
     revMesh.receiveShadow = true;
     group.add(revMesh);
+  }
+
+  if (payload.canalPath) {
+    const canalGeo = hydratePackedGeometry(payload.canalPath);
+    disposables.push(canalGeo);
+    const canalMesh = new THREE.Mesh(canalGeo, sa.roads.canalPathMat);
+    canalMesh.receiveShadow = true;
+    group.add(canalMesh);
+  }
+
+  const manholeCount = payload.manholeMatrices ? Math.floor(payload.manholeMatrices.length / 16) : 0;
+  if (manholeCount > 0) {
+    const manholes = new THREE.InstancedMesh(sa.roads.manholeGeo, sa.roads.manholeMat, manholeCount);
+    applyInstanceMatrices(manholes, payload.manholeMatrices);
+    manholes.receiveShadow = true;
+    disposables.push(manholes);
+    group.add(manholes);
+  }
+
+  const stormGrateCount = payload.stormGrateMatrices
+    ? Math.floor(payload.stormGrateMatrices.length / 16)
+    : 0;
+  if (stormGrateCount > 0) {
+    const grates = new THREE.InstancedMesh(
+      sa.roads.stormGrateGeo,
+      sa.roads.stormGrateMat,
+      stormGrateCount,
+    );
+    applyInstanceMatrices(grates, payload.stormGrateMatrices);
+    grates.receiveShadow = true;
+    disposables.push(grates);
+    group.add(grates);
+  }
+
+  const treeGrateCount = payload.treeGrateMatrices
+    ? Math.floor(payload.treeGrateMatrices.length / 16)
+    : 0;
+  if (treeGrateCount > 0) {
+    const tGrates = new THREE.InstancedMesh(
+      sa.roads.treeGrateGeo,
+      sa.roads.treeGrateMat,
+      treeGrateCount,
+    );
+    applyInstanceMatrices(tGrates, payload.treeGrateMatrices);
+    tGrates.receiveShadow = true;
+    disposables.push(tGrates);
+    group.add(tGrates);
+  }
+
+  const flexPostCount = payload.revFlexPostMatrices
+    ? Math.floor(payload.revFlexPostMatrices.length / 16)
+    : 0;
+  if (flexPostCount > 0) {
+    const flexPosts = new THREE.InstancedMesh(
+      sa.roads.flexPostGeo,
+      sa.roads.flexPostMat,
+      flexPostCount,
+    );
+    applyInstanceMatrices(flexPosts, payload.revFlexPostMatrices);
+    flexPosts.receiveShadow = true;
+    disposables.push(flexPosts);
+    group.add(flexPosts);
   }
 
   // 3. Parks, Mount Royal Woods & Canal Water Overlays
