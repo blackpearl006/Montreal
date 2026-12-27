@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { WATER_THRESHOLD_M } from './terrainHeight';
+import { loadPbrMaps } from './textures';
 
 export const OLD_PORT_QUAY_Y = 2.55;
+const MICRO_PROP_CULL_DIST_SQ = 600 * 600;
 
 export interface OldPortLandmarkMeta {
   id: string;
@@ -190,6 +192,279 @@ export function isInOldPortWater(x: number, z: number, terrainHeightM: number): 
   return false;
 }
 
+function smoothstep(x: number, edge0: number, edge1: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Merge multiple BufferGeometries into a single non-indexed geometry (pos + normal + optional uv/color).
+ * Disposes every input geometry after copying.
+ */
+function mergeGeometries(
+  parts: THREE.BufferGeometry[],
+  includeUv = true,
+  includeColor = false,
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const nonIndexed: THREE.BufferGeometry[] = [];
+  for (const raw of parts) {
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    totalVerts += g.attributes.position.count;
+    nonIndexed.push(g);
+    if (g !== raw) raw.dispose();
+  }
+
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const uv = includeUv ? new Float32Array(totalVerts * 2) : null;
+  const col = includeColor ? new Float32Array(totalVerts * 3) : null;
+
+  let offset = 0;
+  for (const g of nonIndexed) {
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    pos.set(p.array as Float32Array, offset * 3);
+    norm.set(n.array as Float32Array, offset * 3);
+    if (uv) {
+      const u = g.attributes.uv as THREE.BufferAttribute | undefined;
+      if (u) uv.set(u.array as Float32Array, offset * 2);
+    }
+    if (col) {
+      const c = g.attributes.color as THREE.BufferAttribute | undefined;
+      if (c) {
+        col.set(c.array as Float32Array, offset * 3);
+      } else {
+        col.fill(1, offset * 3, (offset + p.count) * 3);
+      }
+    }
+    offset += p.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  if (uv) merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  if (col) merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function assignBoxUVs(geo: THREE.BufferGeometry, tileSizeM: number): THREE.BufferGeometry {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const norm = geo.attributes.normal as THREE.BufferAttribute;
+  const uv = new Float32Array(pos.count * 2);
+  const inv = 1 / Math.max(0.1, tileSizeM);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const ax = Math.abs(norm.getX(i));
+    const ay = Math.abs(norm.getY(i));
+    const az = Math.abs(norm.getZ(i));
+    if (ay >= ax && ay >= az) {
+      uv[i * 2] = x * inv;
+      uv[i * 2 + 1] = z * inv;
+    } else if (ax >= az) {
+      uv[i * 2] = z * inv;
+      uv[i * 2 + 1] = y * inv;
+    } else {
+      uv[i * 2] = x * inv;
+      uv[i * 2 + 1] = y * inv;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return geo;
+}
+
+function paintVertexColor(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const c = new THREE.Color(hex);
+  const count = geo.attributes.position.count;
+  const arr = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    arr[i * 3] = c.r;
+    arr[i * 3 + 1] = c.g;
+    arr[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+const _tmpMat4 = new THREE.Matrix4();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpPos = new THREE.Vector3();
+const _tmpScale = new THREE.Vector3();
+const _tmpEuler = new THREE.Euler();
+const _upVec = new THREE.Vector3(0, 1, 0);
+
+function composeTransform(
+  x = 0,
+  y = 0,
+  z = 0,
+  rotX = 0,
+  rotY = 0,
+  rotZ = 0,
+  sx = 1,
+  sy = 1,
+  sz = 1,
+): THREE.Matrix4 {
+  _tmpPos.set(x, y, z);
+  _tmpEuler.set(rotX, rotY, rotZ);
+  _tmpQuat.setFromEuler(_tmpEuler);
+  _tmpScale.set(sx, sy, sz);
+  return _tmpMat4.compose(_tmpPos, _tmpQuat, _tmpScale).clone();
+}
+
+function makeStrutGeo(a: THREE.Vector3, b: THREE.Vector3, radius: number, segs = 6): THREE.BufferGeometry {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const len = Math.max(0.01, dir.length());
+  const geo = new THREE.CylinderGeometry(radius, radius, len, segs);
+  const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
+  const q = new THREE.Quaternion().setFromUnitVectors(_upVec, dir.normalize());
+  const m = new THREE.Matrix4().compose(mid, q, new THREE.Vector3(1, 1, 1));
+  geo.applyMatrix4(m);
+  return geo;
+}
+
+/**
+ * Geometry pool grouping static geometries by material (1 merged draw call per material).
+ */
+class GeoPool {
+  private readonly buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+
+  addGeo(mat: THREE.Material, geo: THREE.BufferGeometry, matrix?: THREE.Matrix4): void {
+    const clone = geo.clone();
+    if (matrix) clone.applyMatrix4(matrix);
+    let list = this.buckets.get(mat);
+    if (!list) {
+      list = [];
+      this.buckets.set(mat, list);
+    }
+    list.push(clone);
+  }
+
+  addBox(
+    mat: THREE.Material,
+    w: number,
+    h: number,
+    d: number,
+    x = 0,
+    y = 0,
+    z = 0,
+    rotX = 0,
+    rotY = 0,
+    rotZ = 0,
+    parentMatrix?: THREE.Matrix4,
+  ): void {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const local = composeTransform(x, y, z, rotX, rotY, rotZ);
+    if (parentMatrix) local.premultiply(parentMatrix);
+    geo.applyMatrix4(local);
+    let list = this.buckets.get(mat);
+    if (!list) {
+      list = [];
+      this.buckets.set(mat, list);
+    }
+    list.push(geo);
+  }
+
+  flush(
+    parent: THREE.Object3D,
+    track: <T extends { dispose: () => void }>(o: T) => T,
+    opts?: { castShadow?: boolean; receiveShadow?: boolean; boxUvTile?: number },
+  ): THREE.Mesh[] {
+    const out: THREE.Mesh[] = [];
+    for (const [mat, parts] of this.buckets) {
+      if (parts.length === 0) continue;
+      const merged = mergeGeometries(parts, true, false);
+      if (opts?.boxUvTile) assignBoxUVs(merged, opts.boxUvTile);
+      track(merged);
+      const mesh = new THREE.Mesh(merged, mat);
+      if (opts?.castShadow) mesh.castShadow = true;
+      if (opts?.receiveShadow) mesh.receiveShadow = true;
+      parent.add(mesh);
+      out.push(mesh);
+    }
+    this.buckets.clear();
+    return out;
+  }
+}
+
+/**
+ * Vertex-colored geometry pool collapsing many solid-colored meshes into 1 single draw call.
+ */
+class VColorPool {
+  private readonly parts: THREE.BufferGeometry[] = [];
+
+  add(geo: THREE.BufferGeometry, hex: number, matrix?: THREE.Matrix4): void {
+    const clone = geo.clone();
+    if (matrix) clone.applyMatrix4(matrix);
+    paintVertexColor(clone, hex);
+    this.parts.push(clone);
+  }
+
+  addOwned(geo: THREE.BufferGeometry, hex: number, matrix?: THREE.Matrix4): void {
+    if (matrix) geo.applyMatrix4(matrix);
+    paintVertexColor(geo, hex);
+    this.parts.push(geo);
+  }
+
+  addBox(
+    hex: number,
+    w: number,
+    h: number,
+    d: number,
+    x = 0,
+    y = 0,
+    z = 0,
+    rotX = 0,
+    rotY = 0,
+    rotZ = 0,
+    parentMatrix?: THREE.Matrix4,
+  ): void {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const local = composeTransform(x, y, z, rotX, rotY, rotZ);
+    if (parentMatrix) local.premultiply(parentMatrix);
+    geo.applyMatrix4(local);
+    paintVertexColor(geo, hex);
+    this.parts.push(geo);
+  }
+
+  flush(
+    parent: THREE.Object3D,
+    mat: THREE.Material,
+    track: <T extends { dispose: () => void }>(o: T) => T,
+    opts?: { castShadow?: boolean; receiveShadow?: boolean },
+  ): THREE.Mesh | null {
+    if (this.parts.length === 0) return null;
+    const merged = track(mergeGeometries(this.parts, false, true));
+    this.parts.length = 0;
+    const mesh = new THREE.Mesh(merged, mat);
+    if (opts?.castShadow) mesh.castShadow = true;
+    if (opts?.receiveShadow) mesh.receiveShadow = true;
+    parent.add(mesh);
+    return mesh;
+  }
+}
+
+/**
+ * Creates a double-sided printed sign face pair offset cleanly on front/back of a 3D sign housing box
+ * (housing box itself goes into the steel pool -> only 1 draw call per unique sign texture!).
+ */
+function makeSignFacePairGeo(w: number, h: number, d: number, matrix?: THREE.Matrix4): THREE.BufferGeometry {
+  const f = new THREE.PlaneGeometry(w - 0.08, h - 0.08);
+  f.translate(0, 0, d * 0.5 + 0.012);
+  const b = new THREE.PlaneGeometry(w - 0.08, h - 0.08);
+  b.rotateY(Math.PI);
+  b.translate(0, 0, -d * 0.5 - 0.012);
+  const merged = mergeGeometries([f, b], true, false);
+  if (matrix) merged.applyMatrix4(matrix);
+  return merged;
+}
+
 function createOldPortSignTex(
   text: string,
   subtext: string,
@@ -226,42 +501,136 @@ function createOldPortSignTex(
   return tex;
 }
 
-function createClockFaceTex(): THREE.CanvasTexture | null {
+function createFoodTruckAtlasTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 160;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const drawHalf = (yOff: number, label: string, sub: string) => {
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(0, yOff, 256, 80);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, yOff, 256, 4);
+    ctx.fillRect(0, yOff + 72, 256, 8);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '800 24px system-ui, -apple-system, sans-serif';
+    ctx.fillText(label, 128, yOff + 32, 232);
+    ctx.fillStyle = '#facc15';
+    ctx.font = '600 15px system-ui, -apple-system, sans-serif';
+    ctx.fillText(sub, 128, yOff + 56, 232);
+  };
+  // Top half (v: 0.5..1.0): CRÈME GLACÉE, Bottom half (v: 0.0..0.5): POUTINE
+  drawHalf(0, 'CRÈME GLACÉE', 'VIEUX-PORT');
+  drawHalf(80, 'POUTINE', 'VIEUX-PORT');
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Weathered verdigris green-turquoise maritime clock dial matched to Tour de l'Horloge
+ * reference photo (`clock-tower/images/1000613511794615.jpg`): patina teal-green face,
+ * crisp dark bronze numerals/markers & hands, pale turquoise inner ring.
+ */
+function createVerdigrisClockFaceTex(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
-  ctx.fillStyle = '#fff9eb';
+
+  // Weathered verdigris green-turquoise radial dial gradient
+  const grad = ctx.createRadialGradient(128, 128, 16, 128, 128, 122);
+  grad.addColorStop(0, '#69b0a1');
+  grad.addColorStop(0.72, '#478b7e');
+  grad.addColorStop(1, '#316a61');
+  ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.arc(128, 128, 120, 0, Math.PI * 2);
+  ctx.arc(128, 128, 122, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#334155';
+
+  // Outer patinated copper-bronze bezel & inner chapter ring
+  ctx.strokeStyle = '#1f423d';
   ctx.lineWidth = 10;
   ctx.stroke();
-  ctx.fillStyle = '#1e293b';
+
+  ctx.strokeStyle = 'rgba(210, 245, 235, 0.45)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(128, 128, 102, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(128, 128, 76, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Crisp dark bronze radial hour ticks
+  ctx.strokeStyle = '#132624';
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
+    ctx.lineWidth = i % 3 === 0 ? 7 : 4.5;
     ctx.beginPath();
-    ctx.arc(128 + Math.cos(a) * 92, 128 + Math.sin(a) * 92, i % 3 === 0 ? 8 : 5, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(128 + Math.cos(a) * 79, 128 + Math.sin(a) * 79);
+    ctx.lineTo(128 + Math.cos(a) * 100, 128 + Math.sin(a) * 100);
+    ctx.stroke();
   }
-  ctx.strokeStyle = '#0f172a';
+
+  // Maritime spire-style clock hands (10:10 iconic readable silhouette)
+  ctx.strokeStyle = '#0e1d1b';
   ctx.lineWidth = 9;
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(128, 128);
-  ctx.lineTo(128, 52);
+  ctx.lineTo(128 - 44, 128 - 32);
   ctx.moveTo(128, 128);
-  ctx.lineTo(182, 148);
+  ctx.lineTo(128 + 64, 128 - 44);
   ctx.stroke();
+
+  // Central boss pin
+  ctx.fillStyle = '#1b3532';
+  ctx.beginPath();
+  ctx.arc(128, 128, 11, 0, Math.PI * 2);
+  ctx.fill();
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   return tex;
 }
 
-function createSlatePaverTex(repeatX = 3, repeatY = 8): THREE.CanvasTexture | null {
+/**
+ * Alpha-tested dark steel square wire-mesh panel texture matching the real Old Port
+ * waterfront railings (`clock-tower/images/198059862161230.jpg`).
+ */
+function createWireMeshRailingTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, 128, 128);
+  ctx.fillStyle = '#252c35';
+  const step = 16;
+  const bar = 3;
+  for (let i = 0; i < 128; i += step) {
+    ctx.fillRect(i, 0, bar, 128);
+    ctx.fillRect(0, i, 128, bar);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createSlatePaverTex(repeatX = 1, repeatY = 1): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
   c.width = 256;
@@ -279,18 +648,16 @@ function createSlatePaverTex(repeatX = 3, repeatY = 8): THREE.CanvasTexture | nu
     const off = (r % 2) * (cw * 0.5);
     for (let col = -1; col <= cols; col++) {
       const shade = ((r * 13 + col * 7) % 5) * 4 - 8;
-      const baseR = 92 + shade;
-      const baseG = 99 + shade;
-      const baseB = 108 + shade;
+      const baseR = 96 + shade;
+      const baseG = 102 + shade;
+      const baseB = 110 + shade;
       ctx.fillStyle = `rgb(${baseR},${baseG},${baseB})`;
       ctx.fillRect(col * cw + off + 2, r * rh + 2, cw - 4, rh - 4);
-      // Subtle top stone bevel highlight
       ctx.fillStyle = 'rgba(220,230,240,0.06)';
       ctx.fillRect(col * cw + off + 2, r * rh + 2, cw - 4, 2);
     }
   }
-  // Subtle dark stone mortar joints
-  ctx.strokeStyle = 'rgba(34,38,44,0.55)';
+  ctx.strokeStyle = 'rgba(34,38,44,0.52)';
   ctx.lineWidth = 2;
   for (let r = 0; r <= rows; r++) {
     ctx.beginPath();
@@ -358,7 +725,6 @@ function createCorrugatedCladdingTex(
     ctx.fillStyle = ribDarkHex;
     ctx.fillRect(x + 4, 0, 2, 256);
   }
-  // Subtle horizontal panel seam lines
   ctx.fillStyle = 'rgba(15,20,28,0.28)';
   ctx.fillRect(0, 84, 256, 2);
   ctx.fillRect(0, 170, 256, 2);
@@ -371,52 +737,49 @@ function createCorrugatedCladdingTex(
   return tex;
 }
 
-function makeStrut(
-  a: THREE.Vector3,
-  b: THREE.Vector3,
-  radius: number,
-  mat: THREE.Material,
-  track: <T extends { dispose: () => void }>(o: T) => T,
-): THREE.Mesh {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = dir.length();
-  const geo = track(new THREE.CylinderGeometry(radius, radius, Math.max(0.01, len), 6));
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.addVectors(a, b).multiplyScalar(0.5);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-  return mesh;
+interface CullZone {
+  obj: THREE.Object3D;
+  x: number;
+  z: number;
 }
 
 /**
- * Complete Vieux-Port de Montréal (Old Port) waterfront suite:
- * - Continuous paved Promenade du Vieux-Port boardwalk & concrete seawall
+ * Complete Vieux-Port de Montréal (Old Port) waterfront suite (merged to ~32 dc, distance-culled >600 m):
+ * - Continuous paved Promenade du Vieux-Port boardwalk, concrete seawall coping & tubular/mesh railing
  * - Montreal Science Centre & Cinéma IMAX®TELUS (Quai King-Edward)
  * - Voiles en Voiles twin wooden pirate-ship adventure & amusement park
  * - MTL Zipline & cantilevered Bungee Jump tower (with animated riders!)
- * - Tour de l'Horloge (1922 white maritime Clock Tower) & Plage de l'Horloge beach
+ * - Tour de l'Horloge (1922 white maritime Clock Tower w/ verdigris dials, 4 finials, stepped annex) & Plage de l'Horloge
  */
 export class MontrealOldPort {
   readonly group = new THREE.Group();
   private readonly disposables: Array<{ dispose: () => void }> = [];
+  private readonly microCullZones: CullZone[] = [];
+  private disposed = false;
 
   // Animated handles
-  private zipliner: THREE.Group | null = null;
-  private bungeeJumper: THREE.Group | null = null;
+  private zipliner: THREE.Object3D | null = null;
+  private bungeeJumper: THREE.Object3D | null = null;
   private bungeeCord: THREE.Mesh | null = null;
+  private ziplineFineGroup: THREE.Group | null = null;
   private imaxGlassMat: THREE.MeshStandardMaterial | null = null;
+  private interiorGlowMat: THREE.MeshStandardMaterial | null = null;
   private towerLedMat: THREE.MeshBasicMaterial | null = null;
   private lampGlowMat: THREE.MeshBasicMaterial | null = null;
-  private clockGlowMat: THREE.MeshBasicMaterial | null = null;
+  private clockFaceMat: THREE.MeshStandardMaterial | null = null;
   private slatePaveMat: THREE.MeshStandardMaterial | null = null;
-  private signBackMat: THREE.MeshStandardMaterial | null = null;
   private elapsed = 0;
+
+  // Shared merged quay pools (flushed once after all piers register their pads)
+  private readonly flatQuayWallParts: THREE.BufferGeometry[] = [];
+  private readonly flatQuayCapParts: THREE.BufferGeometry[] = [];
 
   private readonly zipStart = new THREE.Vector3(1545.0, OLD_PORT_QUAY_Y + 30.5, -415.0);
   private readonly zipEnd = new THREE.Vector3(1432.0, OLD_PORT_QUAY_Y + 9.5, -296.0);
 
   constructor(sampleGroundY: (x: number, z: number) => number) {
     this.group.name = 'montreal-old-port';
-    const slateTex = createSlatePaverTex(4, 12);
+    const slateTex = createSlatePaverTex(1, 1);
     if (slateTex) this.track(slateTex);
     this.slatePaveMat = this.track(
       new THREE.MeshStandardMaterial({
@@ -426,45 +789,35 @@ export class MontrealOldPort {
         metalness: 0.06,
       }),
     );
-    this.signBackMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x1a2028, roughness: 0.48, metalness: 0.65 }),
+
+    // Attach real Poly Haven stone PBR normal + roughness maps to slatePaveMat (non-blocking, SSR-safe)
+    this.track(
+      loadPbrMaps('stone', {
+        loadDiff: false,
+        repeatX: 1,
+        repeatY: 1,
+        onNorLoad: (tex) => {
+          if (this.disposed || !this.slatePaveMat) return;
+          this.slatePaveMat.normalMap = tex;
+          this.slatePaveMat.normalScale.set(0.55, 0.55);
+          this.slatePaveMat.needsUpdate = true;
+        },
+        onRoughLoad: (tex) => {
+          if (this.disposed || !this.slatePaveMat) return;
+          this.slatePaveMat.roughnessMap = tex;
+          this.slatePaveMat.roughness = 0.94;
+          this.slatePaveMat.envMapIntensity = 0.42;
+          this.slatePaveMat.needsUpdate = true;
+        },
+      }),
     );
+
     this.buildPromenadeAndQuays(sampleGroundY);
     this.buildScienceCentreAndImax();
     this.buildVoilesEnVoiles();
     this.buildZiplineAndBungeeTower();
     this.buildClockTowerAndBeach();
-  }
-
-  /** Solid 3D double-sided boxed sign (zero floating single-sided planes!). */
-  private addSolidSignBox(
-    parent: THREE.Object3D,
-    tex: THREE.CanvasTexture | null,
-    w: number,
-    h: number,
-    d: number,
-    x: number,
-    y: number,
-    z: number,
-    rotY = 0,
-    fallbackColor = 0x1e293b,
-    emissive = false,
-  ): THREE.Mesh {
-    const faceMat = this.track(
-      emissive
-        ? new THREE.MeshBasicMaterial(tex ? { map: tex } : { color: fallbackColor })
-        : new THREE.MeshStandardMaterial(
-            tex ? { map: tex, roughness: 0.45 } : { color: fallbackColor, roughness: 0.55 },
-          ),
-    );
-    const sideMat = this.signBackMat!;
-    const mats = [sideMat, sideMat, sideMat, sideMat, faceMat, faceMat];
-    const box = new THREE.Mesh(this.track(new THREE.BoxGeometry(w, h, d)), mats);
-    box.position.set(x, y, z);
-    box.rotation.y = rotY;
-    box.castShadow = true;
-    parent.add(box);
-    return box;
+    this.flushFlatQuaySlabs();
   }
 
   private track<T extends { dispose: () => void }>(obj: T): T {
@@ -472,70 +825,183 @@ export class MontrealOldPort {
     return obj;
   }
 
-  private addQuaySlab(
+  private queueQuaySlab(
     cx: number,
     cz: number,
     w: number,
     d: number,
     rotY = 0,
-    topMat: THREE.Material,
-    wallMat: THREE.Material,
     topY = OLD_PORT_QUAY_Y,
-  ): THREE.Group {
-    const g = new THREE.Group();
-    g.position.set(cx, 0, cz);
-    g.rotation.y = rotY;
+  ): void {
     const h = topY + 1.6;
-    const wall = new THREE.Mesh(this.track(new THREE.BoxGeometry(w, h, d)), wallMat);
-    wall.position.y = topY - h * 0.5 - 0.14;
-    wall.receiveShadow = true;
-    const cap = new THREE.Mesh(this.track(new THREE.BoxGeometry(w + 0.5, 0.28, d + 0.5)), topMat);
-    cap.position.y = topY - 0.14;
-    cap.receiveShadow = true;
-    g.add(wall, cap);
-    this.group.add(g);
-    return g;
+    const wall = new THREE.BoxGeometry(w, h, d);
+    wall.applyMatrix4(composeTransform(cx, topY - h * 0.5 - 0.14, cz, 0, rotY, 0));
+    this.flatQuayWallParts.push(wall);
+
+    const cap = new THREE.BoxGeometry(w + 0.5, 0.28, d + 0.5);
+    cap.applyMatrix4(composeTransform(cx, topY - 0.14, cz, 0, rotY, 0));
+    this.flatQuayCapParts.push(cap);
+  }
+
+  private flushFlatQuaySlabs(): void {
+    const seawallMat = this.track(new THREE.MeshStandardMaterial({ color: 0x4c525a, roughness: 0.92 }));
+    if (this.flatQuayWallParts.length > 0) {
+      const wallGeo = this.track(mergeGeometries(this.flatQuayWallParts, false, false));
+      this.flatQuayWallParts.length = 0;
+      const wallMesh = new THREE.Mesh(wallGeo, seawallMat);
+      wallMesh.receiveShadow = true;
+      this.group.add(wallMesh);
+    }
+    if (this.flatQuayCapParts.length > 0) {
+      const capGeo = assignBoxUVs(mergeGeometries(this.flatQuayCapParts, true, false), 4.8);
+      this.track(capGeo);
+      this.flatQuayCapParts.length = 0;
+      const capMesh = new THREE.Mesh(capGeo, this.slatePaveMat!);
+      capMesh.receiveShadow = true;
+      this.group.add(capMesh);
+    }
   }
 
   // =========================================================================
-  // A. Continuous Paved Promenade du Vieux-Port & Concrete Seawall
+  // A. Continuous Paved Promenade du Vieux-Port, Seawall Coping & Waterfront Railing
+  //    NOTE: oldPort.group.children[0..3] MUST stay the 4 promenade slab groups
+  //    (children[0]=wallMesh, children[1]=capMesh) for roadsTerrain.test.ts!
   // =========================================================================
   private buildPromenadeAndQuays(sampleGroundY: (x: number, z: number) => number): void {
     const paveMat = this.slatePaveMat!;
     const seawallMat = this.track(new THREE.MeshStandardMaterial({ color: 0x4c525a, roughness: 0.92 }));
-    const woodMat = this.track(new THREE.MeshStandardMaterial({ color: 0x7a5436, roughness: 0.84 }));
-    const steelMat = this.track(new THREE.MeshStandardMaterial({ color: 0x262c34, roughness: 0.48, metalness: 0.7 }));
-    this.lampGlowMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffe2a0 }));
+    const steelMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0x242b33, roughness: 0.44, metalness: 0.72 }),
+    );
+    const vColorMat = this.track(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84, metalness: 0.06 }),
+    );
+    this.lampGlowMat = this.track(new THREE.MeshBasicMaterial({ color: 0xeef3f8 }));
 
-    const bollardGeo = this.track(new THREE.CylinderGeometry(0.16, 0.20, 0.95, 8));
-    const poleGeo = this.track(new THREE.CylinderGeometry(0.10, 0.13, 4.2, 8));
-    const globeGeo = this.track(new THREE.SphereGeometry(0.28, 8, 8));
-    const benchGeo = this.track(new THREE.BoxGeometry(2.2, 0.5, 0.65));
+    const wireTex = createWireMeshRailingTex();
+    if (wireTex) this.track(wireTex);
+    const wireMeshMat = this.track(
+      new THREE.MeshStandardMaterial({
+        ...(wireTex ? { map: wireTex, alphaTest: 0.4 } : {}),
+        color: wireTex ? 0xffffff : 0x262d36,
+        roughness: 0.48,
+        metalness: 0.62,
+        side: THREE.DoubleSide,
+      }),
+    );
+
     const bannerTex = createOldPortSignTex('VIEUX-PORT', 'MONTRÉAL', '#0284c7', '#e0f2fe', '#38bdf8', 128, 256);
     if (bannerTex) this.track(bannerTex);
+    const bannerFaceMat = this.track(
+      new THREE.MeshStandardMaterial(
+        bannerTex
+          ? { map: bannerTex, roughness: 0.45, emissive: 0x0ea5e9, emissiveIntensity: 0.14 }
+          : { color: 0x0284c7, roughness: 0.5 },
+      ),
+    );
 
-    // Continuous charcoal-slate waterfront promenade (21 m wide shifted waterward — zero bleed onto Rue de la Commune!)
-    // Each slab slopes smoothly from its x1 terrain height to its x2 terrain height (no steps or floating decks).
+    const promPropsGroup = new THREE.Group();
+    promPropsGroup.name = 'old-port-promenade-props';
+
+    const steelPool = new GeoPool();
+    const lampPool = new GeoPool();
+    const bannerPool = new GeoPool();
+    const meshPanelParts: THREE.BufferGeometry[] = [];
+    const mattePool = new VColorPool();
+
+    const poleGeo = new THREE.CylinderGeometry(0.10, 0.13, 4.2, 8);
+    const globeGeo = new THREE.SphereGeometry(0.28, 8, 8);
+    const postGeo = new THREE.BoxGeometry(0.08, 1.12, 0.08);
+    const benchSeatGeo = new THREE.BoxGeometry(2.2, 0.12, 0.58);
+    const benchBackGeo = new THREE.BoxGeometry(2.2, 0.42, 0.10);
+    const benchLegGeo = new THREE.BoxGeometry(0.10, 0.45, 0.52);
+
+    const COPING_HEX = 0xcad0d6;
+    const WOOD_HEX = 0x7c5638;
+
+    // Helper: append sloped continuous coping curb + tubular/mesh railing along a local X edge of a slab
+    const addWaterfrontEdgeRun = (
+      slabMatrix: THREE.Matrix4,
+      localX: number,
+      zStart: number,
+      zEnd: number,
+      deckYAt: (oz: number) => number,
+    ) => {
+      const spanLen = zEnd - zStart;
+      if (spanLen < 1.5) return;
+      const yA = deckYAt(zStart);
+      const yB = deckYAt(zEnd);
+      const midZ = (zStart + zEnd) * 0.5;
+      const midY = (yA + yB) * 0.5;
+      const slopeAngle = -Math.atan2(yB - yA, spanLen);
+      const hypLen = Math.hypot(spanLen, yB - yA);
+
+      // 1. Continuous light-concrete seawall coping curb (0.62 m wide × 0.24 m high)
+      const curbM = composeTransform(localX, midY + 0.11, midZ, slopeAngle, 0, 0);
+      curbM.premultiply(slabMatrix);
+      mattePool.addOwned(new THREE.BoxGeometry(0.62, 0.24, hypLen + 0.08), COPING_HEX, curbM);
+
+      // 2. Dark-steel tubular top rail, mid rail & bottom rail along curb centerline
+      const railX = localX;
+      for (const hOff of [1.14, 0.24]) {
+        const rm = composeTransform(railX, midY + hOff, midZ, slopeAngle, 0, 0);
+        rm.premultiply(slabMatrix);
+        steelPool.addBox(steelMat, 0.075, 0.075, hypLen + 0.04, 0, 0, 0, 0, 0, 0, rm);
+      }
+
+      // 3. Vertical dark-steel posts every ~3.8 m
+      const postCount = Math.max(2, Math.round(spanLen / 3.8));
+      for (let p = 0; p <= postCount; p++) {
+        const pz = zStart + (p / postCount) * spanLen;
+        const py = deckYAt(pz);
+        const pm = composeTransform(railX, py + 0.64, pz);
+        pm.premultiply(slabMatrix);
+        steelPool.addGeo(steelMat, postGeo, pm);
+      }
+
+      // 4. Wire-mesh infill panel (single quad strip with world-scaled UVs)
+      const meshH = 0.86;
+      const pGeo = new THREE.PlaneGeometry(hypLen, meshH);
+      // Scale UVs so square wire mesh tiles cleanly every ~1.2 m
+      const uvAttr = pGeo.attributes.uv as THREE.BufferAttribute;
+      const uRep = Math.max(1, hypLen / 1.2);
+      const vRep = meshH / 1.2;
+      for (let u = 0; u < uvAttr.count; u++) {
+        uvAttr.setXY(u, uvAttr.getX(u) * uRep, uvAttr.getY(u) * vRep);
+      }
+      // Rotate plane so its width aligns with local +Z, facing +/-X
+      pGeo.rotateY(Math.PI / 2);
+      const mm = composeTransform(railX, midY + 0.69, midZ, slopeAngle, 0, 0);
+      mm.premultiply(slabMatrix);
+      pGeo.applyMatrix4(mm);
+      meshPanelParts.push(pGeo);
+    };
+
+    // Continuous charcoal-slate waterfront promenade (4 sloped slabs = children[0..3]!)
     for (let i = 0; i < PROMENADE_PATH.length - 1; i++) {
       const [x1, z1] = PROMENADE_PATH[i];
       const [x2, z2] = PROMENADE_PATH[i + 1];
       const dx = x2 - x1;
       const dz = z2 - z1;
       const segLen = Math.hypot(dx, dz);
-      // Outward waterward normal (+east into St. Lawrence River)
       const nx = segLen > 1e-4 ? -dz / segLen : 1;
       const nz = segLen > 1e-4 ? dx / segLen : 0;
       const shiftSign = nx >= 0 ? 1 : -1;
-      const mx = (x1 + x2) * 0.5 + nx * shiftSign * 4.5;
-      const mz = (z1 + z2) * 0.5 + nz * shiftSign * 4.5;
+      const outX = nx * shiftSign; // unit vector pointing EAST (waterward)
+      const outZ = nz * shiftSign;
+      const mx = (x1 + x2) * 0.5 + outX * 4.5;
+      const mz = (z1 + z2) * 0.5 + outZ * 4.5;
       const len = segLen + 10;
       const rotY = Math.atan2(dx, dz);
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
       const y1 = sampleGroundY(x1, z1) + 0.12;
       const y2 = sampleGroundY(x2, z2) + 0.12;
       const deckYAt = (oz: number): number => {
         const t = segLen > 1e-4 ? Math.max(0, Math.min(1, oz / segLen + 0.5)) : 0.5;
         return y1 + (y2 - y1) * t + i * 0.002;
       };
+
       const slab = new THREE.Group();
       slab.position.set(mx, 0, mz);
       slab.rotation.y = rotY;
@@ -550,6 +1016,7 @@ export class MontrealOldPort {
       wallGeo.computeVertexNormals();
       const wallMesh = new THREE.Mesh(wallGeo, seawallMat);
       wallMesh.receiveShadow = true;
+
       const capGeo = this.track(new THREE.BoxGeometry(21.5, 0.28, len + 0.5));
       const capPos = capGeo.attributes.position as THREE.BufferAttribute;
       for (let v = 0; v < capPos.count; v++) {
@@ -559,102 +1026,211 @@ export class MontrealOldPort {
         capPos.setY(v, vy > 0 ? top : top - 0.28);
       }
       capGeo.computeVertexNormals();
+      assignBoxUVs(capGeo, 4.8);
       const capMesh = new THREE.Mesh(capGeo, paveMat);
       capMesh.receiveShadow = true;
+
+      // Preserve exact roadsTerrain.test.ts contract: slab.children[0]=wall, slab.children[1]=cap
       slab.add(wallMesh, capMesh);
       this.group.add(slab);
 
-      // Bollards, warm globe lampposts with solid 3D VIEUX-PORT banners & wooden benches
+      const slabMatrix = composeTransform(mx, 0, mz, 0, rotY, 0);
+
+      // Determine which local-X side points waterward (east, +outX)
+      const waterLocalX = cosR < 0 ? -10.2 : 10.2;
+      const inlandLocalX = -waterLocalX;
+      const localToWorldXZ = (lx: number, lz: number): [number, number] => [
+        mx + lx * cosR + lz * sinR,
+        mz - lx * sinR + lz * cosR,
+      ];
+
+      // Build continuous seawall coping curb + dark-steel tubular/mesh railing ONLY where
+      // the waterward edge faces actual water (never blocking Science Centre pier, West Harbor Plaza, or Beach!)
+      const edgeStepM = 4.0;
+      const zMin = -segLen * 0.5;
+      const zMax = segLen * 0.5;
+      let runStart: number | null = null;
+      for (let oz = zMin; oz <= zMax + 0.01; oz += edgeStepM) {
+        const cz = Math.min(oz, zMax);
+        const [wx, wz] = localToWorldXZ(waterLocalX, cz);
+        const checkX = wx + outX * 4.0;
+        const checkZ = wz + outZ * 4.0;
+        const facesWater = !isOnOldPortQuayDeck(checkX, checkZ) || isInGrandeRoueWaterMoat(checkX, checkZ);
+        if (facesWater && runStart === null) {
+          runStart = cz;
+        } else if (!facesWater && runStart !== null) {
+          addWaterfrontEdgeRun(slabMatrix, waterLocalX, runStart, cz - edgeStepM * 0.5, deckYAt);
+          runStart = null;
+        }
+      }
+      if (runStart !== null) {
+        addWaterfrontEdgeRun(slabMatrix, waterLocalX, runStart, zMax, deckYAt);
+      }
+
+      // Merged warm globe lampposts w/ solid 3D VIEUX-PORT banners & wooden benches (inland side so clear of waterfront view)
       const steps = Math.max(3, Math.floor(len / 34));
       for (let s = 0; s <= steps; s++) {
         const oz = -len * 0.42 + (s / steps) * len * 0.84;
         const propY = deckYAt(oz);
-        const bollard = new THREE.Mesh(bollardGeo, steelMat);
-        bollard.position.set(9.2, propY + 0.45, oz);
-        slab.add(bollard);
+        const lampX = inlandLocalX * 0.76;
+        const benchX = inlandLocalX * 0.58;
 
         if (s % 2 === 0) {
-          const pole = new THREE.Mesh(poleGeo, steelMat);
-          pole.position.set(7.6, propY + 2.1, oz);
-          const globe = new THREE.Mesh(globeGeo, this.lampGlowMat);
-          globe.position.set(7.6, propY + 4.3, oz);
-          slab.add(pole, globe);
-          this.addSolidSignBox(slab, bannerTex, 0.62, 1.55, 0.14, 8.0, propY + 3.05, oz, 0, 0x0284c7, true);
+          const pm = composeTransform(lampX, propY + 2.1, oz);
+          pm.premultiply(slabMatrix);
+          steelPool.addGeo(steelMat, poleGeo, pm);
+
+          const gm = composeTransform(lampX, propY + 4.3, oz);
+          gm.premultiply(slabMatrix);
+          lampPool.addGeo(this.lampGlowMat, globeGeo, gm);
+
+          const bx = lampX + (inlandLocalX > 0 ? 0.4 : -0.4);
+          const bm = composeTransform(bx, propY + 3.05, oz);
+          bm.premultiply(slabMatrix);
+          steelPool.addBox(steelMat, 0.62, 1.55, 0.14, 0, 0, 0, 0, 0, 0, bm);
+          const faceGeo = makeSignFacePairGeo(0.62, 1.55, 0.14, bm);
+          bannerPool.addGeo(bannerFaceMat, faceGeo);
+          faceGeo.dispose();
         } else {
-          const bench = new THREE.Mesh(benchGeo, woodMat);
-          bench.position.set(5.8, propY + 0.25, oz);
-          slab.add(bench);
+          const seatM = composeTransform(benchX, propY + 0.42, oz, 0, Math.PI / 2, 0);
+          seatM.premultiply(slabMatrix);
+          mattePool.add(benchSeatGeo, WOOD_HEX, seatM);
+          const backM = composeTransform(benchX + (inlandLocalX > 0 ? 0.25 : -0.25), propY + 0.68, oz, 0, Math.PI / 2, 0);
+          backM.premultiply(slabMatrix);
+          mattePool.add(benchBackGeo, WOOD_HEX, backM);
+          for (const legOff of [-0.85, 0.85]) {
+            const lm = composeTransform(benchX, propY + 0.22, oz + legOff, 0, Math.PI / 2, 0);
+            lm.premultiply(slabMatrix);
+            steelPool.addGeo(steelMat, benchLegGeo, lm);
+          }
         }
       }
     }
 
-    // Grounded charcoal-slate entrance apron at old-port-science (1218, 22) leading into Quai King-Edward / IMAX®TELUS
+    // Also add light-concrete seawall coping + dark-steel waterfront railing along Science Centre
+    // Quai King-Edward riverfront edges (east & south outer perimeter)
+    const addFlatPierEdgeRail = (
+      cx: number,
+      cz: number,
+      rotY: number,
+      x1: number,
+      z1: number,
+      x2: number,
+      z2: number,
+      topY = OLD_PORT_QUAY_Y,
+    ) => {
+      const len = Math.hypot(x2 - x1, z2 - z1);
+      if (len < 1.0) return;
+      const mx = (x1 + x2) * 0.5;
+      const mz = (z1 + z2) * 0.5;
+      const edgeYaw = Math.atan2(x2 - x1, z2 - z1);
+      const baseM = composeTransform(cx, 0, cz, 0, rotY, 0);
+      const localM = composeTransform(mx, 0, mz, 0, edgeYaw, 0);
+      localM.premultiply(baseM);
+      addWaterfrontEdgeRun(localM, 0, -len * 0.5, len * 0.5, () => topY);
+    };
+
+    // Science Centre pier east (+X=32.5) and south (+Z=75.5) water edges
+    addFlatPierEdgeRail(1287.3, 22.2, 0.38, 32.4, -74, 32.4, 75);
+    addFlatPierEdgeRail(1287.3, 22.2, 0.38, -31, 75.4, 32.4, 75.4);
+
+    // Flush promenade micro-props into <= 5 draw calls total!
+    mattePool.flush(promPropsGroup, vColorMat, (o) => this.track(o), { castShadow: false, receiveShadow: true });
+    steelPool.flush(promPropsGroup, (o) => this.track(o), { castShadow: false, receiveShadow: false });
+    lampPool.flush(promPropsGroup, (o) => this.track(o));
+    bannerPool.flush(promPropsGroup, (o) => this.track(o));
+    if (meshPanelParts.length > 0) {
+      const meshGeo = this.track(mergeGeometries(meshPanelParts, true, false));
+      const railMesh = new THREE.Mesh(meshGeo, wireMeshMat);
+      promPropsGroup.add(railMesh);
+    }
+
+    // Dispose temporary template geometries
+    poleGeo.dispose();
+    globeGeo.dispose();
+    postGeo.dispose();
+    benchSeatGeo.dispose();
+    benchBackGeo.dispose();
+    benchLegGeo.dispose();
+
+    this.group.add(promPropsGroup);
+    this.microCullZones.push({ obj: promPropsGroup, x: 1420, z: -350 });
+
+    // Grounded charcoal-slate entrance apron at old-port-science (1218, 22) leading into Quai King-Edward
     const sciApronTopY = Math.max(OLD_PORT_QUAY_Y, sampleGroundY(1218, 22) + 0.16);
-    this.addQuaySlab(1232, 22, 46, 82, 0.38, paveMat, seawallMat, sciApronTopY);
+    this.queueQuaySlab(1232, 22, 46, 82, 0.38, sciApronTopY);
 
     // West harbor plaza apron smoothly tying La Grande Roue footbridge into the slate promenade
-    // (shifted waterward at x=1434, width=22 m so zero slab bleeds onto Rue de la Commune!)
-    this.addQuaySlab(1434, -356, 22, 146, 0.42, paveMat, seawallMat);
+    this.queueQuaySlab(1434, -356, 22, 146, 0.42, OLD_PORT_QUAY_Y);
 
-    // 2 Iconic Old Port Food Trucks (all signs solid 3D backed!)
-    const truckDefs: ReadonlyArray<{ x: number; z: number; rot: number; color: number; label: string; sub: string; solar?: boolean }> = [
-      { x: 1418, z: -332, rot: 0.42, color: 0xe11d48, label: 'CRÈME GLACÉE', sub: 'VIEUX-PORT' },
-      { x: 1428, z: -386, rot: 0.42, color: 0xfef3c7, label: 'POUTINE', sub: 'VIEUX-PORT' },
-    ];
-    const tireMat = this.track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 }));
-    const winMat = this.track(new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2, metalness: 0.5 }));
-    const solarMat = this.track(new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.2, metalness: 0.7 }));
-    const wheelGeo = this.track(new THREE.CylinderGeometry(0.42, 0.42, 0.28, 10));
+    // 2 Iconic Old Port Food Trucks (merged into 2 draw calls total: 1 vcolor + 1 packed sign atlas!)
+    const truckGroup = new THREE.Group();
+    truckGroup.name = 'old-port-food-trucks';
+    const truckVPool = new VColorPool();
+    const truckSignParts: THREE.BufferGeometry[] = [];
+    const truckAtlas = createFoodTruckAtlasTex();
+    if (truckAtlas) this.track(truckAtlas);
+    const truckSignMat = this.track(
+      new THREE.MeshStandardMaterial(
+        truckAtlas
+          ? { map: truckAtlas, roughness: 0.4, emissive: 0xffffff, emissiveMap: truckAtlas, emissiveIntensity: 0.25 }
+          : { color: 0x111827, roughness: 0.5 },
+      ),
+    );
+    const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.28, 10);
     wheelGeo.rotateZ(Math.PI / 2);
 
+    const truckDefs: ReadonlyArray<{ x: number; z: number; rot: number; color: number; atlasRow: number }> = [
+      { x: 1418, z: -332, rot: 0.42, color: 0xe11d48, atlasRow: 0 }, // CRÈME GLACÉE
+      { x: 1418, z: -410, rot: 0.42, color: 0xfef3c7, atlasRow: 1 }, // POUTINE
+    ];
+
     for (const td of truckDefs) {
-      const truck = new THREE.Group();
-      truck.position.set(td.x, OLD_PORT_QUAY_Y, td.z);
-      truck.rotation.y = td.rot;
-      const body = new THREE.Mesh(
-        this.track(new THREE.BoxGeometry(2.6, 2.8, 6.2)),
-        this.track(new THREE.MeshStandardMaterial({ color: td.color, roughness: 0.45, metalness: 0.15 })),
-      );
-      body.position.y = 1.8;
-      body.castShadow = true;
-      const cabWin = new THREE.Mesh(this.track(new THREE.BoxGeometry(2.3, 0.9, 0.12)), winMat);
-      cabWin.position.set(0, 2.35, -3.12);
-      truck.add(body, cabWin);
-
+      const tm = composeTransform(td.x, OLD_PORT_QUAY_Y, td.z, 0, td.rot, 0);
+      truckVPool.addBox(td.color, 2.6, 2.8, 6.2, 0, 1.8, 0, 0, 0, 0, tm);
+      truckVPool.addBox(0x0f172a, 2.3, 0.9, 0.12, 0, 2.35, -3.12, 0, 0, 0, tm);
       for (const [wx, wz] of [[-1.28, -2.0], [1.28, -2.0], [-1.28, 2.0], [1.28, 2.0]]) {
-        const w = new THREE.Mesh(wheelGeo, tireMat);
-        w.position.set(wx, 0.42, wz);
-        truck.add(w);
+        const wm = composeTransform(wx, 0.42, wz);
+        wm.premultiply(tm);
+        truckVPool.add(wheelGeo, 0x1e293b, wm);
       }
-
-      if (td.solar) {
-        const panel = new THREE.Mesh(this.track(new THREE.BoxGeometry(2.4, 0.1, 3.0)), solarMat);
-        panel.position.set(0, 3.65, 0.4);
-        panel.rotation.x = 0.28;
-        truck.add(panel);
+      // Solid 3D sign boxes on both sides of truck
+      for (const side of [-1, 1]) {
+        const sm = composeTransform(side * 1.38, 2.35, 0, 0, side * (Math.PI / 2), 0);
+        sm.premultiply(tm);
+        truckVPool.addBox(0x1a2028, 4.2, 1.15, 0.16, 0, 0, 0, 0, 0, 0, sm);
+        const face = makeSignFacePairGeo(4.2, 1.15, 0.16);
+        const uv = face.attributes.uv as THREE.BufferAttribute;
+        const vMin = td.atlasRow === 0 ? 0.5 : 0.0;
+        const vMax = td.atlasRow === 0 ? 1.0 : 0.5;
+        for (let u = 0; u < uv.count; u++) {
+          uv.setY(u, vMin + uv.getY(u) * (vMax - vMin));
+        }
+        face.applyMatrix4(sm);
+        truckSignParts.push(face);
       }
-
-      const sTex = createOldPortSignTex(td.label, td.sub, '#111827', '#ffffff', '#facc15', 256, 80);
-      if (sTex) {
-        this.track(sTex);
-        this.addSolidSignBox(truck, sTex, 4.2, 1.15, 0.16, 1.38, 2.35, 0, Math.PI / 2, 0x111827, true);
-        this.addSolidSignBox(truck, sTex, 4.2, 1.15, 0.16, -1.38, 2.35, 0, -Math.PI / 2, 0x111827, true);
-      }
-      this.group.add(truck);
     }
+    wheelGeo.dispose();
+
+    const truckMat = this.track(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.16 }),
+    );
+    truckVPool.flush(truckGroup, truckMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+    if (truckSignParts.length > 0) {
+      const sGeo = this.track(mergeGeometries(truckSignParts, true, false));
+      truckGroup.add(new THREE.Mesh(sGeo, truckSignMat));
+    }
+    this.group.add(truckGroup);
+    this.microCullZones.push({ obj: truckGroup, x: 1423, z: -359 });
   }
 
   // =========================================================================
   // B. Montreal Science Centre & Cinéma IMAX®TELUS (Quai King-Edward)
-  //    Authentic red-brick & brushed-silver corrugated maritime pier shed,
-  //    pitched clerestory roof monitors, exposed portal trusses, glazed lobby,
-  //    and fluted dark-charcoal & silver IMAX®TELUS cube w/ solid 3D roof marquee!
+  //    Lowered daytime imaxGlassMat.emissiveIntensity (0.38 -> 0.06) + merged dc!
   // =========================================================================
   private buildScienceCentreAndImax(): void {
     const cx = 1287.3;
     const cz = 22.2;
-    const paveMat = this.slatePaveMat!;
-    const seawallMat = this.track(new THREE.MeshStandardMaterial({ color: 0x4c525a, roughness: 0.92 }));
 
     const brickTex = createRedBrickTex(7, 2);
     if (brickTex) this.track(brickTex);
@@ -688,153 +1264,104 @@ export class MontrealOldPort {
       }),
     );
 
-    const steelMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x1f2730, roughness: 0.48, metalness: 0.72 }),
+    const vSteelMat = this.track(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.46, metalness: 0.58 }),
     );
-    const blueSteelMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x0c66a8, roughness: 0.42, metalness: 0.45 }),
-    );
-    const redSteelMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0xd92d38, roughness: 0.45, metalness: 0.38 }),
-    );
-    const interiorGlowMat = this.track(
+    this.interiorGlowMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xffecd2,
+        color: 0xd8cec0,
         emissive: 0xffc675,
-        emissiveIntensity: 0.45,
-        roughness: 0.8,
+        emissiveIntensity: 0.12,
+        roughness: 0.78,
       }),
     );
     this.imaxGlassMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x7ab4d8,
+        color: 0x3b6e8f,
         emissive: 0x38bdf8,
-        emissiveIntensity: 0.38,
-        roughness: 0.14,
-        metalness: 0.35,
+        emissiveIntensity: 0.06,
+        roughness: 0.12,
+        metalness: 0.45,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.82,
       }),
     );
 
     // Slate-paved King-Edward pier extending into the St. Lawrence River
-    this.addQuaySlab(cx, cz, 66, 152, 0.38, paveMat, seawallMat);
+    this.queueQuaySlab(cx, cz, 66, 152, 0.38, OLD_PORT_QUAY_Y);
 
     const root = new THREE.Group();
     root.name = 'science-centre-imax';
     root.position.set(cx, OLD_PORT_QUAY_Y, cz);
     root.rotation.y = 0.38;
 
-    // 1. Long maritime red-brick & corrugated-silver exhibition shed (fully enclosed 360°)
-    const shedBody = new THREE.Mesh(this.track(new THREE.BoxGeometry(31, 9.2, 96)), brickMat);
-    shedBody.position.set(0, 4.6, 10);
-    shedBody.castShadow = true;
-    shedBody.receiveShadow = true;
-    root.add(shedBody);
+    const mainPool = new GeoPool();
+    const trussPool = new VColorPool();
 
-    // Brushed-silver corrugated upper fascia band + dark steel cornice cap
-    const silverBand = new THREE.Mesh(this.track(new THREE.BoxGeometry(32.0, 3.4, 97.0)), silverMat);
-    silverBand.position.set(0, 9.4, 10);
-    const roofDeck = new THREE.Mesh(this.track(new THREE.BoxGeometry(32.6, 0.9, 97.8)), charcoalCladMat);
-    roofDeck.position.set(0, 11.4, 10);
-    root.add(silverBand, roofDeck);
+    // 1. Long maritime red-brick & corrugated-silver exhibition shed
+    mainPool.addBox(brickMat, 31, 9.2, 96, 0, 4.6, 10);
+    mainPool.addBox(silverMat, 32.0, 3.4, 97.0, 0, 9.4, 10);
+    mainPool.addBox(charcoalCladMat, 32.6, 0.9, 97.8, 0, 11.4, 10);
 
-    // Pitched clerestory skylight monitor running down the maritime shed spine
-    const monitorBase = new THREE.Mesh(this.track(new THREE.BoxGeometry(11.6, 2.2, 84)), this.imaxGlassMat);
-    monitorBase.position.set(0, 12.8, 10);
-    const monitorCapL = new THREE.Mesh(this.track(new THREE.BoxGeometry(6.8, 0.45, 85)), charcoalCladMat);
-    monitorCapL.position.set(-3.1, 14.3, 10);
-    monitorCapL.rotation.z = 0.24;
-    const monitorCapR = new THREE.Mesh(this.track(new THREE.BoxGeometry(6.8, 0.45, 85)), charcoalCladMat);
-    monitorCapR.position.set(3.1, 14.3, 10);
-    monitorCapR.rotation.z = -0.24;
-    root.add(monitorBase, monitorCapL, monitorCapR);
+    // Pitched clerestory skylight monitor
+    mainPool.addBox(this.imaxGlassMat, 11.6, 2.2, 84, 0, 12.8, 10);
+    mainPool.addBox(charcoalCladMat, 6.8, 0.45, 85, -3.1, 14.3, 10, 0, 0, 0.24);
+    mainPool.addBox(charcoalCladMat, 6.8, 0.45, 85, 3.1, 14.3, 10, 0, 0, -0.24);
 
-    // Exposed industrial steel portal trusses (solid vertical columns + colorful roof cross-beams)
-    const colGeo = this.track(new THREE.BoxGeometry(0.9, 12.0, 0.9));
-    const trussGeo = this.track(new THREE.BoxGeometry(34.2, 0.72, 1.0));
+    // Exposed industrial steel portal trusses
     for (let z = -32; z <= 52; z += 14.0) {
-      const colL = new THREE.Mesh(colGeo, steelMat);
-      colL.position.set(-16.3, 6.0, z);
-      const colR = new THREE.Mesh(colGeo, steelMat);
-      colR.position.set(16.3, 6.0, z);
-      const bar = new THREE.Mesh(trussGeo, (Math.round(z) % 28 === 0) ? blueSteelMat : redSteelMat);
-      bar.position.set(0, 11.9, z);
-      root.add(colL, colR, bar);
+      trussPool.addBox(0x1f2730, 0.9, 12.0, 0.9, -16.3, 6.0, z);
+      trussPool.addBox(0x1f2730, 0.9, 12.0, 0.9, 16.3, 6.0, z);
+      trussPool.addBox(Math.round(z) % 28 === 0 ? 0x0c66a8 : 0xd92d38, 34.2, 0.72, 1.0, 0, 11.9, z);
     }
 
-    // Glazed panoramic waterfront lobby facing the St. Lawrence River (+X side & +Z river end)
-    const lobbyBacking = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.2, 5.4, 52)), interiorGlowMat);
-    lobbyBacking.position.set(15.2, 3.0, 8);
-    const lobbyGlass = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.4, 6.0, 54)), this.imaxGlassMat);
-    lobbyGlass.position.set(16.0, 3.2, 8);
-    const lobbyCanopy = new THREE.Mesh(this.track(new THREE.BoxGeometry(5.2, 0.55, 58)), charcoalCladMat);
-    lobbyCanopy.position.set(18.0, 6.4, 8);
-    root.add(lobbyBacking, lobbyGlass, lobbyCanopy);
+    // Glazed panoramic waterfront lobby
+    mainPool.addBox(this.interiorGlowMat, 1.2, 5.4, 52, 15.2, 3.0, 8);
+    mainPool.addBox(this.imaxGlassMat, 1.4, 6.0, 54, 16.0, 3.2, 8);
+    mainPool.addBox(charcoalCladMat, 5.2, 0.55, 58, 18.0, 6.4, 8);
 
     // 2. Dramatic architectural IMAX®TELUS cube on north end of pier
-    const imaxCore = new THREE.Mesh(this.track(new THREE.BoxGeometry(28.5, 19.6, 28.5)), charcoalCladMat);
-    imaxCore.position.set(0, 9.8, -48);
-    imaxCore.castShadow = true;
-    imaxCore.receiveShadow = true;
-    root.add(imaxCore);
-
-    // Contrasting brushed-silver vertical cladding panels framing the upper cube
-    const silverWrapGeo = this.track(new THREE.BoxGeometry(29.1, 10.6, 25.0));
-    const silverWrap = new THREE.Mesh(silverWrapGeo, silverMat);
-    silverWrap.position.set(0, 13.8, -48);
-    root.add(silverWrap);
+    mainPool.addBox(charcoalCladMat, 28.5, 19.6, 28.5, 0, 9.8, -48);
+    mainPool.addBox(silverMat, 29.1, 10.6, 25.0, 0, 13.8, -48);
 
     // Real 3D fluted vertical architectural fins around all 4 sides of the IMAX cube
-    const finGeo = this.track(new THREE.BoxGeometry(0.45, 18.8, 0.55));
     for (let o = -12; o <= 12; o += 4) {
-      const fN = new THREE.Mesh(finGeo, silverMat);
-      fN.position.set(o, 9.6, -62.45);
-      const fS = new THREE.Mesh(finGeo, silverMat);
-      fS.position.set(o, 9.6, -33.55);
-      const fW = new THREE.Mesh(finGeo, charcoalCladMat);
-      fW.position.set(-14.45, 9.6, -48 + o);
-      const fE = new THREE.Mesh(finGeo, charcoalCladMat);
-      fE.position.set(14.45, 9.6, -48 + o);
-      root.add(fN, fS, fW, fE);
+      mainPool.addBox(silverMat, 0.45, 18.8, 0.55, o, 9.6, -62.45);
+      mainPool.addBox(silverMat, 0.45, 18.8, 0.55, o, 9.6, -33.55);
+      mainPool.addBox(charcoalCladMat, 0.45, 18.8, 0.55, -14.45, 9.6, -48 + o);
+      mainPool.addBox(charcoalCladMat, 0.45, 18.8, 0.55, 14.45, 9.6, -48 + o);
     }
 
-    // Recessed illuminated glass foyer with warm backlit interior core & cantilevered awning
-    const foyerBack = new THREE.Mesh(this.track(new THREE.BoxGeometry(22.0, 6.8, 1.0)), interiorGlowMat);
-    foyerBack.position.set(0, 3.6, -61.8);
-    const foyerGlass = new THREE.Mesh(this.track(new THREE.BoxGeometry(24.0, 7.2, 2.2)), this.imaxGlassMat);
-    foyerGlass.position.set(0, 3.6, -62.2);
-    const foyerSideGlass = new THREE.Mesh(this.track(new THREE.BoxGeometry(29.6, 7.2, 14.0)), this.imaxGlassMat);
-    foyerSideGlass.position.set(0, 3.6, -44);
-    const foyerAwning = new THREE.Mesh(this.track(new THREE.BoxGeometry(26.0, 0.75, 5.2)), charcoalCladMat);
-    foyerAwning.position.set(0, 7.6, -64.4);
-    root.add(foyerBack, foyerGlass, foyerSideGlass, foyerAwning);
+    // Recessed glass foyer & cantilevered awning
+    mainPool.addBox(this.interiorGlowMat, 22.0, 6.8, 1.0, 0, 3.6, -61.8);
+    mainPool.addBox(this.imaxGlassMat, 24.0, 7.2, 2.2, 0, 3.6, -62.2);
+    mainPool.addBox(this.imaxGlassMat, 29.6, 7.2, 14.0, 0, 3.6, -44);
+    mainPool.addBox(charcoalCladMat, 26.0, 0.75, 5.2, 0, 7.6, -64.4);
 
-    // Dark vertical steel mullions & horizontal transom across IMAX®TELUS glass lobby
-    const mullionGeo = this.track(new THREE.BoxGeometry(0.28, 7.3, 0.36));
+    // Flush main silhouette meshes (5 dc: brick, silver, charcoal, interiorGlow, imaxGlass) + portal trusses (1 dc)
+    mainPool.flush(root, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+    trussPool.flush(root, vSteelMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+
+    // Fine mullions + 3D IMAX® TELUS marquee sign (culled > 600 m!)
+    const fineGroup = new THREE.Group();
+    fineGroup.name = 'science-centre-fine-props';
+    const mullionPool = new VColorPool();
     for (let mx = -10.5; mx <= 10.5; mx += 3.5) {
-      const mFront = new THREE.Mesh(mullionGeo, steelMat);
-      mFront.position.set(mx, 3.6, -63.32);
-      root.add(mFront);
+      mullionPool.addBox(0x1f2730, 0.28, 7.3, 0.36, mx, 3.6, -63.32);
     }
-    const transomFront = new THREE.Mesh(this.track(new THREE.BoxGeometry(24.2, 0.28, 0.38)), steelMat);
-    transomFront.position.set(0, 4.9, -63.32);
-    root.add(transomFront);
-    const sideMullionGeo = this.track(new THREE.BoxGeometry(0.36, 7.3, 0.28));
+    mullionPool.addBox(0x1f2730, 24.2, 0.28, 0.38, 0, 4.9, -63.32);
     for (let mz = -49.5; mz <= -38.5; mz += 2.75) {
-      const mW = new THREE.Mesh(sideMullionGeo, steelMat);
-      mW.position.set(-14.88, 3.6, mz);
-      const mE = new THREE.Mesh(sideMullionGeo, steelMat);
-      mE.position.set(14.88, 3.6, mz);
-      root.add(mW, mE);
+      mullionPool.addBox(0x1f2730, 0.36, 7.3, 0.28, -14.88, 3.6, mz);
+      mullionPool.addBox(0x1f2730, 0.36, 7.3, 0.28, 14.88, 3.6, mz);
     }
     for (const sx of [-1, 1]) {
-      const sideTransom = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.38, 0.28, 14.2)), steelMat);
-      sideTransom.position.set(sx * 14.88, 4.9, -44);
-      root.add(sideTransom);
+      mullionPool.addBox(0x1f2730, 0.38, 0.28, 14.2, sx * 14.88, 4.9, -44);
     }
+    // 3D sign box housing
+    const signM = composeTransform(-14.7, 14.8, -48, 0, -Math.PI / 2, 0);
+    mullionPool.addBox(0x1a2028, 20.5, 4.8, 0.52, 0, 0, 0, 0, 0, 0, signM);
+    mullionPool.flush(fineGroup, vSteelMat, (o) => this.track(o));
 
-    // Single clean facade IMAX® TELUS sign matching the Science Centre reference photo
     const imaxSign = createOldPortSignTex(
       'IMAX® TELUS',
       'CENTRE DES SCIENCES DE MONTRÉAL',
@@ -846,66 +1373,69 @@ export class MontrealOldPort {
     );
     if (imaxSign) {
       this.track(imaxSign);
-      this.addSolidSignBox(root, imaxSign, 20.5, 4.8, 0.52, -14.7, 14.8, -48, -Math.PI / 2, 0x0b2a4a, true);
+      const faceMat = this.track(
+        new THREE.MeshStandardMaterial({
+          map: imaxSign,
+          roughness: 0.42,
+          emissive: 0xffffff,
+          emissiveMap: imaxSign,
+          emissiveIntensity: 0.22,
+        }),
+      );
+      const faceGeo = this.track(makeSignFacePairGeo(20.5, 4.8, 0.52, signM));
+      fineGroup.add(new THREE.Mesh(faceGeo, faceMat));
     }
 
+    root.add(fineGroup);
+    this.microCullZones.push({ obj: fineGroup, x: cx, z: cz });
     this.group.add(root);
   }
 
   // =========================================================================
-  // C. Voiles en Voiles — Twin Wooden Pirate-Ship Adventure / Amusement Park
+  // C. Voiles en Voiles — Twin Wooden Pirate-Ship Adventure Park (merged to 2 dc!)
   // =========================================================================
   private buildVoilesEnVoiles(): void {
     const cx = 1576.0;
     const cz = -466.8;
-    const paveMat = this.slatePaveMat!;
-    const seawallMat = this.track(new THREE.MeshStandardMaterial({ color: 0x4c525a, roughness: 0.92 }));
-    const hullMat = this.track(new THREE.MeshStandardMaterial({ color: 0x5c361c, roughness: 0.88 }));
-    const trimWoodMat = this.track(new THREE.MeshStandardMaterial({ color: 0x8e5d34, roughness: 0.82 }));
-    const sailMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0xf7f2e8, roughness: 0.82 }),
-    );
-    const ropeMat = this.track(new THREE.MeshStandardMaterial({ color: 0x1e1f22, roughness: 0.9 }));
-    const pennantColors = [0xe63946, 0xffc83d, 0x0ea5e9, 0x22c55e];
-    const pennantMats = pennantColors.map((hex) =>
-      this.track(new THREE.MeshStandardMaterial({ color: hex, roughness: 0.6 })),
-    );
 
     // Concrete harbor quay pad serving both Voiles en Voiles AND MTL Zipline / Bungee
-    this.addQuaySlab(1570, -455, 84, 114, 0.36, paveMat, seawallMat);
+    this.queueQuaySlab(1570, -455, 84, 114, 0.36, OLD_PORT_QUAY_Y);
 
     const root = new THREE.Group();
+    root.name = 'voiles-en-voiles';
     root.position.set(cx, OLD_PORT_QUAY_Y, cz);
     root.rotation.y = 0.36;
 
-    const buildPirateShip = (offsetX: number, offsetZ: number, yaw: number, scale = 1.0) => {
-      const ship = new THREE.Group();
-      ship.position.set(offsetX, 0, offsetZ);
-      ship.rotation.y = yaw;
-      ship.scale.setScalar(scale);
+    const HULL_HEX = 0x5c361c;
+    const TRIM_HEX = 0x8e5d34;
+    const SAIL_HEX = 0xf7f2e8;
+    const ROPE_HEX = 0x1e1f22;
+    const pennantColors = [0xe63946, 0xffc83d, 0x0ea5e9, 0x22c55e];
 
-      // Sculpted lower hull + raised fore & stern quarterdecks
-      const keel = new THREE.Mesh(this.track(new THREE.BoxGeometry(6.8, 3.8, 22)), hullMat);
-      keel.position.y = 1.9;
-      keel.castShadow = true;
-      const bow = new THREE.Mesh(this.track(new THREE.ConeGeometry(3.8, 7.6, 4)), hullMat);
-      bow.rotation.x = Math.PI / 2;
-      bow.rotation.y = Math.PI / 4;
-      bow.scale.set(1.22, 1.0, 0.68);
-      bow.position.set(0, 2.2, 14.4);
-      bow.castShadow = true;
-      const bowsprit = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.16, 0.28, 7.5, 6)), trimWoodMat);
-      bowsprit.rotation.x = Math.PI * 0.34;
-      bowsprit.position.set(0, 5.2, 16.5);
+    const vPool = new VColorPool();
+    const vMat = this.track(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84, metalness: 0.04 }),
+    );
 
-      const sternDeck = new THREE.Mesh(this.track(new THREE.BoxGeometry(7.2, 2.4, 7.2)), trimWoodMat);
-      sternDeck.position.set(0, 4.9, -7.8);
-      sternDeck.castShadow = true;
-      const foreDeck = new THREE.Mesh(this.track(new THREE.BoxGeometry(6.6, 1.6, 5.6)), trimWoodMat);
-      foreDeck.position.set(0, 4.5, 8.2);
-      ship.add(keel, bow, bowsprit, sternDeck, foreDeck);
+    const addPirateShip = (offsetX: number, offsetZ: number, yaw: number, scale = 1.0) => {
+      const sm = composeTransform(offsetX, 0, offsetZ, 0, yaw, 0, scale, scale, scale);
+      vPool.addBox(HULL_HEX, 6.8, 3.8, 22, 0, 1.9, 0, 0, 0, 0, sm);
 
-      // 3 tall masts with yardarms, billowed white canvas sails & festive pennants!
+      const bow = new THREE.ConeGeometry(3.8, 7.6, 4);
+      bow.rotateX(Math.PI / 2);
+      bow.rotateY(Math.PI / 4);
+      bow.scale(1.22, 1.0, 0.68);
+      bow.translate(0, 2.2, 14.4);
+      vPool.addOwned(bow, HULL_HEX, sm);
+
+      const bowsprit = new THREE.CylinderGeometry(0.16, 0.28, 7.5, 6);
+      bowsprit.rotateX(Math.PI * 0.34);
+      bowsprit.translate(0, 5.2, 16.5);
+      vPool.addOwned(bowsprit, TRIM_HEX, sm);
+
+      vPool.addBox(TRIM_HEX, 7.2, 2.4, 7.2, 0, 4.9, -7.8, 0, 0, 0, sm);
+      vPool.addBox(TRIM_HEX, 6.6, 1.6, 5.6, 0, 4.5, 8.2, 0, 0, 0, sm);
+
       const mastSpecs: ReadonlyArray<{ z: number; h: number; w: number }> = [
         { z: -6.5, h: 15.5, w: 7.4 },
         { z: 0.4, h: 19.5, w: 9.2 },
@@ -914,79 +1444,63 @@ export class MontrealOldPort {
       const mastTops: THREE.Vector3[] = [];
       for (let m = 0; m < mastSpecs.length; m++) {
         const ms = mastSpecs[m];
-        const mast = new THREE.Mesh(
-          this.track(new THREE.CylinderGeometry(0.22, 0.38, ms.h, 8)),
-          trimWoodMat,
-        );
-        mast.position.set(0, 3.8 + ms.h * 0.5, ms.z);
-        mast.castShadow = true;
-        ship.add(mast);
+        const mast = new THREE.CylinderGeometry(0.22, 0.38, ms.h, 8);
+        mast.translate(0, 3.8 + ms.h * 0.5, ms.z);
+        vPool.addOwned(mast, TRIM_HEX, sm);
 
-        // Two billowed sails per mast
         for (let tier = 0; tier < 2; tier++) {
           const sy = 9.0 + tier * 5.2;
           const sw = ms.w * (tier === 0 ? 1.0 : 0.72);
           const sh = tier === 0 ? 4.4 : 3.2;
-          const yard = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.10, 0.10, sw + 1.0, 6)), trimWoodMat);
-          yard.rotation.z = Math.PI / 2;
-          yard.position.set(0, sy + sh * 0.48, ms.z + 0.35);
-          const sail = new THREE.Mesh(this.track(new THREE.BoxGeometry(sw, sh, 0.14)), sailMat);
-          sail.position.set(0, sy, ms.z + 0.75);
-          sail.rotation.x = -0.14;
-          ship.add(yard, sail);
+          const yard = new THREE.CylinderGeometry(0.10, 0.10, sw + 1.0, 6);
+          yard.rotateZ(Math.PI / 2);
+          yard.translate(0, sy + sh * 0.48, ms.z + 0.35);
+          vPool.addOwned(yard, TRIM_HEX, sm);
+
+          vPool.addBox(SAIL_HEX, sw, sh, 0.14, 0, sy, ms.z + 0.75, -0.14, 0, 0, sm);
         }
 
-        // Crow's nest lookout platform
-        const nest = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.95, 0.78, 0.65, 8)), hullMat);
-        nest.position.set(0, 3.8 + ms.h * 0.68, ms.z);
-        ship.add(nest);
+        const nest = new THREE.CylinderGeometry(0.95, 0.78, 0.65, 8);
+        nest.translate(0, 3.8 + ms.h * 0.68, ms.z);
+        vPool.addOwned(nest, HULL_HEX, sm);
 
         const top = new THREE.Vector3(0, 3.8 + ms.h, ms.z);
         mastTops.push(top);
 
-        // Colorful solid carnival flag waving atop each mast
-        const flag = new THREE.Mesh(
-          this.track(new THREE.BoxGeometry(2.6, 1.3, 0.08)),
-          pennantMats[m % pennantMats.length],
-        );
-        flag.position.set(1.3, top.y - 0.5, ms.z);
-        ship.add(flag);
+        vPool.addBox(pennantColors[m % pennantColors.length], 2.6, 1.3, 0.08, 1.3, top.y - 0.5, ms.z, 0, 0, 0, sm);
       }
 
-      // Rigging cables linking masts
       for (let m = 0; m < mastTops.length - 1; m++) {
-        ship.add(makeStrut(mastTops[m], mastTops[m + 1], 0.06, ropeMat, (o) => this.track(o)));
+        vPool.addOwned(makeStrutGeo(mastTops[m], mastTops[m + 1], 0.06, 5), ROPE_HEX, sm);
       }
-      return ship;
     };
 
-    // Twin iconic pirate ships separated clearly side-by-side!
-    root.add(buildPirateShip(-15.5, -10, 0.28, 1.05));
-    root.add(buildPirateShip(14.5, 10, -0.26, 0.98));
+    addPirateShip(-15.5, -10, 0.28, 1.05);
+    addPirateShip(14.5, 10, -0.26, 0.98);
 
-    // Aerial wooden rope bridge linking the two pirate ships
-    const linkDeck = new THREE.Mesh(this.track(new THREE.BoxGeometry(24, 0.42, 2.5)), trimWoodMat);
-    linkDeck.position.set(-0.5, 9.6, 0);
-    linkDeck.rotation.y = 0.56;
-    root.add(linkDeck);
+    // Aerial wooden rope bridge
+    vPool.addBox(TRIM_HEX, 24, 0.42, 2.5, -0.5, 9.6, 0, 0, 0.56, 0);
 
-    // Mini-amusement park colorful striped kiosk tents & entry arch!
+    // 3 carnival kiosk tents
     const tentColors = [0xe63946, 0x0ea5e9, 0xf59e0b];
     for (let i = 0; i < 3; i++) {
-      const booth = new THREE.Mesh(
-        this.track(new THREE.BoxGeometry(4.2, 2.6, 4.2)),
-        this.track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.7 })),
-      );
-      booth.position.set(-14 + i * 11, 1.3, -24);
-      const canopy = new THREE.Mesh(
-        this.track(new THREE.ConeGeometry(3.4, 2.2, 4)),
-        this.track(new THREE.MeshStandardMaterial({ color: tentColors[i], roughness: 0.7 })),
-      );
-      canopy.position.set(-14 + i * 11, 3.6, -24);
-      canopy.rotation.y = Math.PI / 4;
-      canopy.castShadow = true;
-      root.add(booth, canopy);
+      vPool.addBox(0xf8fafc, 4.2, 2.6, 4.2, -14 + i * 11, 1.3, -24);
+      const canopy = new THREE.ConeGeometry(3.4, 2.2, 4);
+      canopy.rotateY(Math.PI / 4);
+      canopy.translate(-14 + i * 11, 3.6, -24);
+      vPool.addOwned(canopy, tentColors[i]);
     }
+
+    // Entry sign arch posts + 3D housing
+    const signM = composeTransform(0, 8.2, -26);
+    vPool.addBox(0x1a2028, 14, 3.4, 0.42, 0, 0, 0, 0, 0, 0, signM);
+    for (const sx of [-7.2, 7.2]) {
+      const p = new THREE.CylinderGeometry(0.24, 0.28, 8.5, 8);
+      p.translate(sx, 4.25, -26);
+      vPool.addOwned(p, HULL_HEX);
+    }
+
+    vPool.flush(root, vMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
 
     const vSign = createOldPortSignTex(
       'VOILES EN VOILES',
@@ -999,36 +1513,32 @@ export class MontrealOldPort {
     );
     if (vSign) {
       this.track(vSign);
-      this.addSolidSignBox(root, vSign, 14, 3.4, 0.42, 0, 8.2, -26, 0, 0x7c2d12, true);
-      const pL = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.24, 0.28, 8.5, 8)), hullMat);
-      pL.position.set(-7.2, 4.25, -26);
-      const pR = pL.clone();
-      pR.position.x = 7.2;
-      root.add(pL, pR);
+      const faceMat = this.track(new THREE.MeshBasicMaterial({ map: vSign }));
+      const faceGeo = this.track(makeSignFacePairGeo(14, 3.4, 0.42, signM));
+      root.add(new THREE.Mesh(faceGeo, faceMat));
     }
 
     this.group.add(root);
   }
 
   // =========================================================================
-  // D. MTL Zipline & Old Port Bungee Jump Tower (animated riders!)
+  // D. MTL Zipline & Old Port Bungee Jump Tower (merged static + culled riders!)
   // =========================================================================
   private buildZiplineAndBungeeTower(): void {
     const tx = 1545.0;
     const tz = -415.0;
     const towerH = 34.0;
-    const steelMat = this.track(new THREE.MeshStandardMaterial({ color: 0x26313d, roughness: 0.45, metalness: 0.72 }));
-    const redMat = this.track(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.48, metalness: 0.42 }));
-    const deckMat = this.track(new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.7, metalness: 0.4 }));
-    const cableMat = this.track(new THREE.MeshBasicMaterial({ color: 0x1e293b }));
-    const riderCoatMat = this.track(new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.65 }));
-    const skinMat = this.track(new THREE.MeshStandardMaterial({ color: 0xf1c29b, roughness: 0.8 }));
-    this.towerLedMat = this.track(new THREE.MeshBasicMaterial({ color: 0x22d3ee }));
+    const vSteelMat = this.track(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.56 }),
+    );
+    this.towerLedMat = this.track(new THREE.MeshBasicMaterial({ color: 0x0ea5e9 }));
 
     const tower = new THREE.Group();
+    tower.name = 'zipline-bungee-tower';
     tower.position.set(tx, OLD_PORT_QUAY_Y, tz);
 
-    // 4 steel corner legs + cross-bracing every 8.5 m
+    const staticPool = new VColorPool();
+    const ledParts: THREE.BufferGeometry[] = [];
     const hw = 3.2;
     const corners: ReadonlyArray<[number, number]> = [
       [-hw, -hw],
@@ -1036,304 +1546,404 @@ export class MontrealOldPort {
       [hw, hw],
       [-hw, hw],
     ];
+
     for (const [cx, cz] of corners) {
-      const leg = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.65, towerH, 0.65)), redMat);
-      leg.position.set(cx, towerH * 0.5, cz);
-      leg.castShadow = true;
-      tower.add(leg);
-      const led = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.22, towerH - 2, 0.22)), this.towerLedMat);
-      led.position.set(cx * 1.1, towerH * 0.5, cz * 1.1);
-      tower.add(led);
+      staticPool.addBox(0xdc2626, 0.65, towerH, 0.65, cx, towerH * 0.5, cz);
+      const led = new THREE.BoxGeometry(0.22, towerH - 2, 0.22);
+      led.translate(cx * 1.1, towerH * 0.5, cz * 1.1);
+      ledParts.push(led);
     }
 
     for (let y = 8.5; y <= towerH; y += 8.5) {
-      const plat = new THREE.Mesh(this.track(new THREE.BoxGeometry(hw * 2.2, 0.45, hw * 2.2)), deckMat);
-      plat.position.y = y;
-      tower.add(plat);
+      staticPool.addBox(0x475569, hw * 2.2, 0.45, hw * 2.2, 0, y, 0);
       for (let i = 0; i < 4; i++) {
         const [ax, az] = corners[i];
         const [bx, bz] = corners[(i + 1) % 4];
-        tower.add(
-          makeStrut(
-            new THREE.Vector3(ax, y - 8.5, az),
-            new THREE.Vector3(bx, y, bz),
-            0.14,
-            steelMat,
-            (o) => this.track(o),
-          ),
+        staticPool.addOwned(
+          makeStrutGeo(new THREE.Vector3(ax, y - 8.5, az), new THREE.Vector3(bx, y, bz), 0.14, 5),
+          0x26313d,
         );
       }
     }
 
-    // Cantilevered bungee jump crane arm extending over Bassin Bonsecours!
+    // Cantilevered bungee jump crane arm
     const armLen = 10.5;
-    const arm = new THREE.Mesh(this.track(new THREE.BoxGeometry(armLen, 0.9, 1.4)), redMat);
-    arm.position.set(-armLen * 0.5 - 1.0, towerH + 0.5, 0);
-    arm.castShadow = true;
-    tower.add(arm);
+    staticPool.addBox(0xdc2626, armLen, 0.9, 1.4, -armLen * 0.5 - 1.0, towerH + 0.5, 0);
+
+    // Landing tower & twin inclined zip cables merged into tower's static vcolor pool (in tower local coords)
+    const relLandX = this.zipEnd.x - tx;
+    const relLandZ = this.zipEnd.z - tz;
+    staticPool.addBox(0x26313d, 4.2, 10.0, 4.2, relLandX, 5.0, relLandZ);
+    for (const off of [-0.9, 0.9]) {
+      const a = new THREE.Vector3(off, this.zipStart.y - OLD_PORT_QUAY_Y, off);
+      const b = new THREE.Vector3(relLandX + off, this.zipEnd.y - OLD_PORT_QUAY_Y, relLandZ + off);
+      staticPool.addOwned(makeStrutGeo(a, b, 0.10, 5), 0x1e293b);
+    }
+
+    // 3D sign housings on front & back of tower
+    const signFrontM = composeTransform(0, towerH - 2.0, hw + 0.65);
+    const signBackM = composeTransform(0, towerH - 2.0, -hw - 0.65, 0, Math.PI, 0);
+    staticPool.addBox(0x1a2028, 10.5, 2.4, 0.36, 0, 0, 0, 0, 0, 0, signFrontM);
+    staticPool.addBox(0x1a2028, 10.5, 2.4, 0.36, 0, 0, 0, 0, 0, 0, signBackM);
+
+    staticPool.flush(tower, vSteelMat, (o) => this.track(o), { castShadow: true, receiveShadow: false });
+    const ledGeo = this.track(mergeGeometries(ledParts, false, false));
+    tower.add(new THREE.Mesh(ledGeo, this.towerLedMat));
+
+    // Distance-culled fine props & animated riders
+    const fineGroup = new THREE.Group();
+    fineGroup.name = 'zipline-bungee-fine';
+    this.ziplineFineGroup = fineGroup;
 
     const zSign = createOldPortSignTex('TYROLIENNE MTL', 'VIEUX-PORT · MONTRÉAL', '#111827', '#ffffff', '#22d3ee', 512, 112);
     if (zSign) {
       this.track(zSign);
-      this.addSolidSignBox(tower, zSign, 10.5, 2.4, 0.36, 0, towerH - 2.0, hw + 0.65, 0, 0x111827, true);
-      this.addSolidSignBox(tower, zSign, 10.5, 2.4, 0.36, 0, towerH - 2.0, -hw - 0.65, Math.PI, 0x111827, true);
+      const faceMat = this.track(new THREE.MeshBasicMaterial({ map: zSign }));
+      const f1 = makeSignFacePairGeo(10.5, 2.4, 0.36, signFrontM);
+      const f2 = makeSignFacePairGeo(10.5, 2.4, 0.36, signBackM);
+      const mergedSign = this.track(mergeGeometries([f1, f2], true, false));
+      fineGroup.add(new THREE.Mesh(mergedSign, faceMat));
     }
 
-    // Elastic bungee cord + oscillating jumper!
+    const riderMat = this.track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }));
+
     this.bungeeCord = new THREE.Mesh(
       this.track(new THREE.CylinderGeometry(0.08, 0.08, 1.0, 6)),
       this.track(new THREE.MeshBasicMaterial({ color: 0xfacc15 })),
     );
     this.bungeeCord.position.set(-armLen + 0.2, towerH - 6, 0);
-    tower.add(this.bungeeCord);
+    fineGroup.add(this.bungeeCord);
 
-    this.bungeeJumper = new THREE.Group();
-    const jTorso = new THREE.Mesh(this.track(new THREE.CapsuleGeometry(0.42, 0.9, 6, 8)), riderCoatMat);
-    const jHead = new THREE.Mesh(this.track(new THREE.SphereGeometry(0.28, 8, 8)), skinMat);
-    jHead.position.y = -0.85; // diving head-first!
-    this.bungeeJumper.add(jTorso, jHead);
-    this.bungeeJumper.position.set(-armLen + 0.2, towerH - 14, 0);
-    tower.add(this.bungeeJumper);
-
-    this.group.add(tower);
-
-    // Landing tower near west promenade + twin taut inclined steel zip cables across Bassin Bonsecours
-    const landX = this.zipEnd.x;
-    const landZ = this.zipEnd.z;
-    const landTower = new THREE.Mesh(this.track(new THREE.BoxGeometry(4.2, 10.0, 4.2)), steelMat);
-    landTower.position.set(landX, OLD_PORT_QUAY_Y + 5.0, landZ);
-    landTower.castShadow = true;
-    this.group.add(landTower);
-
-    for (const off of [-0.9, 0.9]) {
-      const a = this.zipStart.clone().add(new THREE.Vector3(off, 0, off));
-      const b = this.zipEnd.clone().add(new THREE.Vector3(off, 0, off));
-      this.group.add(makeStrut(a, b, 0.10, cableMat, (o) => this.track(o)));
+    // Merged single-mesh bungee jumper (1 dc)
+    const jPool = new VColorPool();
+    jPool.addOwned(new THREE.CapsuleGeometry(0.42, 0.9, 6, 8), 0xf97316);
+    const jHead = new THREE.SphereGeometry(0.28, 8, 8);
+    jHead.translate(0, -0.85, 0);
+    jPool.addOwned(jHead, 0xf1c29b);
+    this.bungeeJumper = jPool.flush(fineGroup, riderMat, (o) => this.track(o));
+    if (this.bungeeJumper) {
+      this.bungeeJumper.position.set(-armLen + 0.2, towerH - 14, 0);
     }
 
-    // Animated gliding zipliner
-    this.zipliner = new THREE.Group();
-    const zBody = new THREE.Mesh(this.track(new THREE.CapsuleGeometry(0.42, 0.85, 6, 8)), riderCoatMat);
-    zBody.position.y = -1.3;
-    const zHead = new THREE.Mesh(this.track(new THREE.SphereGeometry(0.28, 8, 8)), skinMat);
-    zHead.position.y = -0.5;
-    const zTrolley = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.55, 0.35, 0.35)), this.towerLedMat);
-    this.zipliner.add(zBody, zHead, zTrolley);
-    this.zipliner.position.copy(this.zipStart);
-    this.group.add(this.zipliner);
+    // Merged single-mesh zipliner (1 dc, positioned in tower local frame)
+    const zPool = new VColorPool();
+    const zBody = new THREE.CapsuleGeometry(0.42, 0.85, 6, 8);
+    zBody.translate(0, -1.3, 0);
+    zPool.addOwned(zBody, 0xf97316);
+    const zHead = new THREE.SphereGeometry(0.28, 8, 8);
+    zHead.translate(0, -0.5, 0);
+    zPool.addOwned(zHead, 0xf1c29b);
+    zPool.addBox(0x22d3ee, 0.55, 0.35, 0.35, 0, 0, 0);
+    this.zipliner = zPool.flush(fineGroup, riderMat, (o) => this.track(o));
+    if (this.zipliner) {
+      this.zipliner.position.set(0, this.zipStart.y - OLD_PORT_QUAY_Y, 0);
+    }
+
+    tower.add(fineGroup);
+    this.microCullZones.push({ obj: fineGroup, x: tx, z: tz });
+    this.group.add(tower);
   }
 
   // =========================================================================
-  // E. Tour de l'Horloge (1922 Clock Tower) & Plage de l'Horloge Beach
+  // E. Tour de l'Horloge (1922 Clock Tower) & Plage de l'Horloge Beach & Molson
+  //    Matched to clock-tower/images/1000613511794615.jpg:
+  //    - Verdigris green-turquoise dials (warm glow ONLY at twilight)
+  //    - 4 crown corner turret finials
+  //    - Lower stepped base wing / balustrade annex + twin-finial end pylon
   // =========================================================================
   private buildClockTowerAndBeach(): void {
     const cx = 1732.0;
     const cz = -800.2;
-    const paveMat = this.slatePaveMat!;
-    const seawallMat = this.track(new THREE.MeshStandardMaterial({ color: 0x4c525a, roughness: 0.92 }));
-    const whiteConcreteMat = this.track(new THREE.MeshStandardMaterial({ color: 0xedeae2, roughness: 0.78 }));
-    const copperMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x4b8773, roughness: 0.44, metalness: 0.42 }),
-    );
-    const sandMat = this.track(new THREE.MeshStandardMaterial({ color: 0xe6cfa0, roughness: 0.95 }));
-    // Exact pale cerulean sky-blue parasols matched to clock-tower/images/198059862161230.jpg!
-    const parasolMat = this.track(new THREE.MeshStandardMaterial({ color: 0x53b8f2, roughness: 0.62 }));
-    const chairMat = this.track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.7 }));
-    const clockTex = createClockFaceTex();
-    this.clockGlowMat = this.track(
-      new THREE.MeshBasicMaterial(
-        clockTex ? { map: clockTex, color: 0xfff8e7 } : { color: 0xfff8e7 },
-      ),
-    );
+
+    const WHITE_CONCRETE = 0xedeae2;
+    const TRIM_STONE = 0xd9d4c9;
+    const COPPER_VERDIGRIS = 0x4b8773;
+    const FLAGPOLE_STEEL = 0x6b7280;
+    const MOLSON_BRICK = 0x9b3e2f;
+
+    const clockTex = createVerdigrisClockFaceTex();
     if (clockTex) this.track(clockTex);
+    this.clockFaceMat = this.track(
+      new THREE.MeshStandardMaterial({
+        ...(clockTex ? { map: clockTex } : {}),
+        color: clockTex ? 0xffffff : 0x4b8f82,
+        roughness: 0.44,
+        metalness: 0.18,
+        emissive: 0xffdf9e,
+        ...(clockTex ? { emissiveMap: clockTex } : {}),
+        emissiveIntensity: 0.0,
+      }),
+    );
 
     // Clock Tower pier
-    this.addQuaySlab(cx, cz, 66, 68, 0.36, paveMat, seawallMat);
+    this.queueQuaySlab(cx, cz, 66, 68, 0.36, OLD_PORT_QUAY_Y);
 
-    const tower = new THREE.Group();
-    tower.position.set(cx, OLD_PORT_QUAY_Y, cz);
-    tower.rotation.y = 0.36;
+    const skylineMat = this.track(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.80, metalness: 0.06 }),
+    );
+    const towerPool = new VColorPool();
+    const towerM = composeTransform(cx, OLD_PORT_QUAY_Y, cz, 0, 0.36, 0);
 
-    // Stepped maritime memorial plinth -> fluted Art Deco white shaft -> stepped flat crown (no copper roof/spire)
-    const trimStoneMat = this.track(new THREE.MeshStandardMaterial({ color: 0xddd8cd, roughness: 0.82 }));
-    const flagpoleMat = this.track(new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.42, metalness: 0.72 }));
+    // 1. Stepped maritime memorial plinth -> fluted Art Deco white shaft
+    towerPool.addBox(TRIM_STONE, 14.0, 1.6, 14.0, 0, 0.8, 0, 0, 0, 0, towerM);
+    towerPool.addBox(WHITE_CONCRETE, 12.2, 4.6, 12.2, 0, 3.9, 0, 0, 0, 0, towerM);
+    towerPool.addBox(TRIM_STONE, 13.0, 0.75, 13.0, 0, 6.45, 0, 0, 0, 0, towerM);
+    towerPool.addBox(WHITE_CONCRETE, 8.8, 30.2, 8.8, 0, 21.8, 0, 0, 0, 0, towerM);
 
-    const plinthSub = new THREE.Mesh(this.track(new THREE.BoxGeometry(14.0, 1.6, 14.0)), trimStoneMat);
-    plinthSub.position.y = 0.8;
-    plinthSub.receiveShadow = true;
-    const base = new THREE.Mesh(this.track(new THREE.BoxGeometry(12.2, 4.6, 12.2)), whiteConcreteMat);
-    base.position.y = 3.9;
-    base.castShadow = true;
-    const baseTrim = new THREE.Mesh(this.track(new THREE.BoxGeometry(13.0, 0.75, 13.0)), trimStoneMat);
-    baseTrim.position.y = 6.45;
-    const shaft = new THREE.Mesh(this.track(new THREE.BoxGeometry(8.8, 30.2, 8.8)), whiteConcreteMat);
-    shaft.position.y = 21.8;
-    shaft.castShadow = true;
-    tower.add(plinthSub, base, baseTrim, shaft);
-
-    // Fluted vertical Art Deco pilasters along all 4 faces & chamfered corner piers
-    const pilasterGeo = this.track(new THREE.BoxGeometry(0.68, 29.6, 0.46));
-    const cornerPierGeo = this.track(new THREE.BoxGeometry(1.18, 30.4, 1.18));
+    // Fluted vertical Art Deco pilasters & chamfered corner piers
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const cp = new THREE.Mesh(cornerPierGeo, trimStoneMat);
-        cp.position.set(sx * 4.18, 21.9, sz * 4.18);
-        cp.castShadow = true;
-        tower.add(cp);
+        towerPool.addBox(TRIM_STONE, 1.18, 30.4, 1.18, sx * 4.18, 21.9, sz * 4.18, 0, 0, 0, towerM);
       }
     }
     for (const off of [-2.4, -0.8, 0.8, 2.4]) {
-      const pN = new THREE.Mesh(pilasterGeo, trimStoneMat);
-      pN.position.set(off, 21.8, 4.46);
-      const pS = new THREE.Mesh(pilasterGeo, trimStoneMat);
-      pS.position.set(off, 21.8, -4.46);
-      const pE = new THREE.Mesh(pilasterGeo, trimStoneMat);
-      pE.rotation.y = Math.PI / 2;
-      pE.position.set(4.46, 21.8, off);
-      const pW = new THREE.Mesh(pilasterGeo, trimStoneMat);
-      pW.rotation.y = Math.PI / 2;
-      pW.position.set(-4.46, 21.8, off);
-      tower.add(pN, pS, pE, pW);
+      towerPool.addBox(TRIM_STONE, 0.68, 29.6, 0.46, off, 21.8, 4.46, 0, 0, 0, towerM);
+      towerPool.addBox(TRIM_STONE, 0.68, 29.6, 0.46, off, 21.8, -4.46, 0, 0, 0, towerM);
+      towerPool.addBox(TRIM_STONE, 0.46, 29.6, 0.68, 4.46, 21.8, off, 0, 0, 0, towerM);
+      towerPool.addBox(TRIM_STONE, 0.46, 29.6, 0.68, -4.46, 21.8, off, 0, 0, 0, towerM);
     }
 
-    // Stepped flat Art Deco crown (3 crisp recessed setbacks around clock tier — matches ref!)
-    const crownBand = new THREE.Mesh(this.track(new THREE.BoxGeometry(9.8, 0.9, 9.8)), trimStoneMat);
-    crownBand.position.y = 36.2;
-    const clockTier = new THREE.Mesh(this.track(new THREE.BoxGeometry(8.5, 5.4, 8.5)), whiteConcreteMat);
-    clockTier.position.y = 39.2;
-    clockTier.castShadow = true;
-    const setback1 = new THREE.Mesh(this.track(new THREE.BoxGeometry(9.2, 0.85, 9.2)), trimStoneMat);
-    setback1.position.y = 42.1;
-    const setback2 = new THREE.Mesh(this.track(new THREE.BoxGeometry(7.2, 1.8, 7.2)), whiteConcreteMat);
-    setback2.position.y = 43.4;
-    const setback3 = new THREE.Mesh(this.track(new THREE.BoxGeometry(5.2, 1.2, 5.2)), trimStoneMat);
-    setback3.position.y = 44.8;
-    // Slender flagpole rising from the stepped flat crown (no copper pyramid or spire)
-    const flagPole = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.08, 0.13, 6.2, 6)), flagpoleMat);
-    flagPole.position.y = 48.5;
-    tower.add(crownBand, clockTier, setback1, setback2, setback3, flagPole);
-
-    // 4 illuminated circular clock faces near the crown (~39 m) framed in subtle patina rings
-    const clockRimGeo = this.track(new THREE.TorusGeometry(2.2, 0.18, 8, 24));
-    const clockGeo = this.track(new THREE.CircleGeometry(2.1, 20));
-    const faces: ReadonlyArray<[number, number, number]> = [
-      [0, 4.38, 0],
-      [0, -4.38, Math.PI],
-      [4.38, 0, Math.PI / 2],
-      [-4.38, 0, -Math.PI / 2],
-    ];
-    for (const [fx, fz, fyaw] of faces) {
-      const face = new THREE.Mesh(clockGeo, this.clockGlowMat);
-      face.position.set(fx, 39.0, fz);
-      face.rotation.y = fyaw;
-      const rim = new THREE.Mesh(clockRimGeo, copperMat);
-      rim.position.set(fx, 39.0, fz);
-      rim.rotation.y = fyaw;
-      tower.add(face, rim);
+    // Arched recessed observation lancet slots below the clock tier (matches ref!)
+    for (const off of [-1.8, 0, 1.8]) {
+      towerPool.addBox(0x3a4248, 0.65, 2.4, 0.22, off, 32.2, 4.48, 0, 0, 0, towerM);
+      towerPool.addBox(0x3a4248, 0.65, 2.4, 0.22, off, 32.2, -4.48, 0, 0, 0, towerM);
+      towerPool.addBox(0x3a4248, 0.22, 2.4, 0.65, 4.48, 32.2, off, 0, 0, 0, towerM);
+      towerPool.addBox(0x3a4248, 0.22, 2.4, 0.65, -4.48, 32.2, off, 0, 0, 0, towerM);
     }
-    this.group.add(tower);
 
-    // Plage de l'Horloge (golden sandy urban beach with iconic bright-blue parasols!)
-    const bx = 1669.6;
-    const bz = -689.0;
-    this.addQuaySlab(bx, bz, 70, 86, 0.36, sandMat, seawallMat, OLD_PORT_QUAY_Y - 0.12);
+    // Stepped Art Deco crown + 4 sculpted corner turret finials (matched to 1000613511794615.jpg!)
+    towerPool.addBox(TRIM_STONE, 9.8, 0.9, 9.8, 0, 36.2, 0, 0, 0, 0, towerM);
+    towerPool.addBox(WHITE_CONCRETE, 8.6, 5.4, 8.6, 0, 39.2, 0, 0, 0, 0, towerM);
+    towerPool.addBox(TRIM_STONE, 9.4, 0.85, 9.4, 0, 42.1, 0, 0, 0, 0, towerM);
+    towerPool.addBox(WHITE_CONCRETE, 6.8, 2.0, 6.8, 0, 43.5, 0, 0, 0, 0, towerM);
+    towerPool.addBox(TRIM_STONE, 4.8, 1.4, 4.8, 0, 45.1, 0, 0, 0, 0, towerM);
 
-    const beach = new THREE.Group();
-    beach.position.set(bx, OLD_PORT_QUAY_Y - 0.12, bz);
-    beach.rotation.y = 0.36;
-
-    const poleGeo = this.track(new THREE.CylinderGeometry(0.06, 0.06, 2.7, 6));
-    const topGeo = this.track(new THREE.ConeGeometry(2.15, 0.72, 8));
-    const chairGeo = this.track(new THREE.BoxGeometry(0.85, 0.55, 1.45));
-    const steelMat = this.track(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 }));
-
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 4; c++) {
-        const px = -16 + c * 11 + (r % 2) * 2.5;
-        const pz = -26 + r * 20;
-        const pole = new THREE.Mesh(poleGeo, steelMat);
-        pole.position.set(px, 1.35, pz);
-        const top = new THREE.Mesh(topGeo, parasolMat);
-        top.position.set(px, 2.75, pz);
-        top.castShadow = true;
-        const chairA = new THREE.Mesh(chairGeo, chairMat);
-        chairA.position.set(px - 1.15, 0.3, pz + 0.4);
-        const chairB = new THREE.Mesh(chairGeo, chairMat);
-        chairB.position.set(px + 1.15, 0.3, pz - 0.4);
-        beach.add(pole, top, chairA, chairB);
+    // 4 Corner Turret Finials flanking the stepped crown!
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const fx = sx * 3.95;
+        const fz = sz * 3.95;
+        // Turret pedestal
+        towerPool.addBox(WHITE_CONCRETE, 1.45, 2.1, 1.45, fx, 43.55, fz, 0, 0, 0, towerM);
+        // Collared trim cornice
+        towerPool.addBox(TRIM_STONE, 1.65, 0.36, 1.65, fx, 44.75, fz, 0, 0, 0, towerM);
+        // Sculpted pyramidal/octagonal finial spire cap
+        const cap = new THREE.ConeGeometry(0.78, 1.45, 4);
+        cap.rotateY(Math.PI / 4);
+        const cm = composeTransform(fx, 45.65, fz);
+        cm.premultiply(towerM);
+        towerPool.addOwned(cap, TRIM_STONE, cm);
       }
     }
-    // Dark charcoal steel beach-edge safety railing bordering the St. Lawrence River
-    const railMat = this.track(new THREE.MeshStandardMaterial({ color: 0x262c34, roughness: 0.48, metalness: 0.7 }));
-    const railBar = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.16, 0.14, 84)), railMat);
-    railBar.position.set(34.2, 1.15, 0);
-    beach.add(railBar);
-    const rPostGeo = this.track(new THREE.BoxGeometry(0.12, 1.2, 0.12));
-    for (let z = -40; z <= 40; z += 8) {
-      const rp = new THREE.Mesh(rPostGeo, railMat);
-      rp.position.set(34.2, 0.6, z);
-      beach.add(rp);
-    }
-    this.group.add(beach);
 
-    // Iconic red-brick MOLSON Brewery across the harbor beside Pont Jacques-Cartier (matched to clock-tower ref!)
-    const molson = new THREE.Group();
-    molson.position.set(2020, 4.0, -1520);
-    molson.rotation.y = 0.25;
-    const mBrickMat = this.track(new THREE.MeshStandardMaterial({ color: 0x9b3e2f, roughness: 0.85 }));
-    const mBase = new THREE.Mesh(this.track(new THREE.BoxGeometry(118, 42, 62)), mBrickMat);
-    mBase.position.y = 21;
-    const mTower = new THREE.Mesh(this.track(new THREE.BoxGeometry(44, 28, 38)), mBrickMat);
-    mTower.position.set(-14, 54, 0);
-    molson.add(mBase, mTower);
+    // Slender flagpole rising from stepped flat crown
+    const pole = new THREE.CylinderGeometry(0.08, 0.13, 6.2, 6);
+    const poleM = composeTransform(0, 48.8, 0);
+    poleM.premultiply(towerM);
+    towerPool.addOwned(pole, FLAGPOLE_STEEL, poleM);
+
+    // 2. Lower Stepped Base Wing / Balustrade Annex + Secondary Art Deco End Pylon (matched to 1000613511794615.jpg!)
+    // Extends along local -X across the concrete pier (well inside the 66×68 m pier!)
+    towerPool.addBox(TRIM_STONE, 18.0, 1.5, 11.4, -14.2, 0.75, 0, 0, 0, 0, towerM);
+    towerPool.addBox(WHITE_CONCRETE, 17.2, 5.4, 10.2, -14.2, 4.2, 0, 0, 0, 0, towerM);
+    // Recessed concrete facade wall panels & top balustrade parapet coping
+    towerPool.addBox(TRIM_STONE, 17.8, 0.65, 10.8, -14.2, 7.1, 0, 0, 0, 0, towerM);
+    for (const sz of [-4.85, 4.85]) {
+      towerPool.addBox(WHITE_CONCRETE, 16.4, 1.15, 0.52, -14.2, 7.95, sz, 0, 0, 0, towerM);
+      towerPool.addBox(TRIM_STONE, 16.6, 0.24, 0.68, -14.2, 8.62, sz, 0, 0, 0, towerM);
+    }
+    for (let px = -20.5; px <= -8.0; px += 3.1) {
+      towerPool.addBox(TRIM_STONE, 0.55, 5.4, 0.34, px, 4.2, 5.18, 0, 0, 0, towerM);
+      towerPool.addBox(TRIM_STONE, 0.55, 5.4, 0.34, px, 4.2, -5.18, 0, 0, 0, towerM);
+    }
+    // Stepped plaza entrance stairs on +Z face of the lower annex wing
+    for (let step = 0; step < 3; step++) {
+      towerPool.addBox(
+        TRIM_STONE,
+        8.6,
+        0.45,
+        1.1 + step * 0.8,
+        -13.5,
+        1.15 - step * 0.42,
+        5.8 + step * 0.45,
+        0,
+        0,
+        0,
+        towerM,
+      );
+    }
+    // Matching shorter twin-finial Art Deco maritime end pylon flanking the annex wing
+    const endX = -24.2;
+    towerPool.addBox(TRIM_STONE, 6.4, 1.6, 11.4, endX, 0.8, 0, 0, 0, 0, towerM);
+    towerPool.addBox(WHITE_CONCRETE, 5.4, 13.8, 9.8, endX, 8.5, 0, 0, 0, 0, towerM);
+    towerPool.addBox(TRIM_STONE, 6.0, 0.75, 10.4, endX, 15.6, 0, 0, 0, 0, towerM);
+    for (const sz of [-3.9, 3.9]) {
+      towerPool.addBox(WHITE_CONCRETE, 1.4, 2.2, 1.4, endX, 17.0, sz, 0, 0, 0, towerM);
+      const endCap = new THREE.ConeGeometry(0.74, 1.35, 4);
+      endCap.rotateY(Math.PI / 4);
+      const ecm = composeTransform(endX, 18.7, sz);
+      ecm.premultiply(towerM);
+      towerPool.addOwned(endCap, TRIM_STONE, ecm);
+    }
+
+    // 4 verdigris green-turquoise circular clock faces + patinated copper bezel rings
+    const clockFaceParts: THREE.BufferGeometry[] = [];
+    const faces: ReadonlyArray<[number, number, number]> = [
+      [0, 4.40, 0],
+      [0, -4.40, Math.PI],
+      [4.40, 0, Math.PI / 2],
+      [-4.40, 0, -Math.PI / 2],
+    ];
+    for (const [fx, fz, fyaw] of faces) {
+      const fm = composeTransform(fx, 39.0, fz, 0, fyaw, 0);
+      fm.premultiply(towerM);
+      const face = new THREE.CircleGeometry(2.15, 22);
+      face.applyMatrix4(fm);
+      clockFaceParts.push(face);
+
+      const rim = new THREE.TorusGeometry(2.22, 0.19, 8, 24);
+      towerPool.addOwned(rim, COPPER_VERDIGRIS, fm);
+    }
+
+    // Iconic red-brick MOLSON Brewery across the harbor beside Pont Jacques-Cartier (merged into same skyline mesh!)
+    const molsonM = composeTransform(2020, 4.0, -1520, 0, 0.25, 0);
+    towerPool.addBox(MOLSON_BRICK, 118, 42, 62, 0, 21, 0, 0, 0, 0, molsonM);
+    towerPool.addBox(MOLSON_BRICK, 44, 28, 38, -14, 54, 0, 0, 0, 0, molsonM);
+    towerPool.addBox(0x4a1212, 42, 12, 1.4, -14, 56, 20.5, 0, 0, 0, molsonM);
+    towerPool.addBox(0x4a1212, 42, 12, 1.4, -14, 56, -20.5, 0, Math.PI, 0, molsonM);
+
+    // Flush Clock Tower + Annex + Finials + Copper Bezels + Molson Brewery -> 1 dc!
+    towerPool.flush(this.group, skylineMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+
+    // Flush 4 verdigris green-turquoise clock dials -> 1 dc!
+    const mergedDials = this.track(mergeGeometries(clockFaceParts, true, false));
+    const dialsMesh = new THREE.Mesh(mergedDials, this.clockFaceMat);
+    dialsMesh.name = 'clock-tower-verdigris-dials';
+    this.group.add(dialsMesh);
+
+    // Molson illuminated rooftop sign faces (fog: false -> 1 dc!)
     const molsonTex = createOldPortSignTex('MOLSON', 'MONTRÉAL · 1786', '#7f1d1d', '#fef3c7', '#eab308', 512, 140);
     if (molsonTex) {
       this.track(molsonTex);
       const mFaceMat = this.track(new THREE.MeshBasicMaterial({ map: molsonTex, fog: false }));
-      const mSideMat = this.track(new THREE.MeshStandardMaterial({ color: 0x4a1212, roughness: 0.7, fog: false }));
-      const mSignGeo = this.track(new THREE.BoxGeometry(42, 12, 1.4));
-      const mSign = new THREE.Mesh(mSignGeo, [mSideMat, mSideMat, mSideMat, mSideMat, mFaceMat, mFaceMat]);
-      mSign.position.set(-14, 56, 20.5);
-      const mSignB = mSign.clone();
-      mSignB.position.z = -20.5;
-      mSignB.rotation.y = Math.PI;
-      molson.add(mSign, mSignB);
+      const mF = makeSignFacePairGeo(42, 12, 1.4, composeTransform(-14, 56, 20.5).premultiply(molsonM));
+      const mB = makeSignFacePairGeo(42, 12, 1.4, composeTransform(-14, 56, -20.5, 0, Math.PI, 0).premultiply(molsonM));
+      const mergedMolson = this.track(mergeGeometries([mF, mB], true, false));
+      this.group.add(new THREE.Mesh(mergedMolson, mFaceMat));
     }
-    this.group.add(molson);
+
+    // 3. Plage de l'Horloge (golden sandy urban beach + cerulean parasols + lounge chairs + steel railing)
+    const bx = 1669.6;
+    const bz = -689.0;
+    const beachY = OLD_PORT_QUAY_Y - 0.12;
+    const beachM = composeTransform(bx, beachY, bz, 0, 0.36, 0);
+
+    // Beach concrete wall & golden sand pad stay always visible (1 dc)
+    const beachBasePool = new VColorPool();
+    const sandH = beachY + 1.6;
+    beachBasePool.addBox(0x4c525a, 70, sandH, 86, 0, -sandH * 0.5 - 0.14, 0, 0, 0, 0, beachM);
+    beachBasePool.addBox(0xe6cfa0, 70.5, 0.28, 86.5, 0, -0.14, 0, 0, 0, 0, beachM);
+    beachBasePool.flush(this.group, skylineMat, (o) => this.track(o), { castShadow: false, receiveShadow: true });
+
+    // Beach props (12 cerulean parasols, 24 lounge chairs, waterfront safety railing) -> 1 dc, culled > 600 m!
+    const beachPropsGroup = new THREE.Group();
+    beachPropsGroup.name = 'clock-tower-beach-props';
+    const bpPool = new VColorPool();
+    const pPoleGeo = new THREE.CylinderGeometry(0.06, 0.06, 2.7, 6);
+    const pTopGeo = new THREE.ConeGeometry(2.15, 0.72, 8);
+    const chairGeo = new THREE.BoxGeometry(0.85, 0.55, 1.45);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 4; c++) {
+        const px = -16 + c * 11 + (r % 2) * 2.5;
+        const pz = -26 + r * 20;
+        bpPool.add(pPoleGeo, 0x334155, composeTransform(px, 1.35, pz).premultiply(beachM));
+        bpPool.add(pTopGeo, 0x53b8f2, composeTransform(px, 2.75, pz).premultiply(beachM));
+        bpPool.add(chairGeo, 0xf8fafc, composeTransform(px - 1.15, 0.3, pz + 0.4).premultiply(beachM));
+        bpPool.add(chairGeo, 0xf8fafc, composeTransform(px + 1.15, 0.3, pz - 0.4).premultiply(beachM));
+      }
+    }
+    pPoleGeo.dispose();
+    pTopGeo.dispose();
+    chairGeo.dispose();
+
+    // Concrete coping curb + dark charcoal steel beach-edge safety railing bordering the St. Lawrence River
+    bpPool.addBox(0xcad0d6, 0.58, 0.22, 85, 34.4, 0.11, 0, 0, 0, 0, beachM);
+    bpPool.addBox(0x262c34, 0.14, 0.12, 84, 34.4, 1.15, 0, 0, 0, 0, beachM);
+    bpPool.addBox(0x262c34, 0.10, 0.10, 84, 34.4, 0.65, 0, 0, 0, 0, beachM);
+    for (let z = -40; z <= 40; z += 4) {
+      bpPool.addBox(0x262c34, 0.10, 1.18, 0.10, 34.4, 0.60, z, 0, 0, 0, beachM);
+    }
+    const beachPropMat = this.track(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.64, metalness: 0.12 }),
+    );
+    bpPool.flush(beachPropsGroup, beachPropMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+    this.group.add(beachPropsGroup);
+    this.microCullZones.push({ obj: beachPropsGroup, x: bx, z: bz });
+  }
+
+  /**
+   * Distance-culls fine street/waterfront micro-props beyond 600 m while keeping
+   * tall skyline hero silhouettes (Science Centre, Voiles masts, Zipline tower, Clock Tower, Molson) visible.
+   */
+  updateVisibility(camX: number, camZ: number): void {
+    for (let i = 0; i < this.microCullZones.length; i++) {
+      const z = this.microCullZones[i];
+      const dx = camX - z.x;
+      const dz = camZ - z.z;
+      z.obj.visible = dx * dx + dz * dz <= MICRO_PROP_CULL_DIST_SQ;
+    }
   }
 
   update(dt: number, twilightFactor: number): void {
     this.elapsed += dt;
 
-    // Animated gliding zipliner swooping across Bassin Bonsecours!
-    if (this.zipliner) {
-      const cycle = (this.elapsed * 0.16) % 1.0;
-      const ease = cycle < 0.72 ? cycle / 0.72 : 1.0 - (cycle - 0.72) / 0.28;
-      this.zipliner.position.lerpVectors(this.zipStart, this.zipEnd, ease);
+    // Skip rider animation math when fine zipline/bungee props are distance-culled (>600 m)
+    if (!this.ziplineFineGroup || this.ziplineFineGroup.visible) {
+      if (this.zipliner) {
+        const cycle = (this.elapsed * 0.16) % 1.0;
+        const ease = cycle < 0.72 ? cycle / 0.72 : 1.0 - (cycle - 0.72) / 0.28;
+        const relEndX = this.zipEnd.x - 1545.0;
+        const relEndY = this.zipEnd.y - OLD_PORT_QUAY_Y;
+        const relEndZ = this.zipEnd.z - -415.0;
+        const relStartY = this.zipStart.y - OLD_PORT_QUAY_Y;
+        this.zipliner.position.set(
+          relEndX * ease,
+          relStartY + (relEndY - relStartY) * ease,
+          relEndZ * ease,
+        );
+      }
+
+      if (this.bungeeJumper && this.bungeeCord) {
+        const bounce = Math.sin(this.elapsed * 2.15) * 0.5 + 0.5;
+        const drop = 5.0 + bounce * 18.5;
+        const anchorY = 34.0;
+        this.bungeeJumper.position.y = anchorY - drop;
+        this.bungeeCord.scale.set(1, drop, 1);
+        this.bungeeCord.position.y = anchorY - drop * 0.5;
+      }
     }
 
-    // Animated bungee jumper bouncing dynamically below the cantilevered crane arm!
-    if (this.bungeeJumper && this.bungeeCord) {
-      const bounce = Math.sin(this.elapsed * 2.15) * 0.5 + 0.5;
-      const drop = 5.0 + bounce * 18.5;
-      const anchorY = 34.0;
-      this.bungeeJumper.position.y = anchorY - drop;
-      this.bungeeCord.scale.set(1, drop, 1);
-      this.bungeeCord.position.y = anchorY - drop * 0.5;
-    }
-
+    const duskGlow = smoothstep(twilightFactor, 0.25, 0.85);
     if (this.imaxGlassMat) {
-      this.imaxGlassMat.emissiveIntensity = 0.38 + twilightFactor * 1.15;
+      this.imaxGlassMat.emissiveIntensity = 0.06 + duskGlow * 0.82;
+    }
+    if (this.interiorGlowMat) {
+      this.interiorGlowMat.emissiveIntensity = 0.12 + duskGlow * 0.72;
+    }
+    if (this.clockFaceMat) {
+      // Crisp verdigris green-turquoise in daylight (emissive 0), warm backlit glow only at twilight
+      this.clockFaceMat.emissiveIntensity = duskGlow * 0.92;
     }
     if (this.towerLedMat) {
-      this.towerLedMat.color.setHex(twilightFactor > 0.25 ? 0x22f0ff : 0x0ea5e9);
+      this.towerLedMat.color.setHex(twilightFactor > 0.28 ? 0x22f0ff : 0x0ea5e9);
     }
     if (this.lampGlowMat) {
-      this.lampGlowMat.color.setHex(twilightFactor > 0.25 ? 0xffe29c : 0xeef3f8);
+      this.lampGlowMat.color.setHex(twilightFactor > 0.28 ? 0xffe29c : 0xeef3f8);
     }
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
   }
