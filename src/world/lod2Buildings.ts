@@ -1,10 +1,5 @@
 import * as THREE from 'three';
-
-declare global {
-  interface ImportMeta {
-    glob?: <T = unknown>(pattern: string, options?: { eager?: boolean }) => Record<string, T>;
-  }
-}
+import { createLod2FacadeMaterial, updateFacadeMood } from './facades/index';
 
 export const LOD2_MAGIC = 0x32444f4c; // "LOD2" little-endian
 export const LOD2_SUBMESH_WALL = 0;
@@ -104,20 +99,10 @@ const HERO_EXCL_CIRC: ReadonlyArray<readonly [number, number, number]> = [
   [1138.3, 1232.4, 46],      // Farine Five Roses
 ];
 
-function resolveExternalFacadeProvider(): Lod2FacadeProvider | null {
-  try {
-    if (typeof import.meta.glob === 'function') {
-      const mods = import.meta.glob<Lod2FacadeProvider>('./facades/index.ts', { eager: true });
-      const mod = mods['./facades/index.ts'];
-      if (mod && typeof mod.createLod2FacadeMaterial === 'function') {
-        return mod;
-      }
-    }
-  } catch {
-    // Fallback to built-in standalone architectural PBR shader
-  }
-  return null;
-}
+const DEFAULT_FACADE_PROVIDER: Lod2FacadeProvider = {
+  createLod2FacadeMaterial,
+  updateFacadeMood,
+};
 
 function resolveBaseUrl(baseUrl: string): string {
   const normalized = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
@@ -310,7 +295,7 @@ export class Lod2BuildingManager {
       opts?.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
     this.onChunkVisualAttached = opts?.onChunkVisualAttached;
     this.facadeProvider =
-      opts?.facadeProvider !== undefined ? opts.facadeProvider : resolveExternalFacadeProvider();
+      opts?.facadeProvider !== undefined ? opts.facadeProvider : DEFAULT_FACADE_PROVIDER;
     this.maxConcurrentLoads = Math.max(1, opts?.maxConcurrentLoads ?? DEFAULT_MAX_CONCURRENT_LOADS);
   }
 
