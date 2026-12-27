@@ -1,3 +1,23 @@
+/**
+ * MakeHuman GPU-skinned crowd bridge & 100STYLE gait pose engine for Montréal.
+ *
+ * Credits & Licenses:
+ * - 30-bone procedural pose solver, arm HOLD/GRIP library, mixPose, cloth weave,
+ *   subsurface wrap lighting, and contact shadow ovals ported and adapted to
+ *   TypeScript from `boris-bikes` (`src/people/pose.js`, `src/people/crowd.js`),
+ *   Copyright (c) terminum-labs, MIT License.
+ * - Locomotion & idle motion-capture gait curves (`./data/gaits/100style.json`)
+ *   extracted from the 100STYLE Motion Capture Dataset:
+ *   Ian Mason, Sebastian Starke, Taku Komura (2022), "Real-Time Style Modelling
+ *   of Human Locomotion via Feature-Wise Transformations and Local Motion Phases",
+ *   Proc. ACM Comput. Graph. Interact. Tech. (I3D 2022), CC-BY 4.0.
+ *
+ * Uses one standard Three.js `InstancedMesh` per staged body archetype sharing a
+ * single `RGBA32F` bone/transform/palette `DataTexture` indexed by a per-instance
+ * `aRow` attribute via `texelFetch`. This avoids `WEBGL_multi_draw` / `gl_DrawID`
+ * so rendering works uniformly across every WebGL2 GPU and SwiftShader.
+ */
+
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import {
@@ -9,16 +29,8 @@ import {
   PLATEAU_OUTFITS,
   QUEBECOIS_SKINS,
   type BodyId,
+  type CastMemberDef,
 } from '../people/castRegistry';
-
-/**
- * MakeHuman GPU-skinned crowd bridge for Montréal.
- *
- * Uses one standard Three.js `InstancedMesh` per staged body archetype (max 16 draw calls)
- * sharing a single `RGBA32F` bone/transform/palette `DataTexture` indexed by a per-instance
- * `aRow` attribute via `texelFetch`. This avoids `WEBGL_multi_draw` / `gl_DrawID` completely
- * so rendering works uniformly across every WebGL2 GPU and SwiftShader.
- */
 
 const DEFAULT_ATLAS_SIZE = 512;
 const NB = 30; // 0..21 skeleton, 22..23 held props, 24..27 fingers, 28..29 eyes
@@ -27,6 +39,7 @@ const PLACE_ROW_A = NB * 3; // 90: (x, y, z, scale)
 const PLACE_ROW_B = NB * 3 + 1; // 91: (cos(yaw+PI), sin(yaw+PI), widthScale, 0)
 const PAL_START = NB * 3 + 2; // 92..102: 11 linear RGBA slots (alpha holds roughness, +2 => woven cloth)
 const PEOPLE_BASE_URL = './data/vendor/people';
+const GAITS_URL = './data/gaits/100style.json';
 const DEFAULT_MAX_PEOPLE = 256;
 const MAX_UNDER_OVALS = DEFAULT_MAX_PEOPLE * 3;
 
@@ -91,10 +104,16 @@ export interface CrowdPersonSpec {
   hasPhone?: boolean;
   hasCup?: boolean;
   hasLeash?: boolean;
+  hasBag?: boolean;
+  hasStick?: boolean;
   plateauStyle?: boolean;
   lookYaw?: number;
   nod?: number;
   sip?: number;
+  /** Optional 100STYLE locomotion override ('neutral', 'rushed', 'old', etc.). */
+  gaitStyle?: string;
+  /** Optional step-direction skew relative to body facing (radians, boris-bikes pose.js). */
+  skew?: number;
 }
 
 const SLOT_NAMES = [
@@ -147,7 +166,236 @@ function softMin(a: number, b: number, k: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// 30-bone procedural pose engine (ported from boris-bikes/src/people/pose.js)
+// 100STYLE 64-sample gait & idle library (Mason, Starke, Komura 2022, CC-BY 4.0)
+// ---------------------------------------------------------------------------
+
+export type GaitStyleKey =
+  | 'neutral'
+  | 'neutral_fr'
+  | 'rushed'
+  | 'handsInPockets'
+  | 'old'
+  | 'proud'
+  | 'strutting'
+  | 'elated'
+  | 'depressed'
+  | 'walkingStick'
+  | 'onPhoneRight';
+
+export type IdleStyleKey = 'neutral' | 'handsInPockets' | 'old' | 'onPhoneRight';
+
+const KNOWN_GAIT_STYLES: ReadonlySet<string> = new Set<GaitStyleKey>([
+  'neutral',
+  'neutral_fr',
+  'rushed',
+  'handsInPockets',
+  'old',
+  'proud',
+  'strutting',
+  'elated',
+  'depressed',
+  'walkingStick',
+  'onPhoneRight',
+]);
+
+interface GaitCurves {
+  pelvisBob: number[];
+  pelvisSway: number[];
+  pelvisPitch: number[];
+  pelvisYaw: number[];
+  pelvisRoll: number[];
+  spinePitch: number[];
+  spineYaw: number[];
+  spineRoll: number[];
+  headPitch: number[];
+  headYaw: number[];
+  headRoll: number[];
+  hipFlexL: number[];
+  hipFlexR: number[];
+  kneeFlexL: number[];
+  kneeFlexR: number[];
+  ankleFlexL: number[];
+  ankleFlexR: number[];
+  footLiftL: number[];
+  footLiftR: number[];
+  footXL: number[];
+  footXR: number[];
+  contactL?: number[];
+  contactR?: number[];
+  shoulderPitchL: number[];
+  shoulderAbdL: number[];
+  elbowFlexL: number[];
+  elbowInwardL: number[];
+  shoulderPitchR: number[];
+  shoulderAbdR: number[];
+  elbowFlexR: number[];
+  elbowInwardR: number[];
+}
+
+export interface GaitCycleEntry {
+  source: string;
+  isRun: boolean;
+  refSpeed: number;
+  stride: number;
+  stridePerUnitSpeed: number;
+  cycleDuration: number;
+  stanceRatioL: number;
+  stanceRatioR: number;
+  rightPhaseOffset: number;
+  pelvisHeightOffset: number;
+  samples: number;
+  gripL?: string;
+  gripR?: string;
+  curves: GaitCurves;
+  /** Precomputed DC means (filled once on load) for speed-proportional AC modulation. */
+  _meanShL?: number;
+  _meanShR?: number;
+  _meanPYaw?: number;
+  _meanSYaw?: number;
+}
+
+export interface IdleClipEntry {
+  source: string;
+  duration: number;
+  pelvisHeightOffset: number;
+  samples: number;
+  gripL?: string;
+  gripR?: string;
+  curves: GaitCurves;
+}
+
+export interface GaitLibraryJson {
+  version: number;
+  credit: string;
+  samples: number;
+  refHeightM: number;
+  gaits: Record<string, GaitCycleEntry>;
+  idles: Record<string, IdleClipEntry>;
+}
+
+/** Sample a periodic 64-sample curve at phase `ph` in [0, 1) with linear wrap interpolation. */
+function sampleCurve(arr: number[] | undefined, ph: number): number {
+  if (!arr || arr.length === 0) return 0;
+  const n = arr.length;
+  const u = ph >= 0 && ph < 1 ? ph : ((ph % 1) + 1) % 1;
+  const f = u * n;
+  const i0 = Math.floor(f);
+  const frac = f - i0;
+  if (n === 64) {
+    const a = i0 & 63;
+    const b = (a + 1) & 63;
+    return arr[a] + (arr[b] - arr[a]) * frac;
+  }
+  const a = i0 % n;
+  const b = (a + 1) % n;
+  return arr[a] + (arr[b] - arr[a]) * frac;
+}
+
+function meanOf(arr: number[] | undefined): number {
+  if (!arr || arr.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < arr.length; i++) sum += arr[i];
+  return sum / arr.length;
+}
+
+/**
+ * Resolve the 100STYLE locomotion style key for a person given their cast registry
+ * metadata, body archetype, and live `CrowdPersonSpec`.
+ */
+export function resolveGaitStyle(
+  bodyId: string,
+  cast: CastMemberDef | undefined,
+  spec: Pick<
+    CrowdPersonSpec,
+    'seed' | 'speedMs' | 'hasPhone' | 'hasCup' | 'hasLeash' | 'hasStick' | 'waving' | 'gaitStyle'
+  >,
+): GaitStyleKey {
+  if (spec.gaitStyle && KNOWN_GAIT_STYLES.has(spec.gaitStyle)) {
+    return spec.gaitStyle as GaitStyleKey;
+  }
+
+  const speed = Math.max(0, spec.speedMs);
+  if (speed > 2.15) return 'neutral_fr';
+  if (spec.hasStick) return 'walkingStick';
+  if (spec.hasPhone && !spec.waving) return 'onPhoneRight';
+
+  const handsBusy = Boolean(spec.hasCup || spec.hasLeash || spec.waving);
+  const castHint = cast?.gaitStyle as string | undefined;
+  const idLower = bodyId.toLowerCase();
+
+  // Direct 100STYLE hint from castRegistry (set by castWomen.ts / castMen.ts)
+  if (castHint && KNOWN_GAIT_STYLES.has(castHint)) {
+    if (castHint === 'old' && !handsBusy && hash2(spec.seed, 101) < 0.32) {
+      return 'walkingStick';
+    }
+    if ((castHint === 'handsInPockets' || castHint === 'walkingStick') && handsBusy) {
+      return 'neutral';
+    }
+    return castHint as GaitStyleKey;
+  }
+
+  // Body-ID semantics for seniors and runners
+  if (idLower.includes('runner') || idLower.includes('jog') || castHint === 'jog') {
+    return 'neutral_fr';
+  }
+  if (
+    idLower.includes('old') ||
+    idLower.includes('senior') ||
+    castHint === 'measured' ||
+    (cast?.stoop ?? 0) >= 0.15
+  ) {
+    return !handsBusy && hash2(spec.seed, 103) < 0.35 ? 'walkingStick' : 'old';
+  }
+
+  // Role-driven deterministic assignment across Montreal pedestrians
+  const roll = hash2(spec.seed, 107);
+  if (castHint === 'brisk' || cast?.as === 'ped_city') {
+    if (roll < 0.52) return 'rushed';
+    if (roll < 0.72) return 'proud';
+    if (roll < 0.86 && !handsBusy) return 'onPhoneRight';
+    return 'neutral';
+  }
+
+  if (castHint === 'casual') {
+    if (roll < 0.36 && !handsBusy) return 'handsInPockets';
+    if (roll < 0.66) return 'neutral';
+    if (roll < 0.78) return 'elated';
+    if (roll < 0.9) return 'strutting';
+    return 'depressed';
+  }
+
+  // General walkers ('walk' / default)
+  if (roll < 0.36) return 'neutral';
+  if (roll < 0.54 && !handsBusy) return 'handsInPockets';
+  if (roll < 0.68) return 'proud';
+  if (roll < 0.8) return 'strutting';
+  if (roll < 0.9 && !handsBusy) return 'onPhoneRight';
+  if (roll < 0.96) return 'elated';
+  return 'depressed';
+}
+
+/** Map a locomotion style key to its matching 100STYLE standing idle clip. */
+export function resolveIdleStyle(
+  style: GaitStyleKey,
+  seed: number,
+  handsBusy: boolean,
+  hasPhone: boolean,
+): IdleStyleKey {
+  if (hasPhone) return 'onPhoneRight';
+  if (style === 'old' || style === 'walkingStick') return 'old';
+  if (style === 'handsInPockets' && !handsBusy) return 'handsInPockets';
+  if (style === 'onPhoneRight' && !handsBusy) return 'onPhoneRight';
+  if (!handsBusy) {
+    const r = hash2(seed, 113);
+    if (r < 0.22) return 'handsInPockets';
+    if (r < 0.34) return 'onPhoneRight';
+  }
+  return 'neutral';
+}
+
+// ---------------------------------------------------------------------------
+// 30-bone pose engine (ported & adapted from boris-bikes/src/people/pose.js,
+// Copyright terminum-labs, MIT License) + 100STYLE curve driver
 // ---------------------------------------------------------------------------
 
 interface HoldPose {
@@ -159,24 +407,43 @@ interface HoldPose {
 
 const HOLD: Record<string, HoldPose> = {
   phone: { p: [-0.09, -0.19, 0.3], n: [-0.25, 0.55, -0.8], e: [0.55, -1, -0.25], f: [-0.45, 0.55, 0.7] },
+  call: { p: [-0.045, 0.15, 0.06], n: [-1, 0.1, -0.1], e: [0.7, -1, 0.25], f: [-0.1, 0.8, -0.35] },
   coffee: { p: [-0.05, -0.24, 0.27], n: [-1, 0, 0.1], e: [0.35, -1, -0.35], f: [-0.35, 0.15, 0.9] },
   sip: { p: [-0.13, 0.06, 0.2], n: [-0.6, 0.1, -0.75], e: [0.8, -1, 0.2], f: [-0.6, 0.65, 0.2] },
+  umbrella: { p: [-0.07, -0.16, 0.21], n: [-1, 0, 0.1], e: [0.3, -1, -0.2], f: [-0.3, 0.35, 0.85] },
   pocket: { p: [0.03, -0.47, 0.05], n: [-1, 0, -0.1], e: [0.8, 0, -0.9], f: [-0.45, -0.85, 0.25] },
+  strap: { p: [-0.07, -0.13, 0.13], n: [-0.3, 0.1, -0.9], e: [0.35, -1, -0.1], f: [-0.5, 0.8, 0.1] },
+  stick: { p: [0.08, -0.47, 0.17], n: [-0.3, -0.95, 0], e: [0.5, 0, -0.9], f: [0, -0.5, 0.85] },
+  folded: { p: [-0.27, -0.25, 0.17], n: [0, 0.1, -1], e: [1, -0.55, -0.1], f: [-1, 0.12, 0.12] },
+  camera: { p: [-0.1, 0.06, 0.2], n: [-0.9, 0.2, -0.2], e: [0.6, -1, 0.1], f: [-0.35, 0.75, 0.5] },
+  lap: { p: [-0.06, -0.42, 0.27], n: [0, -1, 0], e: [0.8, -0.2, -0.6], f: [-0.3, -0.3, 0.9] },
+  hip: { p: [0.07, -0.4, -0.02], n: [-1, 0.2, 0.1], e: [1, 0.1, -0.8], f: [-0.7, -0.6, 0.3] },
   talk: { p: [-0.02, -0.2, 0.27], n: [-0.6, 0.75, 0.1], e: [0.4, -1, -0.3], f: [-0.2, 0.35, 0.9] },
+  fold: { p: [-0.12, -0.33, 0.2], n: [-0.4, 0.2, -0.9], e: [0.8, -0.8, -0.4], f: [-0.95, -0.1, 0.3] },
   wave: { p: [0.22, 0.28, 0.24], n: [0.1, 0.0, -1.0], e: [0.95, -0.35, 0.15], f: [0.15, 1.0, 0.2] },
   leash: { p: [0.09, -0.34, 0.18], n: [-1, 0, 0.1], e: [0.7, -0.4, -0.5], f: [-0.2, -0.6, 0.7] },
-  lap: { p: [-0.06, -0.42, 0.27], n: [0, -1, 0], e: [0.8, -0.2, -0.6], f: [-0.3, -0.3, 0.9] },
 };
 
 const GRIP: Record<string, [number, number]> = {
   phone: [-0.3, -0.35],
+  call: [-0.2, -0.15],
   coffee: [0.3, 0.75],
+  umbrella: [0.75, 1.15],
   pocket: [0.1, 0.15],
+  strap: [0.7, 1.2],
+  stick: [0.65, 1.1],
+  folded: [0.1, 0.1],
+  camera: [0.35, 0.7],
+  lap: [0.05, 0.1],
+  hip: [0.2, 0.3],
   talk: [-0.12, 0.02],
+  fold: [0.3, 0.4],
+  bag: [0.8, 1.25],
   wave: [-0.18, -0.12],
   leash: [0.25, 0.65],
-  lap: [0.05, 0.1],
 };
+
+const PAR = [-1, 0, 1, 2, 3, 4, 3, 6, 7, 8, 3, 10, 11, 12, 0, 14, 15, 16, 0, 18, 19, 20];
 
 interface PoseParams {
   ph: number;
@@ -198,6 +465,16 @@ interface PoseParams {
   up: number;
   sit: number;
   stoop: number;
+  skew?: number;
+  lean?: number;
+  twist?: number;
+  tilt?: number;
+  sway?: number;
+  wide?: number;
+  stance?: number;
+  locoClip?: GaitCycleEntry | null;
+  idleClip?: IdleClipEntry | null;
+  idlePh?: number;
 }
 
 interface FootState {
@@ -485,40 +762,216 @@ function looseArm(
   h: number,
   sw: number,
   run: boolean,
+  bag: boolean,
   go: number,
   idle: number,
   sd: number,
 ): void {
   const sg = k ? 1 : -1;
+  const am = bag ? 0.3 : 1;
   const fw = Math.max(0, -sw);
   const out = hash1(sd + 31 + k);
   euler3(
-    -sw * (run ? 0.75 : 0.4) - 0.02 * go + (run ? -0.05 : 0),
+    -sw * (run ? 0.75 : 0.4) * am - 0.02 * go + (run ? -0.05 : 0),
     0,
-    sg * (run ? 0.02 : -0.075 + 0.03 * idle * out),
+    sg * (run ? 0.02 : (bag ? -0.04 : -0.075) + 0.03 * idle * out),
     t1,
   );
   mul3(R_MATS[3], t1, R_MATS[a]);
   childPos(a, f, J);
   euler3(
-    run ? 1.35 - sw * 0.35 : 0.13 + 0.1 * out + fw * 0.32,
+    run ? 1.35 - sw * 0.35 : (0.13 + 0.1 * out + fw * 0.32) * am,
     sg * (run ? 0.5 : 0.22 + 0.15 * out),
     0,
     t1,
   );
   mul3(R_MATS[a], t1, R_MATS[f]);
   childPos(f, h, J);
-  euler3(run ? 0.1 : 0.06 - sw * 0.1, sg * (run ? 0 : 0.7), 0, t1);
+  euler3(run ? 0.1 : bag ? 0 : 0.06 - sw * 0.1, sg * (run ? 0 : 0.7), 0, t1);
   mul3(R_MATS[f], t1, R_MATS[h]);
 }
 
-/** Full two-step stride length (m) at speed `v` (m/s). */
+/**
+ * Drive upper arm, forearm, and hand bones from 100STYLE chest-local anatomical angles
+ * (shoulderPitch, shoulderAbd, elbowFlex, elbowInward) via exact shortest-arc limbArm.
+ */
+function curveArm(
+  J: number[][],
+  k: number,
+  a: number,
+  f: number,
+  h: number,
+  shPitch: number,
+  shAbd: number,
+  elFlex: number,
+  elInward: number,
+  run: boolean,
+  bag: boolean,
+): void {
+  const sg = k ? 1 : -1;
+  const abd = clamp(shAbd, -0.35, 1.35);
+  const pitch = clamp(shPitch, -1.25, 1.85);
+  const flex = clamp(elFlex, 0.02, 2.65);
+  const ca = Math.cos(abd);
+  const uax = sg * Math.sin(abd);
+  const uay = -ca * Math.cos(pitch);
+  const uaz = -ca * Math.sin(pitch);
+
+  // Orthonormal forward & medial tangent axes perpendicular to u_arm
+  const fx = 0;
+  const fy = Math.sin(pitch);
+  const fz = -Math.cos(pitch);
+  let mx = (fy * uaz - fz * uay) * sg;
+  let my = (fz * uax - fx * uaz) * sg;
+  let mz = (fx * uay - fy * uax) * sg;
+  const ml = Math.hypot(mx, my, mz) || 1;
+  mx /= ml;
+  my /= ml;
+  mz /= ml;
+
+  const cf = Math.cos(flex);
+  const sf = Math.sin(flex);
+  const ci = Math.cos(elInward);
+  const si = Math.sin(elInward);
+  const ufx = cf * uax + sf * (ci * fx + si * mx);
+  const ufy = cf * uay + sf * (ci * fy + si * my);
+  const ufz = cf * uaz + sf * (ci * fz + si * mz);
+
+  // Transform chest-local unit arm/forearm vectors into character space via chest matrix R_MATS[3]
+  const C = R_MATS[3];
+  c3[0] = C[0] * uax + C[1] * uay + C[2] * uaz;
+  c3[1] = C[3] * uax + C[4] * uay + C[5] * uaz;
+  c3[2] = C[6] * uax + C[7] * uay + C[8] * uaz;
+  d3[0] = C[0] * ufx + C[1] * ufy + C[2] * ufz;
+  d3[1] = C[3] * ufx + C[4] * ufy + C[5] * ufz;
+  d3[2] = C[6] * ufx + C[7] * ufy + C[8] * ufz;
+
+  limbArm(J, a, f, c3, C, R_MATS[a]);
+  childPos(a, f, J);
+
+  // Align forearm pronation/supination anatomically so the palm faces medially
+  // (toward torso while running/walking/pockets, toward face/ear when raised on phone).
+  // Adapted from boris-bikes/src/people/pose.js (MIT).
+  const raised = smoothstep(1.3, 2.1, flex);
+  b3[0] = -sg * (0.95 - raised * 0.15);
+  b3[1] = 0.12 + raised * 0.18;
+  b3[2] = -0.1 - raised * 0.25;
+  const pbx = C[0] * b3[0] + C[1] * b3[1] + C[2] * b3[2];
+  const pby = C[3] * b3[0] + C[4] * b3[1] + C[5] * b3[2];
+  const pbz = C[6] * b3[0] + C[7] * b3[1] + C[8] * b3[2];
+  b3[0] = pbx;
+  b3[1] = pby;
+  b3[2] = pbz;
+  dirJ(J, f, h, t3v);
+  palm[0] = -sg;
+  palm[1] = 0;
+  palm[2] = 0;
+  turnTo(t3v, palm, d3, b3, t1);
+  limbArm(J, f, h, d3, R_MATS[a], t2);
+  blendMat(t2, t1, 0.45 + raised * 0.25, R_MATS[f]);
+  childPos(f, h, J);
+
+  euler3(run ? 0.06 : bag ? 0 : 0.04, sg * (run ? 0.08 : 0.18), 0, t1);
+  mul3(R_MATS[f], t1, R_MATS[h]);
+}
+
+/**
+ * Limb-length-preserving bone pose blend (ported from boris-bikes/src/people/pose.js, MIT).
+ * Blends 30 bone matrices from `from` to `out` by `k` in [0, 1], writing the result into `out`.
+ */
+export function mixPose(
+  b: Pick<BodyData, 'J' | 'fing' | 'eyes'>,
+  from: Float32Array,
+  out: Float32Array,
+  k: number,
+): void {
+  const J = b.J;
+  const rest = (i: number): number[] =>
+    i < 22
+      ? J[i]
+      : i > 27
+        ? b.eyes?.[i - 28] ?? J[5]
+        : i > 23 && b.fing
+          ? b.fing[i > 25 ? 1 : 0][i & 1]
+          : i > 23
+            ? J[i > 25 ? 13 : 9]
+            : ZERO;
+  const turn = (m: Float32Array, i: number, o: Float64Array) => {
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) o[r * 3 + c] = m[i * 12 + r * 4 + c];
+    }
+  };
+  const at = (m: Float32Array, i: number, r: number) => {
+    const o = i * 12 + r * 4;
+    const j = rest(i);
+    return m[o] * j[0] + m[o + 1] * j[1] + m[o + 2] * j[2] + m[o + 3];
+  };
+  for (let i = 0; i < NB; i++) {
+    turn(from, i, K1);
+    turn(out, i, K2);
+    blendMat(K1, K2, k, R_MATS[i]);
+    if (i === 0) {
+      for (let r = 0; r < 3; r++) P_VECS[0][r] = mix(at(from, 0, r), at(out, 0, r), k);
+    } else if (i < 22) {
+      childPos(PAR[i], i, J);
+    }
+  }
+  for (let i = 22; i < NB; i++) {
+    const h = i > 27 ? 5 : i === 22 || i === 26 || i === 27 ? 13 : 9;
+    const m = R_MATS[h];
+    d3.fill(0);
+    for (const [q, w] of [
+      [from, 1 - k],
+      [out, k],
+    ] as const) {
+      for (let r = 0; r < 3; r++) {
+        const x = (at(q, i, r) - at(q, h, r)) * w;
+        for (let c = 0; c < 3; c++) d3[c] += q[h * 12 + r * 4 + c] * x;
+      }
+    }
+    for (let r = 0; r < 3; r++) {
+      P_VECS[i][r] = P_VECS[h][r] + m[r * 3] * d3[0] + m[r * 3 + 1] * d3[1] + m[r * 3 + 2] * d3[2];
+    }
+  }
+  for (let i = 0; i < NB; i++) {
+    const m = R_MATS[i];
+    const j = rest(i);
+    const o = i * 12;
+    for (let r = 0; r < 3; r++) {
+      const x = m[r * 3];
+      const y = m[r * 3 + 1];
+      const z = m[r * 3 + 2];
+      out[o + r * 4] = x;
+      out[o + r * 4 + 1] = y;
+      out[o + r * 4 + 2] = z;
+      out[o + r * 4 + 3] = P_VECS[i][r] - (x * j[0] + y * j[1] + z * j[2]);
+    }
+  }
+}
+
+/** Full two-step stride length (m) at speed `v` (m/s). Phase advance = `speed * dt / stride`. */
 export function stride(v: number, H = 1.75, gait = 1): number {
   return (
     (v > 2.1 ? 0.62 + v * 0.62 : 1.36 * Math.sqrt(Math.max(0.05, v) / 1.32)) *
     (H / 1.75) *
     gait
   );
+}
+
+/**
+ * Style-adjusted stride length (m) combining speed-locked biomechanics with a
+ * 100STYLE clip's measured `stridePerUnitSpeed` (when loaded).
+ */
+export function styleStride(
+  v: number,
+  clip: Pick<GaitCycleEntry, 'stride' | 'refSpeed' | 'stridePerUnitSpeed'> | null | undefined,
+  H = 1.75,
+  gait = 1,
+): number {
+  const base = stride(v, H, gait);
+  if (!clip || clip.refSpeed <= 0.05 || clip.stride <= 0.1) return base;
+  const styleAtV = Math.max(0.35, clip.stridePerUnitSpeed * Math.max(0.15, v)) * (H / 1.75) * gait;
+  return clamp(mix(base, styleAtV, 0.35), base * 0.68, base * 1.32);
 }
 
 /** Solves all 30 skinning bone matrices (3x4 row-major) into `out` (length >= 360). */
@@ -536,24 +989,51 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
   const Lt = distJ(J, 14, 15);
   const Ls = distJ(J, 15, 16);
   const leg = Lt + Ls;
-  const st = run ? 0.36 : 0.615;
+  const sway = s.sway ?? 1;
   const odd = (i: number) => hash1(sd * 1.7 + i) * 2 - 1;
+  const load = (s.R === 'bag' ? 1 : 0) - (s.L === 'bag' ? 1 : 0);
   const idle = 1 - go;
   const shiftPhase = Math.sin(t * 0.13 + sd * 7);
   const shift = shiftPhase > 0 ? 1 : -1;
-  const w0 = shift * smoothstep(-0.35, 0.35, shiftPhase * shift) * idle;
+  const w0 = shift * smoothstep(-0.35, 0.35, shiftPhase * shift) * idle * sway;
+
+  const loco = s.sit > 0 ? null : (s.locoClip ?? null);
+  const idleClip = s.sit > 0 ? null : (s.idleClip ?? null);
+  const hasGait = Boolean(loco || idleClip);
+  const lc = loco?.curves ?? null;
+  const ic = idleClip?.curves ?? null;
+  const iPh = s.idlePh ?? 0;
+  const rightOff = loco ? clamp(loco.rightPhaseOffset || 0.5, 0.45, 0.55) : 0.5;
+  const speedScale = loco ? clamp(v / Math.max(loco.refSpeed, 0.35), 0.55, 1.35) : 1;
+  // Speed-proportional AC oscillation scale: scales arm swing and pelvic/spinal counter-twist
+  // smoothly with walking/running speed while preserving static DC postures (phone, pockets, cane).
+  const ampScale = loco ? clamp(Math.sqrt(Math.max(0.15, v) / Math.max(loco.refSpeed, 0.45)), 0.72, 1.42) : 1;
 
   let hipY = 9;
+  let maxReachHipY = 9;
   let low = 9;
 
   for (let k = 0; k < 2; k++) {
     const sg = k ? 1 : -1;
     const i = k ? 18 : 14;
     const A = J[i + 2];
-    const u = (ph + (k ? 0.5 : 0)) % 1;
+    const st = loco
+      ? clamp(k ? loco.stanceRatioR : loco.stanceRatioL, run ? 0.34 : 0.44, 0.74)
+      : run
+        ? (s.stance ?? 0.36)
+        : 0.615;
+    const u = k ? (((ph - rightOff) % 1) + 1) % 1 : ph;
     const T = footStates[k];
     const reachZ = S * (st / 2 - (run ? 0 : 0.045));
-    const xWalk = A[0] * (run ? 0.55 : mix(1, 0.72, go));
+    const baseXWalk = A[0] * (run ? 0.55 : mix(1, 0.72, go));
+    let xWalk = baseXWalk;
+    if (lc) {
+      const fxCurve = sampleCurve(k ? lc.footXR : lc.footXL, ph) * K;
+      // Keep foot on its own side so legs never cross/clip
+      const safeFx = sg < 0 ? clamp(fxCurve, -0.2 * K, -0.045 * K) : clamp(fxCurve, 0.045 * K, 0.2 * K);
+      xWalk = mix(baseXWalk, safeFx, 0.55);
+    }
+
     let z = 0;
     let y = 0;
     let pitch = 0;
@@ -584,11 +1064,18 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
       low = y + Math.sqrt(Math.max(0.1, (leg * 0.9975) ** 2 - z * z));
     }
 
+    const curveAnkle = lc ? clamp(sampleCurve(k ? lc.ankleFlexR : lc.ankleFlexL, ph), -1.12, 0.42) : 0;
+    const curveLift = lc
+      ? clamp(sampleCurve(k ? lc.footLiftR : lc.footLiftL, ph) * K * mix(1, speedScale, 0.35), 0, run ? 0.3 * K : 0.19 * K)
+      : 0;
+    const curveKnee = lc ? clamp(sampleCurve(k ? lc.kneeFlexR : lc.kneeFlexL, ph), 0.04, 1.85) : 0;
+
     if (u < st) {
-      pitch =
+      const procPitch =
         u < 0.1
           ? land * (1 - smoothstep(0, 0.1, u))
           : off * Math.pow(smoothstep(st * 0.6, st + 0.02, u), 1.25);
+      pitch = lc ? mix(procPitch, clamp(curveAnkle, -1.05, 0.38), 0.52) : procPitch;
       placeAt(u, pitch);
       T.on = 1;
       T.toe = Math.max(0, pitch);
@@ -606,19 +1093,26 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
       const m0 = q * (1 - q) * (1 - q);
       const m1 = q * q * (q - 1);
       z = z0 * h00 + z1 * e + vz * (m0 + m1);
-      y =
-        y0 * (1 - smoothstep(0, 0.8, q)) +
-        y1 * smoothstep(0.2, 1, q) +
+      const baseY = y0 * (1 - smoothstep(0, 0.8, q)) + y1 * smoothstep(0.2, 1, q);
+      const procLift =
         (run ? 0.3 : 0.075 * clamp(v, 0.4, 1.4)) *
           Math.sin(PI * q) *
           (run ? 1 : 1 - q * 0.45) +
         (run ? 0.12 : 0.05 * clamp(v, 0.4, 1.4)) * Math.sin(PI * Math.min(1, q * 1.7));
-      pitch = mix(off, land + 0.12 * Math.sin(PI * q), smoothstep(0, 0.72, q));
+      if (lc) {
+        const env = smoothstep(0, 0.18, q) * (1 - smoothstep(0.82, 1, q));
+        const targetY = Math.max(A[1], A[1] + curveLift);
+        y = mix(baseY, Math.max(baseY + procLift * 0.25, targetY), env);
+      } else {
+        y = baseY + procLift;
+      }
+      const procPitch = mix(off, land + 0.12 * Math.sin(PI * q), smoothstep(0, 0.72, q));
+      pitch = lc ? mix(procPitch, curveAnkle, 0.72) : procPitch;
       T.on = 0;
       T.toe = pitch > 0 ? pitch : pitch * smoothstep(0, 0.3, q);
     }
 
-    const ix = A[0] * mix(1.02, 1.3, hash1(sd + 3));
+    const ix = A[0] * mix(1.02, 1.3, hash1(sd + 3)) + sg * (s.wide ?? 0);
     const iz = sg * (hash1(sd + 5) - 0.5) * 0.13;
     const fr = sg === Math.sign(w0) ? 0 : Math.abs(w0);
     T.x = mix(ix, xWalk, go);
@@ -626,6 +1120,13 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
     T.z = mix(iz + 0.01, z + 0.012, go);
     T.p = pitch * go;
     T.yaw = mix(-sg * (0.12 + fr * 0.12), -sg * (0.075 + 0.055 * odd(11)), go);
+
+    // boris-bikes pose.js skew: align step direction when turning/sidestepping
+    if (s.skew && go > 0) {
+      const qSkew = z * go;
+      T.x -= qSkew * Math.sin(s.skew);
+      T.z += qSkew * (Math.cos(s.skew) - 1);
+    }
 
     if (s.sit > 0) {
       T.x = A[0] * (1.05 + 0.5 * hash1(sd + 2));
@@ -637,13 +1138,24 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
     }
 
     const hx = J[i][0] - T.x;
+    const reachMax = T.y + Math.sqrt(Math.max(0.1, (leg * 0.9975) ** 2 - hx * hx - T.z * T.z));
+    if (T.on || idle > 0.5) {
+      maxReachHipY = Math.min(maxReachHipY, reachMax);
+    }
+
+    // Stance knee flexion from 100STYLE naturally sets effective stance leg length
+    const kneeScale = lc && T.on ? clamp(Math.cos(curveKnee * 0.45), 0.935, 0.9975) : 0.9975;
     const L =
       leg *
       (run
         ? T.on
-          ? 0.955
+          ? Math.min(0.955, kneeScale)
           : 1.1
-        : mix(sg === Math.sign(w0) || !w0 ? 0.9985 : 0.996 - 0.012 * fr, T.on ? 0.9975 : 1.2, go));
+        : mix(
+            sg === Math.sign(w0) || !w0 ? 0.9985 : 0.996 - 0.012 * fr,
+            T.on ? kneeScale : 1.2,
+            go,
+          ));
     hipY = softMin(
       hipY,
       T.y + Math.sqrt(Math.max(0.1, L * L - hx * hx - T.z * T.z)),
@@ -653,56 +1165,169 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
 
   const u2 = ph * TAU;
   const D = clamp(v / 1.35, 0, 1.4) * go;
-  if (low < 9) {
-    hipY = mix(
-      hipY,
-      softMin(
-        hipY,
-        low +
-          0.045 * K * clamp(v / 1.3, 0.3, 1.2) * (1 + 0.2 * odd(12)) * (0.5 - 0.5 * Math.cos(u2 * 2 - 0.55)) -
-          0.003,
-        0.012,
-      ),
+  const drop = J[0][1] - J[14][1];
+  const breathe = Math.sin(t * 1.5 + sd * 9) * 0.006;
+  const heavy = load * 0.045;
+  const ly = clamp(s.look, -1.25, 1.25);
+
+  let spPitchDelta = 0;
+
+  if (hasGait && s.sit <= 0) {
+    // --- 100STYLE 64-sample curve-driven pelvis, spine, and head ---
+    const bobLoco = lc ? sampleCurve(lc.pelvisBob, ph) * K * mix(1, speedScale, 0.35) : 0;
+    const bobIdle = ic ? sampleCurve(ic.pelvisBob, iPh) * K : 0;
+    const offLoco = loco ? clamp(loco.pelvisHeightOffset, -0.075, 0.015) * K : 0;
+    const offIdle = idleClip ? clamp(idleClip.pelvisHeightOffset, -0.05, 0.015) * K : 0;
+    const targetHipY = J[14][1] + mix(offIdle + bobIdle, offLoco + bobLoco, go);
+    // Keep pelvis strictly within planted leg reachability so feet stay glued to the ground
+    const reachCap = maxReachHipY < 8 ? maxReachHipY : hipY;
+    hipY = clamp(
+      softMin(hipY, Math.min(reachCap, targetHipY), run ? 0.025 : 0.014),
+      J[14][1] * 0.8,
+      reachCap,
+    );
+
+    const swayLoco = lc ? clamp(sampleCurve(lc.pelvisSway, ph), -0.055, 0.055) * K : 0;
+    const swayIdle = ic ? clamp(sampleCurve(ic.pelvisSway, iPh), -0.045, 0.045) * K : 0;
+
+    P_VECS[0][0] = J[0][0] + mix(swayIdle + w0 * 0.022, swayLoco, go);
+    P_VECS[0][1] = hipY + drop;
+    P_VECS[0][2] = J[0][2] - 0.01 * go + s.stoop * 0.025;
+
+    const pPitch = clamp(
+      mix(ic ? sampleCurve(ic.pelvisPitch, iPh) : 0, lc ? sampleCurve(lc.pelvisPitch, ph) : 0, go),
+      -0.32,
+      0.26,
+    );
+    const rawPYawLoco = lc ? sampleCurve(lc.pelvisYaw, ph) : 0;
+    const mPYaw = loco?._meanPYaw ?? 0;
+    const pYawLoco = mPYaw + (rawPYawLoco - mPYaw) * ampScale;
+    const pYaw =
+      clamp(mix(ic ? sampleCurve(ic.pelvisYaw, iPh) : 0, pYawLoco, go), -0.34, 0.34) *
+      (1 + 0.22 * odd(13));
+    const pRoll =
+      clamp(
+        mix(ic ? sampleCurve(ic.pelvisRoll, iPh) : 0, lc ? sampleCurve(lc.pelvisRoll, ph) : 0, go),
+        -0.2,
+        0.2,
+      ) *
+        (1 + 0.25 * odd(14)) +
+      w0 * 0.04;
+
+    const rawSpPitch = mix(
+      ic ? sampleCurve(ic.spinePitch, iPh) : 0,
+      lc ? sampleCurve(lc.spinePitch, ph) : 0,
       go,
     );
+    const spPitch = clamp(rawSpPitch, -0.46, 0.22) - (s.lean ?? 0) - s.stoop * 0.32;
+    spPitchDelta = spPitch - rawSpPitch;
+    const rawSYawLoco = lc ? sampleCurve(lc.spineYaw, ph) : 0;
+    const mSYaw = loco?._meanSYaw ?? 0;
+    const sYawLoco = mSYaw + (rawSYawLoco - mSYaw) * ampScale;
+    const spYaw =
+      clamp(mix(ic ? sampleCurve(ic.spineYaw, iPh) : 0, sYawLoco, go), -0.36, 0.36) *
+        (1 + 0.18 * odd(18)) +
+      (s.twist ?? 0);
+    const spRoll =
+      clamp(
+        mix(ic ? sampleCurve(ic.spineRoll, iPh) : 0, lc ? sampleCurve(lc.spineRoll, ph) : 0, go),
+        -0.2,
+        0.2,
+      ) + heavy;
+
+    const hdPitch = clamp(
+      mix(ic ? sampleCurve(ic.headPitch, iPh) : 0, lc ? sampleCurve(lc.headPitch, ph) : 0, go),
+      -0.42,
+      0.28,
+    );
+    const hdYaw = clamp(
+      mix(ic ? sampleCurve(ic.headYaw, iPh) : 0, lc ? sampleCurve(lc.headYaw, ph) : 0, go),
+      -0.38,
+      0.38,
+    );
+    const hdRoll = clamp(
+      mix(ic ? sampleCurve(ic.headRoll, iPh) : 0, lc ? sampleCurve(lc.headRoll, ph) : 0, go),
+      -0.26,
+      0.26,
+    );
+
+    euler3(pPitch, pYaw, pRoll, R_MATS[0]);
+    euler3(mix(pPitch, spPitch, 0.35) + breathe, mix(pYaw, spYaw, 0.35), mix(pRoll, spRoll, 0.35), R_MATS[1]);
+    childPos(0, 1, J);
+    euler3(mix(pPitch, spPitch, 0.7), mix(pYaw, spYaw, 0.7), mix(pRoll, spRoll, 0.7), R_MATS[2]);
+    childPos(1, 2, J);
+    euler3(spPitch - breathe, spYaw, spRoll, R_MATS[3]);
+    childPos(2, 3, J);
+
+    const np = s.nod + Math.sin(t * 0.7 + sd * 5) * 0.01 * idle;
+    euler3(
+      mix(spPitch, hdPitch, 0.48) - np * 0.45,
+      mix(spYaw, hdYaw, 0.48) + ly * 0.42,
+      mix(spRoll, hdRoll, 0.45),
+      R_MATS[4],
+    );
+    childPos(3, 4, J);
+    euler3(
+      hdPitch - np,
+      hdYaw + ly + Math.sin(t * 0.31 + sd * 3) * 0.04 * idle,
+      hdRoll + (s.tilt ?? 0) + Math.sin(t * 0.23 + sd) * 0.015 + odd(15) * 0.02,
+      R_MATS[5],
+    );
+    childPos(4, 5, J);
+  } else {
+    // --- Procedural boris-bikes pose.js fallback (sitting or when 100style.json unavailable) ---
+    if (low < 9) {
+      hipY = mix(
+        hipY,
+        softMin(
+          hipY,
+          low +
+            0.045 *
+              K *
+              clamp(v / 1.3, 0.3, 1.2) *
+              (1 + 0.2 * odd(12)) *
+              (0.5 - 0.5 * Math.cos(u2 * 2 - 0.55)) -
+            0.003,
+          0.012,
+        ),
+        go,
+      );
+    }
+    if (run) {
+      hipY = softMin(hipY, J[14][1] * 0.985, 0.03);
+      hipY += 0.035 * Math.cos((ph - 0.43) * 2 * TAU) * go;
+    }
+
+    P_VECS[0][0] = J[0][0] + -Math.sin(u2 + 0.3) * 0.019 * go + w0 * 0.032;
+    P_VECS[0][1] = (s.sit > 0 ? s.sit + 0.085 * K : hipY) + drop;
+    P_VECS[0][2] = J[0][2] + (s.sit > 0 ? 0.1 * K : -0.012 * go) + s.stoop * 0.03;
+
+    const lean = (s.lean ?? 0) + (run ? 0.13 : 0.025) * go + s.stoop * 0.5;
+    const yawP = -Math.cos(u2 - 0.1) * 0.1 * D * (1 + 0.35 * odd(13));
+    const list = -Math.sin(u2 + 0.1) * 0.058 * D * (1 + 0.5 * odd(14)) + w0 * 0.075;
+
+    euler3(-(lean * 0.25) + (s.sit > 0 ? 0.12 : 0.03), yawP, list, R_MATS[0]);
+    euler3(-lean * 0.5 + breathe, -yawP * 0.4, -list * 0.2, t1);
+    setMat(R_MATS[1], t1);
+    childPos(0, 1, J);
+    euler3(-lean * 0.85, -yawP * 0.7 + (s.twist ?? 0) * 0.4, list * -0.35 + w0 * 0.02 + heavy * 0.6, R_MATS[2]);
+    childPos(1, 2, J);
+    euler3(-lean - s.stoop * 0.45 - breathe, -yawP * 1.25 + (s.twist ?? 0), -list * 0.55 + heavy, R_MATS[3]);
+    childPos(2, 3, J);
+
+    const np = s.nod + s.stoop * 0.2 + Math.sin(t * 0.7 + sd * 5) * 0.012 * idle;
+    euler3(-lean * 0.3 - np * 0.45 - s.stoop * 0.55, ly * 0.42 + (s.twist ?? 0) * 0.5, 0, R_MATS[4]);
+    childPos(3, 4, J);
+    euler3(
+      -np + Math.cos(u2 * 2 - 0.3) * 0.012 * D,
+      ly + Math.sin(t * 0.31 + sd * 3) * 0.06 * idle - yawP * 0.12,
+      (s.tilt ?? 0) + Math.sin(t * 0.23 + sd) * 0.02 + odd(15) * 0.025 - list * 0.15,
+      R_MATS[5],
+    );
+    childPos(4, 5, J);
   }
-  if (run) {
-    hipY = softMin(hipY, J[14][1] * 0.985, 0.03);
-    hipY += 0.035 * Math.cos((ph - 0.43) * 2 * TAU) * go;
-  }
 
-  const drop = J[0][1] - J[14][1];
-  P_VECS[0][0] = J[0][0] + -Math.sin(u2 + 0.3) * 0.019 * go + w0 * 0.032;
-  P_VECS[0][1] = (s.sit > 0 ? s.sit + 0.085 * K : hipY) + drop;
-  P_VECS[0][2] = J[0][2] + (s.sit > 0 ? 0.1 * K : -0.012 * go) + s.stoop * 0.03;
-
-  const lean = (run ? 0.13 : 0.025) * go + s.stoop * 0.5;
-  const breathe = Math.sin(t * 1.5 + sd * 9) * 0.006;
-  const yawP = -Math.cos(u2 - 0.1) * 0.1 * D * (1 + 0.35 * odd(13));
-  const list = -Math.sin(u2 + 0.1) * 0.058 * D * (1 + 0.5 * odd(14)) + w0 * 0.075;
-
-  euler3(-(lean * 0.25) + (s.sit > 0 ? 0.12 : 0.03), yawP, list, R_MATS[0]);
-  euler3(-lean * 0.5 + breathe, -yawP * 0.4, -list * 0.2, t1);
-  setMat(R_MATS[1], t1);
-  childPos(0, 1, J);
-  euler3(-lean * 0.85, -yawP * 0.7, list * -0.35 + w0 * 0.02, R_MATS[2]);
-  childPos(1, 2, J);
-  euler3(-lean - s.stoop * 0.45 - breathe, -yawP * 1.25, -list * 0.55, R_MATS[3]);
-  childPos(2, 3, J);
-
-  const ly = clamp(s.look, -1.25, 1.25);
-  const np = s.nod + s.stoop * 0.2 + Math.sin(t * 0.7 + sd * 5) * 0.012 * idle;
-  euler3(-lean * 0.3 - np * 0.45 - s.stoop * 0.55, ly * 0.42, 0, R_MATS[4]);
-  childPos(3, 4, J);
-  euler3(
-    -np + Math.cos(u2 * 2 - 0.3) * 0.012 * D,
-    ly + Math.sin(t * 0.31 + sd * 3) * 0.06 * idle - yawP * 0.12,
-    Math.sin(t * 0.23 + sd) * 0.02 + odd(15) * 0.025 - list * 0.15,
-    R_MATS[5],
-  );
-  childPos(4, 5, J);
-
-  // Legs
+  // Legs (2-bone analytic IK keeping exact foot planting on ground)
   for (let k = 0; k < 2; k++) {
     const sg = k ? 1 : -1;
     const i = k ? 18 : 14;
@@ -724,7 +1349,7 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
     euler3(T.toe * go, T.yaw, 0, R_MATS[i + 3]);
   }
 
-  // Arms
+  // Arms: 100STYLE anatomical curve driver for free arms + boris-bikes HOLD IK for carried props
   for (let k = 0; k < 2; k++) {
     const sg = k ? 1 : -1;
     const c = k ? 10 : 6;
@@ -742,15 +1367,57 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
           : name
             ? 1
             : s.gest * (hash1(sd + 41 + k) < 0.3 ? 0.15 : 1);
-    if (!hold && own > 0.01) hold = HOLD.talk;
+    if (!hold && own > 0.01 && name !== 'bag') hold = HOLD.talk;
 
-    euler3(0, -sg * sw * 0.05, 0, t1);
+    const useCurveArm = hasGait && s.sit <= 0 && (lc || ic);
+    let shPitch = 0;
+    let shAbd = 0;
+    let elFlex = 0.15;
+    let elInward = 0;
+
+    if (useCurveArm) {
+      const rawShPL = lc ? sampleCurve(k ? lc.shoulderPitchR : lc.shoulderPitchL, ph) : 0;
+      const meanSh = k ? (loco?._meanShR ?? 0) : (loco?._meanShL ?? 0);
+      // Scale AC swing with speed while preserving DC posture (phone-to-ear, pockets, cane)
+      const acSh = clamp((rawShPL - meanSh) * ampScale, -0.78, 0.92);
+      const shPL = meanSh + acSh;
+      const shPI = ic ? sampleCurve(k ? ic.shoulderPitchR : ic.shoulderPitchL, iPh) : shPL;
+      const shAL = lc ? sampleCurve(k ? lc.shoulderAbdR : lc.shoulderAbdL, ph) : 0.08;
+      const shAI = ic ? sampleCurve(k ? ic.shoulderAbdR : ic.shoulderAbdL, iPh) : shAL;
+      const elFL = lc ? sampleCurve(k ? lc.elbowFlexR : lc.elbowFlexL, ph) : 0.15;
+      const elFI = ic ? sampleCurve(k ? ic.elbowFlexR : ic.elbowFlexL, iPh) : elFL;
+      const elIL = lc ? sampleCurve(k ? lc.elbowInwardR : lc.elbowInwardL, ph) : 0;
+      const elII = ic ? sampleCurve(k ? ic.elbowInwardR : ic.elbowInwardL, iPh) : elIL;
+
+      const armVar = 1 + 0.12 * odd(16 + k);
+      shPitch = mix(shPI, shPL, go) * (elFL > 1.7 ? 1 : armVar);
+      shAbd = mix(shAI, shAL, go) + 0.03 * odd(20 + k);
+      elFlex = mix(elFI, elFL, go);
+      elInward = mix(elII, elIL, go);
+
+      // Keep world-hanging arms invariant when damping extreme spine stoop (e.g. Old)
+      shPitch -= spPitchDelta * (elFlex > 1.8 ? 0.15 : 0.85);
+      if (name === 'bag') {
+        shPitch *= 0.3;
+        elFlex *= 0.25;
+      }
+      euler3(shPitch * 0.06, -sg * shPitch * 0.05, name === 'bag' ? -sg * 0.05 : 0, t1);
+    } else {
+      euler3(0, -sg * sw * 0.05, name === 'bag' ? -sg * 0.05 : 0, t1);
+    }
+
     mul3(R_MATS[3], t1, R_MATS[c]);
     childPos(3, c, J);
     childPos(c, a, J);
 
     const part = !!hold && own < 0.99;
-    if (!hold || part) looseArm(J, k, a, f, h, sw, run, go, idle, sd);
+    if (!hold || part) {
+      if (useCurveArm) {
+        curveArm(J, k, a, f, h, shPitch, shAbd, elFlex, elInward, run, name === 'bag');
+      } else {
+        looseArm(J, k, a, f, h, sw, run, name === 'bag', go, idle, sd);
+      }
+    }
     if (part) {
       setMat(K1, R_MATS[a]);
       setMat(K2, R_MATS[f]);
@@ -840,7 +1507,7 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
     }
   }
 
-  // Held prop anchor bones (22 right hand, 23 left hand)
+  // Held prop anchor bones (22 right hand, 23 left hand) — ported from boris-bikes pose.js
   for (let k = 0; k < 2; k++) {
     const h = k ? 9 : 13;
     const name = k ? s.L : s.R;
@@ -856,9 +1523,21 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
     q[0] = p[0] + m[0] * ax + m[1] * ay + m[2] * az;
     q[1] = p[1] + m[3] * ax + m[4] * ay + m[5] * az;
     q[2] = p[2] + m[6] * ax + m[7] * ay + m[8] * az;
-    if (name === 'phone') setMat(R_MATS[22 + k], m);
-    else if (name === 'coffee') euler3(s.sip * 0.75, 0, 0, R_MATS[22 + k]);
-    else euler3(0, 0, 0, R_MATS[22 + k]);
+    if (name === 'phone' || name === 'call') {
+      setMat(R_MATS[22 + k], m);
+    } else if (name === 'umbrella') {
+      euler3(0.1 + (s.lean ?? 0), 0, sg * -0.12 + 0.02 * Math.sin(t), R_MATS[22 + k]);
+    } else if (name === 'coffee') {
+      euler3(s.sip * 0.75, 0, 0, R_MATS[22 + k]);
+    } else if (name === 'stick' || (!k && loco?.gripR === 'stick')) {
+      const fz = 0.11 + 0.2 * go * Math.cos(u2 - 0.2);
+      euler3(fz * -0.55, 0, 0, R_MATS[22 + k]);
+    } else if (name === 'bag') {
+      const swBag = (k ? 1 : -1) * Math.cos(u2 - 0.5) * D;
+      euler3(-swBag * 0.1, 0, 0.02 * Math.sin(u2), R_MATS[22 + k]);
+    } else {
+      euler3(0, 0, 0, R_MATS[22 + k]);
+    }
   }
 
   // Fingers (24..25 left, 26..27 right)
@@ -866,7 +1545,8 @@ function solvePose(b: BodyData, s: PoseParams, out: Float32Array): void {
     const h = k ? 13 : 9;
     const a = 24 + k * 2;
     const F = b.fing?.[k];
-    const name = k ? s.R : s.L;
+    const clipGrip = k ? (loco?.gripR ?? idleClip?.gripR) : (loco?.gripL ?? idleClip?.gripL);
+    const name = (k ? s.R : s.L) ?? clipGrip ?? null;
     if (!F) {
       setMat(R_MATS[a], R_MATS[h]);
       setMat(R_MATS[a + 1], R_MATS[h]);
@@ -1254,6 +1934,7 @@ export class MakeHumanCrowd {
   private readonly entryList: BodyEntry[] = [];
   private readonly identityMat = new THREE.Matrix4();
   private weaveTex: THREE.DataTexture | null = null;
+  private gaitLib: GaitLibraryJson | null = null;
   private underMesh: THREE.InstancedMesh | null = null;
   private underGeo: THREE.BufferGeometry | null = null;
   private underMat: THREE.MeshBasicMaterial | null = null;
@@ -1269,6 +1950,11 @@ export class MakeHumanCrowd {
 
   get isReady(): boolean {
     return this._ready;
+  }
+
+  /** True once `public/data/gaits/100style.json` has loaded cleanly. */
+  get hasGaitLibrary(): boolean {
+    return this.gaitLib !== null;
   }
 
   /**
@@ -1315,6 +2001,27 @@ export class MakeHumanCrowd {
     return this.loadPromise;
   }
 
+  private async loadGaitLibrary(): Promise<GaitLibraryJson | null> {
+    if (typeof fetch !== 'function') return null;
+    try {
+      const resp = await fetch(GAITS_URL);
+      if (!resp.ok) return null;
+      const json = (await resp.json()) as GaitLibraryJson;
+      if (!json || typeof json !== 'object' || !json.gaits || !json.idles) return null;
+      for (const clip of Object.values(json.gaits)) {
+        if (clip && clip.curves) {
+          clip._meanShL = meanOf(clip.curves.shoulderPitchL);
+          clip._meanShR = meanOf(clip.curves.shoulderPitchR);
+          clip._meanPYaw = meanOf(clip.curves.pelvisYaw);
+          clip._meanSYaw = meanOf(clip.curves.spineYaw);
+        }
+      }
+      return json;
+    } catch {
+      return null;
+    }
+  }
+
   private async loadAllBodies(): Promise<void> {
     try {
       await MeshoptDecoder.ready;
@@ -1326,7 +2033,10 @@ export class MakeHumanCrowd {
     this.weaveTex = createWeaveTexture();
     this.initContactShadows();
 
-    const results = await Promise.allSettled(BODY_IDS.map((id) => this.loadSingleBody(id)));
+    const [gaitLib, results] = await Promise.all([
+      this.loadGaitLibrary(),
+      Promise.allSettled(BODY_IDS.map((id) => this.loadSingleBody(id))),
+    ]);
     if (this.disposed) {
       for (const r of results) {
         if (r.status === 'fulfilled' && r.value) {
@@ -1335,6 +2045,8 @@ export class MakeHumanCrowd {
       }
       return;
     }
+
+    this.gaitLib = gaitLib;
 
     for (const r of results) {
       if (r.status === 'fulfilled' && r.value) {
@@ -1717,6 +2429,7 @@ diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
     if (!entry) return false;
 
     const body = entry.data;
+    const cast = CAST_BY_ID.get(body.id);
     const scale = spec.scale ?? 1;
     const wide = 0.94 + hash2(spec.seed, 17) * 0.12;
     const speed = Math.max(0, spec.speedMs);
@@ -1728,25 +2441,49 @@ diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
     const waving = !!spec.waving;
     const hasPhone = !!spec.hasPhone;
     const hasCup = !!spec.hasCup;
+    const hasLeash = !!spec.hasLeash;
+    const hasBag = !!spec.hasBag;
+    const hasStick = !!spec.hasStick;
     const sip = hasCup ? clamp(spec.sip ?? 0, 0, 1) : 0;
+
+    // Resolve 100STYLE locomotion + matching idle clip when library is loaded
+    const styleKey = resolveGaitStyle(body.id, cast, spec);
+    const handsBusy = hasCup || hasLeash || waving || hasBag;
+    const idleKey = resolveIdleStyle(styleKey, spec.seed, handsBusy, hasPhone);
+    const locoClip = !sitting && this.gaitLib ? (this.gaitLib.gaits[styleKey] ?? this.gaitLib.gaits.neutral ?? null) : null;
+    const idleClip = !sitting && this.gaitLib ? (this.gaitLib.idles[idleKey] ?? this.gaitLib.idles.neutral ?? null) : null;
+    const idleDur = idleClip && idleClip.duration > 0.5 ? idleClip.duration : 8.0;
+    const idlePh = ((this.frameTime / idleDur + hash1(spec.seed * 3.17)) % 1 + 1) % 1;
 
     let leftArm: string | null = null;
     let rightArm: string | null = null;
     if (hasCup) leftArm = 'coffee';
     else if (sitting) leftArm = 'lap';
-    else if (go < 0.25 && hash2(spec.seed, 61) < 0.22) leftArm = 'pocket';
+    else if (hasBag) leftArm = 'bag';
+    else if (!idleClip && go < 0.25 && hash2(spec.seed, 61) < 0.22) leftArm = 'pocket';
 
     if (waving) rightArm = 'wave';
-    else if (hasPhone) rightArm = 'phone';
-    else if (spec.hasLeash) rightArm = 'leash';
+    else if (hasStick) rightArm = 'stick';
+    else if (hasPhone) rightArm = locoClip || idleClip ? null : 'phone';
+    else if (hasLeash) rightArm = 'leash';
     else if (sitting) rightArm = 'lap';
-    else if (go < 0.25 && hash2(spec.seed, 67) < 0.22) rightArm = 'pocket';
+    else if (!idleClip && go < 0.25 && hash2(spec.seed, 67) < 0.22) rightArm = 'pocket';
 
-    const nod = spec.nod !== undefined ? spec.nod : hasPhone && !waving ? 0.28 : 0;
+    const usingPhoneCurve = hasPhone && !sitting && Boolean(locoClip || idleClip);
+    const nod =
+      spec.nod !== undefined ? spec.nod : hasPhone && !waving && !usingPhoneCurve ? 0.28 : 0;
     const look = clamp(spec.lookYaw ?? 0, -1.25, 1.25);
     const eye = clamp((spec.lookYaw ?? 0) - look, -0.45, 0.45);
+    const eyeUp = hasPhone && !usingPhoneCurve ? -0.22 : 0;
     const gest =
-      !waving && !hasPhone && !hasCup && go < 0.3 && hash2(spec.seed, 73) < 0.3
+      !waving &&
+      !hasPhone &&
+      !hasCup &&
+      !hasStick &&
+      styleKey !== 'handsInPockets' &&
+      styleKey !== 'onPhoneRight' &&
+      go < 0.3 &&
+      hash2(spec.seed, 73) < 0.28
         ? 0.5 + 0.5 * Math.sin(this.frameTime * 0.7 + spec.seed)
         : 0;
 
@@ -1770,11 +2507,15 @@ diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
         look,
         nod,
         eye,
-        eyeUp: hasPhone ? -0.22 : 0,
+        eyeUp,
         gest,
         up: hasPhone ? 1 : 0,
         sit: sitting ? 0.45 : 0,
         stoop: body.stoop,
+        skew: spec.skew,
+        locoClip,
+        idleClip,
+        idlePh,
       },
       boneSlice,
     );
@@ -1929,6 +2670,7 @@ diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
 
     this.weaveTex?.dispose();
     this.weaveTex = null;
+    this.gaitLib = null;
     this.bonesTex.dispose();
   }
 }
