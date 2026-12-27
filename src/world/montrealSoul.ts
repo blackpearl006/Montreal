@@ -173,25 +173,32 @@ const REAL_NIGHT_LINES: [string, string][] = [
 ];
 
 /**
- * 10 subtle park-only Montreal squirrel spots (Mount Royal, Parc Jeanne-Mance & Lachine Canal grass —
- * zero downtown sidewalk squirrels).
+ * 15 park-only Montreal squirrel spots (Mount Royal, McGill Lower Field, Parc Jeanne-Mance,
+ * Parc La Fontaine & Lachine Canal emerald banks — zero downtown sidewalk squirrels).
  */
 export const SQUIRREL_SPOTS: readonly SquirrelSpotDef[] = [
-  // Lachine Canal emerald banks
-  { x: 710.6, z: 1686.0, morph: 'grey', hasBagel: true, scale: 1.56, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
-  { x: 724.0, z: 1677.3, morph: 'black', hasBagel: false, scale: 1.5, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
-  { x: 576.0, z: 1780.0, morph: 'black', hasBagel: false, scale: 1.5, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.9 },
-  { x: 476.7, z: 1856.1, morph: 'black', hasBagel: false, scale: 1.5, surface: 'park', yOffset: 0.06, scamperRadius: 0.9 },
+  // Lachine Canal emerald banks (right on the emerald grass strip beside the bike path!)
+  { x: 704.2, z: 1694.8, morph: 'grey', hasBagel: true, scale: 1.62, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.65 },
+  { x: 710.6, z: 1686.0, morph: 'grey', hasBagel: true, scale: 1.58, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
+  { x: 724.0, z: 1677.3, morph: 'black', hasBagel: false, scale: 1.52, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
+  { x: 576.0, z: 1780.0, morph: 'black', hasBagel: false, scale: 1.52, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.9 },
+  { x: 476.7, z: 1856.1, morph: 'black', hasBagel: false, scale: 1.52, surface: 'park', yOffset: 0.06, scamperRadius: 0.9 },
 
-  // Mount Royal Chemin Olmsted & Belvédère Kondiaronk park edges
-  { x: -1122.9, z: -903.6, morph: 'grey', hasBagel: true, scale: 1.56, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
-  { x: -1141.1, z: -907.4, morph: 'black', hasBagel: false, scale: 1.5, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
-  { x: -1495.0, z: 173.0, morph: 'grey', hasBagel: false, scale: 1.54, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
+  // Mount Royal Chemin Olmsted & Belvédère Kondiaronk park edges (including foreground bagel duo!)
+  { x: -1099.5, z: -869.0, morph: 'grey', hasBagel: true, scale: 1.62, surface: 'park', yOffset: 0.06, scamperRadius: 0.7 },
+  { x: -1094.2, z: -867.8, morph: 'black', hasBagel: false, scale: 1.56, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
+  { x: -1122.9, z: -903.6, morph: 'grey', hasBagel: true, scale: 1.58, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
+  { x: -1141.1, z: -907.4, morph: 'black', hasBagel: false, scale: 1.52, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
+  { x: -1495.0, z: 173.0, morph: 'grey', hasBagel: false, scale: 1.56, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
+
+  // Iconic bold McGill University Lower Field campus squirrels (on the lawns past Roddick Gates!)
+  { x: -545.5, z: 126.5, morph: 'grey', hasBagel: true, scale: 1.62, surface: 'park', yOffset: 0.06, scamperRadius: 0.75 },
+  { x: -543.0, z: 112.5, morph: 'black', hasBagel: false, scale: 1.56, surface: 'park', yOffset: 0.06, scamperRadius: 0.85 },
 
   // Parc Jeanne-Mance & Parc La Fontaine
-  { x: -1420.0, z: -1095.0, morph: 'grey', hasBagel: true, scale: 1.54, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
-  { x: -1465.0, z: -1125.0, morph: 'black', hasBagel: false, scale: 1.5, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
-  { x: -190.0, z: -2380.0, morph: 'black', hasBagel: true, scale: 1.54, surface: 'park', yOffset: 0.06, scamperRadius: 1.2 },
+  { x: -1420.0, z: -1095.0, morph: 'grey', hasBagel: true, scale: 1.56, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
+  { x: -1465.0, z: -1125.0, morph: 'black', hasBagel: false, scale: 1.52, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
+  { x: -190.0, z: -2380.0, morph: 'black', hasBagel: true, scale: 1.56, surface: 'park', yOffset: 0.06, scamperRadius: 1.2 },
 ];
 
 /**
@@ -396,155 +403,685 @@ function makeColoredPart(
   return { geo, color };
 }
 
+/**
+ * Sculpted chonky Montréal squirrel builder (Eastern Grey & Montréal Black morphs).
+ * Organic Catmull-Rom lofted coat, alpha-cutout fur-fringe fins, cupped pointed ears,
+ * glossy eyes, tucked paws, and double-joint S-curve bushy tail adapted from
+ * boris-bikes (MIT, `src/models/squirrel.js` & `src/models/red_fox.js`), oriented +Z forward
+ * and tailored for chonky Montréal park squirrels clutching wood-fired sesame bagels.
+ */
+const SQ_CM = 0.0132;
+const SQ_SHOULDER_PIVOT: readonly [number, number, number] = [0, 12.6 * SQ_CM, 0.6 * SQ_CM];
+const SQ_NECK_PIVOT: readonly [number, number, number] = [0, 16.0 * SQ_CM, 2.1 * SQ_CM];
+const SQ_TAIL_BASE_PIVOT: readonly [number, number, number] = [0, 2.2 * SQ_CM, -5.2 * SQ_CM];
+
+const SQ_TAIL_CURVE: readonly [number, number, number, number, number][] = [
+  [0, 1.9, -4.2, 1.05, 1.05],
+  [0, 2.1, -7.0, 1.55, 1.45],
+  [0, 4.7, -9.5, 1.82, 1.66],
+  [0, 8.6, -9.9, 1.98, 1.78],
+  [0, 12.6, -9.0, 2.02, 1.82],
+  [0, 16.6, -8.5, 1.96, 1.76],
+  [0, 19.9, -9.6, 1.86, 1.65],
+  [0, 21.8, -12.0, 1.6, 1.4],
+  [0, 21.4, -14.7, 1.15, 0.98],
+  [0, 19.6, -16.2, 0, 0],
+];
+const SQ_TAIL_CUT = 0.56;
+
+function sqHash(a: number, b: number): number {
+  const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+function sqClamp(x: number, lo: number, hi: number): number {
+  return x < lo ? lo : x > hi ? hi : x;
+}
+
+function sqSmoothstep(a: number, b: number, x: number): number {
+  const t = sqClamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function sqSpline(
+  pts: readonly [number, number, number, number, number][],
+  t: number,
+): [number, number, number, number, number] {
+  const n = pts.length - 1;
+  const q = sqClamp(t, 0, 1) * n;
+  const i = Math.min(n - 1, Math.floor(q));
+  const f = q - i;
+  const a = pts[Math.max(0, i - 1)];
+  const b = pts[i];
+  const c = pts[i + 1];
+  const d = pts[Math.min(n, i + 2)];
+  const out: number[] = [0, 0, 0, 0, 0];
+  for (let j = 0; j < 5; j++) {
+    out[j] =
+      0.5 *
+      (2 * b[j] +
+        (c[j] - a[j]) * f +
+        (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * f * f +
+        (3 * b[j] - a[j] - 3 * c[j] + d[j]) * f * f * f);
+  }
+  return out as [number, number, number, number, number];
+}
+
+const SQ_TAIL_TIP_WORLD = sqSpline(SQ_TAIL_CURVE, SQ_TAIL_CUT);
+const SQ_TAIL_TIP_REL_PIVOT: readonly [number, number, number] = [
+  (SQ_TAIL_TIP_WORLD[0] - 0) * SQ_CM,
+  (SQ_TAIL_TIP_WORLD[1] - 2.2) * SQ_CM,
+  (SQ_TAIL_TIP_WORLD[2] - -5.2) * SQ_CM,
+];
+
+function createSquirrelFurTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array([220, 215, 208, 255]);
+    const fallback = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+    fallback.colorSpace = THREE.SRGBColorSpace;
+    fallback.needsUpdate = true;
+    return fallback;
+  }
+  const W = 512;
+  const H = 512;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const x = c.getContext('2d')!;
+  const Y = (v: number) => (1 - v) * H;
+  const gCol = (l: number, a = 1) =>
+    `rgba(${(l * 255) | 0},${(l * 250) | 0},${(l * 243) | 0},${a})`;
+
+  // Top half (v > 0.5): transparent background for alpha-cutout fur plume; bottom half: solid coat
+  x.fillStyle = gCol(0.8, 0.05);
+  x.fillRect(0, 0, W, H);
+  x.fillStyle = gCol(0.82);
+  x.fillRect(0, Y(0.53), W, H);
+
+  const hair = (u: number, v: number, du: number, dv: number, w: number, l0: number, l1: number, l2: number) => {
+    for (const o of [-W, 0, W]) {
+      const X = u * W + o;
+      const X2 = X + du * W;
+      const y = Y(v);
+      const y2 = Y(v + dv);
+      if (Math.max(X, X2) < 0 || Math.min(X, X2) > W) continue;
+      const L = Math.hypot(X2 - X, y2 - y) || 1;
+      const nx = (-(y2 - y) / L) * w;
+      const ny = ((X2 - X) / L) * w;
+      const G = x.createLinearGradient(X, y, X2, y2);
+      G.addColorStop(0, gCol(l0));
+      G.addColorStop(0.55, gCol(l1));
+      G.addColorStop(1, gCol(l2));
+      x.fillStyle = G;
+      x.beginPath();
+      x.moveTo(X - nx, y - ny);
+      x.quadraticCurveTo(X + (X2 - X) * 0.5 - nx, y + (y2 - y) * 0.42 - ny, X2, y2);
+      x.quadraticCurveTo(X + (X2 - X) * 0.5 + nx, y + (y2 - y) * 0.42 + ny, X + nx, y + ny);
+      x.fill();
+    }
+  };
+
+  x.save();
+  x.beginPath();
+  x.rect(0, Y(0.52), W, H);
+  x.clip();
+  for (let i = 0; i < 4200; i++) {
+    const l = 0.74 + sqHash(i, 3) * 0.3;
+    hair(
+      sqHash(i, 1),
+      sqHash(i, 2) * 0.54 - 0.01,
+      0.07 + sqHash(i, 4) * 0.08,
+      (sqHash(i, 5) - 0.5) * 0.026,
+      1 + sqHash(i, 6) * 0.9,
+      l * 0.8,
+      l * 0.9,
+      Math.min(1, l * 1.05),
+    );
+  }
+  x.restore();
+
+  for (let i = 0; i < 1500; i++) {
+    const q = sqHash(i, 11);
+    const n = i / 1500;
+    const len = 0.47 - n * 0.3 + (q - 0.5) * 0.06;
+    hair(
+      sqHash(i, 12),
+      0.5 + n * 0.06,
+      0.07 + sqHash(i, 13) * 0.1,
+      len,
+      3.2 - n,
+      0.72 + q * 0.1,
+      n < 0.6 ? 0.42 + q * 0.2 : 0.6 + q * 0.3,
+      0.97,
+    );
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function createSquirrelFurMaterial(furTex: THREE.Texture, roughness: number, key: string): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    map: furTex,
+    bumpMap: furTex,
+    bumpScale: 0.008,
+    vertexColors: true,
+    roughness,
+    metalness: roughness < 0.85 ? 0.05 : 0.01,
+    alphaTest: 0.4,
+    side: THREE.DoubleSide,
+  });
+  mat.customProgramCacheKey = () => key;
+  // Single-sheet fur fins keep coat normal on both faces and softly fade when viewed edge-on
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <normal_fragment_begin>',
+        THREE.ShaderChunk.normal_fragment_begin.replace('gl_FrontFacing ? 1.0 : - 1.0', '1.0'),
+      )
+      .replace(
+        '#include <alphatest_fragment>',
+        `if (vMapUv.y > 0.505) {
+  vec3 fn = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+  diffuseColor.a *= smoothstep(0.05, 0.32, abs(dot(fn, normalize(vViewPosition))));
+}
+#include <alphatest_fragment>`,
+      );
+  };
+  return mat;
+}
+
+interface SquirrelCoatBuilder {
+  loft: (
+    rows: readonly [number, number, number, number, number][],
+    n: number,
+    seg: number,
+    colorFn: (p: THREE.Vector3, a: number, t: number) => THREE.Color,
+    opts?: {
+      fins?: number;
+      h?: number | ((t: number) => number);
+      tip?: (p: THREE.Vector3, a: number, t: number, c: THREE.Color) => THREE.Color;
+      uu?: number;
+      a0?: number;
+      flow?: number;
+      lean?: number;
+      finScale?: (a: number, t: number) => number;
+    },
+  ) => SquirrelCoatBuilder;
+  addSolidMesh: (geo: THREE.BufferGeometry, color: number) => SquirrelCoatBuilder;
+  done: (pivotCm?: readonly [number, number, number]) => THREE.BufferGeometry;
+}
+
+function makeSquirrelCoatBuilder(): SquirrelCoatBuilder {
+  const P: number[] = [];
+  const N: number[] = [];
+  const C: number[] = [];
+  const T: number[] = [];
+  const X = new THREE.Vector3(1, 0, 0);
+
+  const push = (p: THREE.Vector3, n: THREE.Vector3, c: THREE.Color, u: number, v: number) => {
+    P.push(p.x, p.y, p.z);
+    N.push(n.x, n.y, n.z);
+    C.push(c.r, c.g, c.b);
+    T.push(u, v);
+  };
+
+  const builder: SquirrelCoatBuilder = {
+    loft(rows, n, seg, colorFn, opts = {}) {
+      const fins = opts.fins ?? 0;
+      const hOpt = opts.h ?? 0.8;
+      const tipFn = opts.tip ?? null;
+      const uu = opts.uu ?? 7;
+      const a0 = opts.a0 ?? 0;
+      const flow = opts.flow ?? 0.35;
+      const lean = opts.lean ?? 0;
+      const finScale = opts.finScale ?? null;
+
+      const R = Array.from({ length: n }, (_, i) => sqSpline(rows, i / (n - 1)));
+      const at = R.map((r) => new THREE.Vector3(r[0], r[1], r[2]));
+      const F = R.map((_r, i) => {
+        const t = at[Math.min(n - 1, i + 1)].clone().sub(at[Math.max(0, i - 1)]).normalize();
+        const sx = X.clone().addScaledVector(t, -t.x).normalize();
+        // Flip cross product order vs -Z squirrel so +Z forward keeps outward normals & front belly alignment!
+        const sy = sx.clone().cross(t).normalize();
+        return { t, sx, sy };
+      });
+      let sAcc = 0;
+      const U = at.map((p, i) => {
+        if (i > 0) sAcc += p.distanceTo(at[i - 1]);
+        return sAcc / uu;
+      });
+      const pt = (i: number, a: number) =>
+        at[i]
+          .clone()
+          .addScaledVector(F[i].sx, Math.cos(a) * Math.max(0.001, R[i][3]))
+          .addScaledVector(F[i].sy, Math.sin(a) * Math.max(0.001, R[i][4]));
+      const nor = (i: number, a: number) => {
+        const q = pt(i, a + 0.05).sub(pt(i, a - 0.05));
+        const l = pt(Math.min(n - 1, i + 1), a).sub(pt(Math.max(0, i - 1), a));
+        const m = l.normalize().cross(q.normalize());
+        if (i === 0) m.addScaledVector(F[0].t, -1.5);
+        if (i === n - 1) m.addScaledVector(F[i].t, 1.5);
+        return m.normalize();
+      };
+      const vert = (i: number, j: number): [THREE.Vector3, THREE.Vector3, THREE.Color, number, number] => {
+        const a = (j / seg) * Math.PI * 2;
+        const p = pt(i, a);
+        const q = Math.abs((((j / seg) * 2 + 1.5) % 2) - 1);
+        return [p, nor(i, a), colorFn(p, a, i / (n - 1)), U[i], 0.03 + q * 0.43];
+      };
+
+      for (let i = 0; i < n - 1; i++) {
+        for (let j = 0; j < seg; j++) {
+          const a = vert(i, j);
+          const b = vert(i, j + 1);
+          const c = vert(i + 1, j);
+          const d = vert(i + 1, j + 1);
+          if (i > 0 || R[0][3] > 0.1) {
+            push(...a);
+            push(...c);
+            push(...b);
+          }
+          if (i < n - 2 || R[n - 1][3] > 0.1) {
+            push(...b);
+            push(...c);
+            push(...d);
+          }
+        }
+      }
+
+      for (let f = 0; f < fins; f++) {
+        const a = a0 + (f / fins) * Math.PI * 2;
+        const edge = (i: number) => {
+          const nn = nor(i, a);
+          const p = pt(i, a);
+          const c = colorFn(p, a, i / (n - 1));
+          const t = i / (n - 1);
+          const baseH = typeof hOpt === 'function' ? hOpt(t) : hOpt * Math.min(1, 2.2 * Math.sin(Math.PI * t));
+          const hh = baseH * (finScale ? finScale(a, t) : 1);
+          const r = p.clone().addScaledVector(nn, -0.12);
+          const o = p
+            .clone()
+            .addScaledVector(nn, hh * (1 - lean * 0.35 * Math.abs(Math.sin(a))))
+            .addScaledVector(F[i].sx, lean * hh * Math.sin(a) * Math.sin(a) * Math.sign(Math.cos(a)))
+            .addScaledVector(F[i].t, hh * flow);
+          if (o.y < 0.12) {
+            o.lerp(r, sqClamp((0.12 - o.y) / Math.max(0.01, r.y - o.y), 0, 1));
+          }
+          const tipC = tipFn ? tipFn(p, a, t, c) : c;
+          return [
+            [r, nn, c, U[i] + f * 0.37, 0.515] as [THREE.Vector3, THREE.Vector3, THREE.Color, number, number],
+            [o, nn, tipC, U[i] + f * 0.37, 0.985] as [THREE.Vector3, THREE.Vector3, THREE.Color, number, number],
+          ];
+        };
+        for (let i = 0; i < n - 1; i++) {
+          const [a1, b1] = edge(i);
+          const [a2, b2] = edge(i + 1);
+          for (const q of [a1, b1, a2, b1, b2, a2]) push(...q);
+        }
+      }
+      return builder;
+    },
+    addSolidMesh(rawGeo, colorHex) {
+      const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo;
+      if (g !== rawGeo) rawGeo.dispose();
+      if (!g.attributes.normal) g.computeVertexNormals();
+      const pos = g.attributes.position as THREE.BufferAttribute;
+      const nor = g.attributes.normal as THREE.BufferAttribute;
+      const c = new THREE.Color(colorHex);
+      for (let i = 0; i < pos.count; i++) {
+        P.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+        N.push(nor.getX(i), nor.getY(i), nor.getZ(i));
+        C.push(c.r, c.g, c.b);
+        // Solid opaque coat region of fur texture
+        T.push(0.25, 0.22);
+      }
+      g.dispose();
+      return builder;
+    },
+    done(pivotCm = [0, 0, 0]) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(T, 2));
+      g.translate(-pivotCm[0], -pivotCm[1], -pivotCm[2]);
+      g.scale(SQ_CM, SQ_CM, SQ_CM);
+      g.computeBoundingSphere();
+      return g;
+    },
+  };
+  return builder;
+}
+
+function makeSquirrelRodCm(
+  a: [number, number, number],
+  b: [number, number, number],
+  r1: number,
+  r2: number,
+  seg = 4,
+): THREE.BufferGeometry {
+  const A = new THREE.Vector3(...a);
+  const B = new THREE.Vector3(...b);
+  const d = B.clone().sub(A);
+  const g = new THREE.CylinderGeometry(r2, r1, d.length(), seg);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize()));
+  const mid = A.add(B).multiplyScalar(0.5);
+  g.translate(mid.x, mid.y, mid.z);
+  return g;
+}
+
+function buildSquirrelEyeNoseGeometry(): THREE.BufferGeometry {
+  // Glossy dark eyes + crisp white specular catchlight dots + wet nose, pivoted at SQ_NECK_PIVOT
+  const C: readonly [number, number, number] = [0, 18.8, 4.1];
+  const NK: readonly [number, number, number] = [0, 16.0, 2.1];
+  const parts: Array<{ geo: THREE.BufferGeometry; color: number }> = [];
+
+  for (const s of [-1, 1]) {
+    parts.push(
+      makeColoredPart(new THREE.SphereGeometry(0.86, 10, 7), 0x070505, {
+        pos: [C[0] + s * 2.0, C[1] + 0.58, C[2] + 1.82],
+      }),
+      makeColoredPart(new THREE.SphereGeometry(0.18, 6, 5), 0xffffff, {
+        pos: [C[0] + s * 2.52, C[1] + 1.0, C[2] + 2.38],
+      }),
+    );
+  }
+  // Glossy cute nose + philtrum crease
+  parts.push(
+    makeColoredPart(new THREE.SphereGeometry(0.52, 8, 6), 0x523634, {
+      scale: [1.12, 0.82, 0.84],
+      pos: [C[0], C[1] - 0.66, C[2] + 4.6],
+    }),
+  );
+  const g = mergeColoredGeometries(parts);
+  g.translate(-NK[0], -NK[1], -NK[2]);
+  g.scale(SQ_CM, SQ_CM, SQ_CM);
+  g.computeBoundingSphere();
+  return g;
+}
+
 function buildSquirrelSubAssemblies(morph: 'grey' | 'black'): {
   bodyGeo: THREE.BufferGeometry;
+  armsGeo: THREE.BufferGeometry;
   headGeo: THREE.BufferGeometry;
-  tailGeo: THREE.BufferGeometry;
+  tailBaseGeo: THREE.BufferGeometry;
+  tailTipGeo: THREE.BufferGeometry;
 } {
   const isGrey = morph === 'grey';
-  const fur = isGrey ? 0x8f6f56 : 0x16171a;
-  const backSaddle = isGrey ? 0x72543e : 0x24262b;
-  const belly = isGrey ? 0xfff4df : 0xeae0cc;
-  const cheek = isGrey ? 0xb59578 : 0x2a2c32;
-  const tailRootCol = isGrey ? 0x5c4534 : 0x141518;
-  const tailMidCol = isGrey ? 0x8c6b52 : 0x282b31;
-  const tailCrestCol = isGrey ? 0xefe3ce : 0x9096a0;
-  const tailTipCol = isGrey ? 0xfbf4e6 : 0xd4d8de;
-  const pinkNose = 0xf495a4;
-  const pinkEar = 0xf29ca8;
-  const eyeCol = 0x0a0b0e;
-  const catchlightCol = 0xffffff;
+  const col = (h: number) => new THREE.Color(h);
+  const GREY = isGrey ? col(0xbab5ac) : col(0x2e2c32);
+  const BACK = isGrey ? col(0x9e8c77) : col(0x1f1d22);
+  const RUST = isGrey ? col(0xc08d60) : col(0x45352c);
+  const WHITE = isGrey ? col(0xfffdf6).multiplyScalar(1.24) : col(0x4a4750);
+  const DARK = isGrey ? col(0x5e564e) : col(0x18171b);
+  const SILVER = isGrey ? col(0xf5f1e8) : col(0x888d98);
+  const pawCol = isGrey ? 0xa28c78 : 0x322f36;
+  const clawCol = 0x241e1b;
+  const eyeRingCol = isGrey ? 0xc2b39a : 0x3b383e;
+  const whiskerCol = 0x1a1512;
+  const mixC = (a: THREE.Color, b: THREE.Color, t: number) => a.clone().lerp(b, sqClamp(t, 0, 1));
+  const SIDES = [-1, 1] as const;
 
-  // 1. Plump Body Sub-Assembly (pivot at ground center (0, 0, 0))
-  const bodyGeo = mergeColoredGeometries([
-    // Left & right chubby hind feet (bottoms sit cleanly at y = 0.000)
-    makeColoredPart(new THREE.SphereGeometry(0.048, 6, 5), fur, {
-      scale: [0.88, 0.48, 1.48],
-      pos: [-0.084, 0.023, 0.045],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.048, 6, 5), fur, {
-      scale: [0.88, 0.48, 1.48],
-      pos: [0.084, 0.023, 0.045],
-    }),
-    // Extra-wide pear-shaped haunches
-    makeColoredPart(new THREE.SphereGeometry(0.125, 8, 6), fur, {
-      scale: [1.26, 0.98, 1.14],
-      pos: [0, 0.13, -0.042],
-    }),
-    // Warm russet / charcoal dorsal back saddle for unmistakable silhouette from behind
-    makeColoredPart(new THREE.SphereGeometry(0.104, 8, 6), backSaddle, {
-      scale: [1.06, 0.98, 0.82],
-      pos: [0, 0.188, -0.052],
-    }),
-    // Plump upright torso
-    makeColoredPart(new THREE.SphereGeometry(0.13, 8, 6), fur, {
-      scale: [1.14, 1.12, 1.18],
-      pos: [0, 0.168, 0.008],
-    }),
-    // Wrap-around bright cream belly + high throat bib (reads from front & 3/4 side views!)
-    makeColoredPart(new THREE.SphereGeometry(0.116, 8, 6), belly, {
-      scale: [1.06, 1.02, 0.86],
-      pos: [0, 0.158, 0.088],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.072, 6, 5), belly, {
-      scale: [1.05, 0.9, 0.78],
-      pos: [0, 0.238, 0.1],
-    }),
-    // Cute tucked front paws
-    makeColoredPart(new THREE.SphereGeometry(0.036, 6, 5), fur, {
-      scale: [0.84, 0.78, 1.18],
-      rot: [0, 0.3, 0],
-      pos: [-0.078, 0.19, 0.145],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.036, 6, 5), fur, {
-      scale: [0.84, 0.78, 1.18],
-      rot: [0, -0.3, 0],
-      pos: [0.078, 0.19, 0.145],
-    }),
-  ]);
+  // 1. Plump Pear-Shaped Hunched Body + Muscular Haunches + Long Hind Feet & Toes (ground y = 0)
+  const body = makeSquirrelCoatBuilder();
+  const pelt = (p: THREE.Vector3, a: number) => {
+    // In +Z forward loft: sin(a) > 0 is front/belly, sin(a) < 0 is dorsal back
+    const f = Math.sin(a);
+    const w = sqSmoothstep(0.45, 0.78, f);
+    const r = sqSmoothstep(0.08, 0.48, f) * (1 - w);
+    return mixC(mixC(mixC(GREY, BACK, sqSmoothstep(0.1, 1.0, -f)), RUST, r * 0.55), WHITE, w).multiplyScalar(
+      0.64 + 0.36 * sqSmoothstep(0, 5, p.y),
+    );
+  };
+  body.loft(
+    [
+      [0, 0.3, -2.2, 0, 0],
+      [0, 0.65, -2.2, 4.2, 4.3],
+      [0, 3.3, -2.1, 5.8, 5.7], // Extra-chonky Montréal pear haunches!
+      [0, 6.9, -1.6, 5.6, 5.5],
+      [0, 10.1, -0.4, 4.65, 4.65],
+      [0, 12.8, 0.9, 3.9, 3.8],
+      [0, 15.2, 2.0, 3.15, 3.15],
+      [0, 17.4, 2.7, 2.4, 2.4],
+      [0, 18.2, 3.0, 0, 0],
+    ],
+    11,
+    12,
+    pelt,
+    {
+      fins: 10,
+      h: 0.92,
+      flow: -0.7,
+      a0: Math.PI / 10 + 0.314,
+      // Taper fur fins softly over the front cream belly so no center seam card ever shows head-on
+      finScale: (a) => 1 - 0.85 * sqSmoothstep(0.55, 0.96, Math.sin(a)),
+    },
+  );
+  for (const s of SIDES) {
+    // Rounded thighs
+    body.loft(
+      [
+        [s * 3.3, 3.2, -5.6, 0, 0],
+        [s * 3.8, 3.7, -4.6, 2.0, 2.8],
+        [s * 4.4, 4.5, -1.6, 2.6, 4.3],
+        [s * 4.6, 5.1, 1.6, 2.15, 3.65],
+        [s * 4.3, 5.0, 3.9, 1.35, 2.05],
+        [s * 4.1, 4.8, 4.7, 0, 0],
+      ],
+      8,
+      8,
+      (p) => mixC(mixC(GREY, BACK, 0.35), RUST, sqSmoothstep(0.4, 3.4, p.z) * 0.5 + sqSmoothstep(3.4, 1, p.y) * 0.3),
+      { fins: 4, h: 0.62, a0: (Math.PI / 4) * 0.6 },
+    );
+    // Long planted hind feet
+    body.loft(
+      [
+        [s * 3.8, 0.9, -1.6, 0, 0],
+        [s * 3.9, 0.9, -1.0, 1.12, 0.9],
+        [s * 4.0, 0.85, 2.0, 1.12, 0.85],
+        [s * 4.2, 0.68, 4.6, 1.2, 0.66],
+        [s * 4.3, 0.5, 5.9, 0.95, 0.45],
+        [s * 4.3, 0.45, 6.3, 0, 0],
+      ],
+      6,
+      8,
+      () => mixC(RUST, GREY, 0.55),
+    );
+    // 4 splayed toes + tiny dark claws per hind foot
+    for (const i of [-1.5, -0.5, 0.5, 1.5]) {
+      const tx = s * 4.3 + i * 0.5;
+      const tip: [number, number, number] = [tx + i * 0.2, 0.4, 7.0 - Math.abs(i) * 0.3];
+      body.addSolidMesh(makeSquirrelRodCm([tx, 0.5, 5.5], tip, 0.32, 0.26, 4), pawCol);
+      body.addSolidMesh(makeSquirrelRodCm(tip, [tip[0] + i * 0.06, 0.08, tip[2] + 0.55], 0.15, 0.03, 4), clawCol);
+    }
+  }
+  const bodyGeo = body.done([0, 0, 0]);
 
-  // 2. Expressive Head Sub-Assembly (pivot at neck (0, 0.296, 0.095))
-  const headGeo = mergeColoredGeometries([
-    // Cranium
-    makeColoredPart(new THREE.SphereGeometry(0.094, 8, 6), fur, {
-      scale: [1.08, 0.98, 1.12],
-    }),
-    // Chubby cheeks & snout
-    makeColoredPart(new THREE.SphereGeometry(0.048, 6, 5), cheek, {
-      pos: [-0.058, -0.015, 0.048],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.048, 6, 5), cheek, {
-      pos: [0.058, -0.015, 0.048],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.04, 6, 5), cheek, {
-      scale: [1.0, 0.86, 1.16],
-      pos: [0, -0.016, 0.086],
-    }),
-    // Bright pink nose
-    makeColoredPart(new THREE.SphereGeometry(0.02, 6, 5), pinkNose, {
-      pos: [0, -0.009, 0.128],
-    }),
-    // Glossy dark eyes + crisp white specular catchlight dots
-    makeColoredPart(new THREE.SphereGeometry(0.022, 6, 5), eyeCol, {
-      pos: [-0.056, 0.026, 0.072],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.022, 6, 5), eyeCol, {
-      pos: [0.056, 0.026, 0.072],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.008, 5, 4), catchlightCol, {
-      pos: [-0.062, 0.035, 0.088],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.008, 5, 4), catchlightCol, {
-      pos: [0.062, 0.035, 0.088],
-    }),
-    // Tall rounded ears + pink inner-ear pads
-    makeColoredPart(new THREE.SphereGeometry(0.034, 6, 5), fur, {
-      scale: [0.68, 1.32, 0.84],
-      preTranslate: [0, 0.026, 0],
-      rot: [0, 0, 0.16],
-      pos: [-0.058, 0.068, -0.01],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.02, 5, 4), pinkEar, {
-      scale: [0.6, 1.18, 0.5],
-      preTranslate: [0, 0.024, 0.015],
-      rot: [0, 0, 0.16],
-      pos: [-0.058, 0.068, -0.01],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.034, 6, 5), fur, {
-      scale: [0.68, 1.32, 0.84],
-      preTranslate: [0, 0.026, 0],
-      rot: [0, 0, -0.16],
-      pos: [0.058, 0.068, -0.01],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.02, 5, 4), pinkEar, {
-      scale: [0.6, 1.18, 0.5],
-      preTranslate: [0, 0.024, 0.015],
-      rot: [0, 0, -0.16],
-      pos: [0.058, 0.068, -0.01],
-    }),
-  ]);
+  // 2. Articulated Tucked Arms & Paws (pivoted at shoulder SQ_SHOULDER_PIVOT)
+  const arms = makeSquirrelCoatBuilder();
+  const SH: readonly [number, number, number] = [0, 12.6, 0.6];
+  const handAt = (s: number): [number, number, number] => [s * 2.75, 12.7, 7.2];
+  for (const s of SIDES) {
+    const H = handAt(s);
+    arms.loft(
+      [
+        [s * 1.6, 14.2, -0.2, 0, 0],
+        [s * 2.35, 13.4, 0.5, 1.75, 1.85],
+        [s * 3.85, 10.9, 2.0, 1.62, 1.62],
+        [s * 4.15, 9.7, 3.6, 1.24, 1.24],
+        [s * 3.35, 11.2, 5.5, 0.9, 0.9],
+        [H[0] + s * 0.32, H[1] - 0.15, H[2] - 0.35, 0.68, 0.7],
+        [H[0], H[1] + 0.28, H[2], 0, 0],
+      ],
+      9,
+      8,
+      (p) => mixC(mixC(GREY, RUST, 0.3), RUST, sqSmoothstep(3, 6, p.z) * 0.42),
+      { fins: 4, h: (t) => 0.45 * sqSmoothstep(0.2, 0.4, t) * sqSmoothstep(1, 0.8, t), a0: Math.PI / 4 },
+    );
+    // Cute curved fingers gripping cleanly around the wood-fired Montréal bagel rim
+    for (let fi = 0; fi < 4; fi++) {
+      const fy = H[1] + 0.68 - fi * 0.46;
+      const a: [number, number, number] = [H[0] + s * 0.04, fy, H[2] + 0.08];
+      const b: [number, number, number] = [H[0] - s * 0.22, fy + 0.08, H[2] + 0.88];
+      const c: [number, number, number] = [H[0] - s * 0.62, fy - 0.04, H[2] + 1.24];
+      arms.addSolidMesh(makeSquirrelRodCm(a, b, 0.26, 0.22, 4), pawCol);
+      arms.addSolidMesh(makeSquirrelRodCm(b, c, 0.22, 0.12, 4), pawCol);
+    }
+  }
+  const armsGeo = arms.done(SH);
 
-  // 3. Oversized Two-Tone Frosted S-Curved Tail Sub-Assembly (pivot at tail root (0, 0.132, -0.148))
-  const tailGeo = mergeColoredGeometries([
-    makeColoredPart(new THREE.SphereGeometry(0.076, 8, 6), tailRootCol, {
-      scale: [0.98, 1.16, 1.2],
-      pos: [0, 0.042, -0.045],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.098, 8, 6), tailMidCol, {
-      scale: [1.06, 1.28, 1.1],
-      pos: [0, 0.155, -0.1],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.114, 8, 6), tailCrestCol, {
-      scale: [1.12, 1.24, 1.16],
-      pos: [0, 0.292, -0.072],
-    }),
-    makeColoredPart(new THREE.SphereGeometry(0.092, 8, 6), tailTipCol, {
-      scale: [1.02, 1.08, 1.26],
-      pos: [0, 0.392, 0.018],
-    }),
-  ]);
+  // 3. Expressive Sculpted Head + Plump Cheeks + Pointed Fur-Fringed Ears + Whiskers (pivoted at SQ_NECK_PIVOT)
+  const head = makeSquirrelCoatBuilder();
+  const NK: readonly [number, number, number] = [0, 16.0, 2.1];
+  const HC: readonly [number, number, number] = [0, 18.8, 4.1];
+  const hp = (x: number, y: number, z: number, rx: number, ry: number): [number, number, number, number, number] => [
+    x + HC[0],
+    y + HC[1],
+    z + HC[2],
+    rx,
+    ry,
+  ];
+  const faceCol = (p: THREE.Vector3) => {
+    const y = p.y - HC[1];
+    const z = p.z - HC[2];
+    const low = sqSmoothstep(-0.35, -1.25, y + (z > 2 ? -0.1 : 0));
+    return mixC(
+      mixC(mixC(GREY, BACK, sqSmoothstep(0.4, 2, y) * 0.8), RUST, sqSmoothstep(1.2, 3.4, z) * 0.5 + sqSmoothstep(0.6, -0.7, y) * 0.3),
+      WHITE,
+      low,
+    );
+  };
+  head.loft(
+    [
+      hp(0, 0.2, -2.9, 0, 0),
+      hp(0, 0.2, -2.5, 1.55, 1.55),
+      hp(0, 0.3, -1.1, 2.7, 2.6),
+      hp(0, 0.2, 0.6, 2.95, 2.75),
+      hp(0, -0.15, 2.1, 2.48, 2.28),
+      hp(0, -0.65, 3.3, 1.62, 1.56),
+      hp(0, -0.95, 4.15, 1.05, 1.0),
+      hp(0, -1.0, 4.65, 0, 0),
+    ],
+    11,
+    14,
+    faceCol,
+    { fins: 6, h: (t) => 0.55 * Math.sin(Math.PI * sqClamp(1.15 - t, 0, 1)), a0: 0 },
+  );
+  for (const s of SIDES) {
+    // Plump chipmunk-cute cheeks
+    head.loft(
+      [
+        hp(s * 1.6, -0.9, 0.2, 0, 0),
+        hp(s * 1.75, -1.0, 0.85, 1.15, 1.05),
+        hp(s * 1.45, -1.2, 2.05, 1.18, 1.02),
+        hp(s * 0.82, -1.35, 3.5, 0.82, 0.7),
+        hp(s * 0.5, -1.25, 4.35, 0, 0),
+      ],
+      6,
+      8,
+      (p) => mixC(faceCol(p), WHITE, 0.36),
+    );
+    // Tall pointed cupped ears with subtle inner shade & fur-tuft fins
+    head.loft(
+      [
+        hp(s * 1.6, 1.7, -0.5, 0.92, 0.72),
+        hp(s * 1.92, 2.75, -0.5, 1.14, 0.46),
+        hp(s * 2.12, 3.7, -0.55, 1.02, 0.33),
+        hp(s * 2.28, 4.35, -0.65, 0.62, 0.22),
+        hp(s * 2.34, 4.65, -0.7, 0, 0),
+      ],
+      7,
+      8,
+      (p, a) => {
+        const inner = Math.sin(a) > 0.65 && p.y - HC[1] > 2.0 && p.y - HC[1] < 4.1;
+        return mixC(mixC(GREY, RUST, 0.42), isGrey ? col(0x8c6862) : DARK, inner ? 0.62 : 0);
+      },
+      { fins: 2, h: (t) => 0.38 * Math.sin(Math.PI * Math.min(1, t * 1.15)), flow: 0.2 },
+    );
+    // Pale eye-ring framing glossy eye
+    const d = new THREE.Vector3(s * 0.9, 0.18, 0.42).normalize();
+    const ring = new THREE.TorusGeometry(0.76, 0.13, 4, 12);
+    ring.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), d));
+    ring.translate(HC[0] + s * 2.0 + d.x * 0.42, HC[1] + 0.58 + d.y * 0.42, HC[2] + 1.82 + d.z * 0.42);
+    head.addSolidMesh(ring, eyeRingCol);
+    // Delicate whiskers
+    for (let wi = 0; wi < 4; wi++) {
+      head.addSolidMesh(
+        makeSquirrelRodCm(
+          [s * 0.75, HC[1] - 1.0 - wi * 0.12, HC[2] + 3.9],
+          [s * (3.2 + wi * 0.26), HC[1] - 0.3 - wi * 0.52, HC[2] + 3.5 + (wi % 2) * 0.7],
+          0.036,
+          0.014,
+          3,
+        ),
+        whiskerCol,
+      );
+    }
+  }
+  const headGeo = head.done(NK);
 
-  return { bodyGeo, headGeo, tailGeo };
+  // 4 & 5. Iconic Two-Joint Fluffy S-Curve Tail with Radial Alpha Fur-Plume Fins!
+  const sampleTailPart = (a: number, b: number, n: number) =>
+    Array.from({ length: n }, (_, i) => sqSpline(SQ_TAIL_CURVE, a + (b - a) * (i / (n - 1))));
+  const tailCoreCol = () => mixC(mixC(BACK, GREY, 0.35), DARK, 0.42);
+  const bushHeight = (t: number) => 1.2 + 2.25 * Math.sin(Math.PI * Math.pow(sqClamp(t * 0.86 + 0.08, 0, 1), 0.8));
+  const plumpTail = (rows: [number, number, number, number, number][]) =>
+    rows.map((q): [number, number, number, number, number] => [q[0], q[1], q[2], q[3] * 1.45, q[4] * 1.3]);
+
+  const baseRows = plumpTail(
+    sampleTailPart(0, SQ_TAIL_CUT + 0.14, 9).map((q, i): [number, number, number, number, number] =>
+      i > 6 ? [q[0], q[1], q[2], i > 7 ? 0 : q[3] * 0.82, i > 7 ? 0 : q[4] * 0.82] : q,
+    ),
+  );
+  const tailBaseGeo = makeSquirrelCoatBuilder()
+    .loft(baseRows, 10, 8, tailCoreCol, {
+      fins: 10,
+      h: (t) => bushHeight(t * (SQ_TAIL_CUT + 0.14)) * sqSmoothstep(1.0, 0.68, t) * sqSmoothstep(-0.15, 0.28, t),
+      tip: () => SILVER,
+      uu: 10,
+      flow: 0.55,
+      lean: 0.9,
+    })
+    .done([0, 2.2, -5.2]);
+
+  const tipRows = plumpTail(sampleTailPart(SQ_TAIL_CUT - 0.14, 1, 10)).map(
+    (q, i): [number, number, number, number, number] =>
+      i > 1 ? q : [q[0], q[1], q[2], i ? q[3] * 0.88 : 0, i ? q[4] * 0.88 : 0],
+  );
+  const tailTipGeo = makeSquirrelCoatBuilder()
+    .loft(tipRows, 11, 8, tailCoreCol, {
+      fins: 10,
+      h: (t) => bushHeight(SQ_TAIL_CUT - 0.14 + (1 - (SQ_TAIL_CUT - 0.14)) * t) * sqSmoothstep(0.0, 0.26, t),
+      tip: () => SILVER,
+      uu: 10,
+      flow: 0.55,
+      lean: 0.9,
+    })
+    .done([SQ_TAIL_TIP_WORLD[0], SQ_TAIL_TIP_WORLD[1], SQ_TAIL_TIP_WORLD[2]]);
+
+  return { bodyGeo, armsGeo, headGeo, tailBaseGeo, tailTipGeo };
+}
+
+function buildMontrealBagelGeometry(): THREE.BufferGeometry {
+  // Hand-rolled wood-fired St-Viateur Montréal bagel sized cleanly for squirrel paws (~8.5 cm outer diameter)
+  const geo = new THREE.TorusGeometry(0.044, 0.0175, 12, 22);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const ang = Math.atan2(y, x);
+    // Gentle hand-rolled dough thickness variation + slightly flattened baked bottom
+    const wobble = 1 + Math.sin(ang * 3 + 0.7) * 0.045 + Math.cos(ang * 5) * 0.025;
+    pos.setXYZ(i, x * wobble, y * wobble, z * (z < 0 ? 0.86 : 1.06));
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
 }
 
 function createBagelTexture(): THREE.CanvasTexture {
@@ -554,11 +1091,13 @@ function createBagelTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  // Warm golden-amber wood-fired St-Viateur Montreal bagel glaze
-  const grad = ctx.createLinearGradient(0, 0, size, size);
-  grad.addColorStop(0, '#e69a38');
-  grad.addColorStop(0.5, '#f4b656');
-  grad.addColorStop(1, '#c87420');
+  // Seamless golden-amber wood-fired St-Viateur Montreal bagel glaze (symmetric for zero UV seam!)
+  const grad = ctx.createLinearGradient(0, 0, size, 0);
+  grad.addColorStop(0.0, '#d28228');
+  grad.addColorStop(0.35, '#f0b14e');
+  grad.addColorStop(0.5, '#f6be62');
+  grad.addColorStop(0.65, '#eda946');
+  grad.addColorStop(1.0, '#d28228');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
@@ -981,28 +1520,36 @@ interface SquirrelAgent {
 interface SquirrelInstancedAssets {
   greyBodyGeo: THREE.BufferGeometry;
   blackBodyGeo: THREE.BufferGeometry;
+  greyArmsGeo: THREE.BufferGeometry;
+  blackArmsGeo: THREE.BufferGeometry;
   greyHeadGeo: THREE.BufferGeometry;
   blackHeadGeo: THREE.BufferGeometry;
-  greyTailGeo: THREE.BufferGeometry;
-  blackTailGeo: THREE.BufferGeometry;
-  bagelGeo: THREE.TorusGeometry;
+  eyeNoseGeo: THREE.BufferGeometry;
+  greyTailBaseGeo: THREE.BufferGeometry;
+  blackTailBaseGeo: THREE.BufferGeometry;
+  greyTailTipGeo: THREE.BufferGeometry;
+  blackTailTipGeo: THREE.BufferGeometry;
+  bagelGeo: THREE.BufferGeometry;
   shadowGeo: THREE.CircleGeometry;
-  greyBodyMat: THREE.MeshStandardMaterial;
-  blackBodyMat: THREE.MeshStandardMaterial;
-  greyHeadMat: THREE.MeshStandardMaterial;
-  blackHeadMat: THREE.MeshStandardMaterial;
-  greyTailMat: THREE.MeshStandardMaterial;
-  blackTailMat: THREE.MeshStandardMaterial;
+  furTex: THREE.Texture;
+  greyFurMat: THREE.MeshStandardMaterial;
+  blackFurMat: THREE.MeshStandardMaterial;
+  eyeNoseMat: THREE.MeshStandardMaterial;
   bagelTex: THREE.CanvasTexture;
   bagelMat: THREE.MeshStandardMaterial;
   shadowTex: THREE.CanvasTexture;
   shadowMat: THREE.MeshBasicMaterial;
   greyBodyInst: THREE.InstancedMesh;
   blackBodyInst: THREE.InstancedMesh;
+  greyArmsInst: THREE.InstancedMesh;
+  blackArmsInst: THREE.InstancedMesh;
   greyHeadInst: THREE.InstancedMesh;
   blackHeadInst: THREE.InstancedMesh;
-  greyTailInst: THREE.InstancedMesh;
-  blackTailInst: THREE.InstancedMesh;
+  eyeNoseInst: THREE.InstancedMesh;
+  greyTailBaseInst: THREE.InstancedMesh;
+  blackTailBaseInst: THREE.InstancedMesh;
+  greyTailTipInst: THREE.InstancedMesh;
+  blackTailTipInst: THREE.InstancedMesh;
   bagelInst: THREE.InstancedMesh;
   shadowInst: THREE.InstancedMesh;
 }
@@ -1102,6 +1649,8 @@ export class MontrealSoulManager {
 
   // Pre-allocated scratch math objects for zero-GC instanced squirrel animation
   private readonly sqBodyMat = new THREE.Matrix4();
+  private readonly sqArmsMat = new THREE.Matrix4();
+  private readonly sqTailBaseMat = new THREE.Matrix4();
   private readonly sqSubMat = new THREE.Matrix4();
   private readonly sqLocalMat = new THREE.Matrix4();
   private readonly sqShadowMat = new THREE.Matrix4();
@@ -1128,10 +1677,10 @@ export class MontrealSoulManager {
     this.terrain = terrain;
     this.isLowQuality = Boolean(opts?.isLowQuality);
 
-    // Precompute constant bagel local transform in squirrel body space
+    // Precompute constant bagel local transform in squirrel arms space (held cleanly between both paws!)
     this.sqBagelLocalMat.compose(
-      new THREE.Vector3(0, 0.198, 0.192),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(0.22, 0.08, 0.06, 'XYZ')),
+      new THREE.Vector3(0, 0.45 * SQ_CM, 7.65 * SQ_CM),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0.28, 0.12, 0.08, 'XYZ')),
       new THREE.Vector3(1, 1, 1),
     );
 
@@ -1154,51 +1703,30 @@ export class MontrealSoulManager {
     this.benchStoneMat = new THREE.MeshStandardMaterial({ color: 0xc9c2b5, roughness: 0.86 });
     this.benchWoodMat = new THREE.MeshStandardMaterial({ color: 0x7a5638, roughness: 0.78 });
 
-    // 8-Draw-Call Instanced Chonky Montreal Squirrels (46 squirrels collapsed from 622 DCs -> 8 DCs!)
+    // Organic Sculpted Instanced Chonky Montréal Squirrels (fur-fin shader + double-joint S-curve tail + bagels!)
     const greyParts = buildSquirrelSubAssemblies('grey');
     const blackParts = buildSquirrelSubAssemblies('black');
-    const bagelGeo = new THREE.TorusGeometry(0.092, 0.036, 10, 18);
-    const shadowGeo = new THREE.CircleGeometry(0.32, 16);
+    const eyeNoseGeo = buildSquirrelEyeNoseGeometry();
+    const bagelGeo = buildMontrealBagelGeometry();
+    const shadowGeo = new THREE.CircleGeometry(0.26, 16);
     shadowGeo.rotateX(-Math.PI / 2);
 
-    const greyBodyMat = new THREE.MeshStandardMaterial({
+    const furTex = createSquirrelFurTexture();
+    const greyFurMat = createSquirrelFurMaterial(furTex, 0.92, 'mtl-squirrel-fur-grey-v2');
+    const blackFurMat = createSquirrelFurMaterial(furTex, 0.78, 'mtl-squirrel-fur-black-v2');
+    const eyeNoseMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.8,
-      metalness: 0.02,
-    });
-    const blackBodyMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.62,
-      metalness: 0.08,
-    });
-    const greyHeadMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.78,
-      metalness: 0.04,
-    });
-    const blackHeadMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.58,
-      metalness: 0.1,
-    });
-    const greyTailMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.0,
-    });
-    const blackTailMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.72,
+      roughness: 0.08,
       metalness: 0.06,
     });
 
     const bagelTex = createBagelTexture();
     const bagelMat = new THREE.MeshStandardMaterial({
       map: bagelTex,
-      roughness: 0.45,
+      roughness: 0.42,
       metalness: 0.04,
       emissive: 0x241404,
-      emissiveIntensity: 0.05,
+      emissiveIntensity: 0.06,
     });
 
     const shadowTex = createContactShadowTexture();
@@ -1216,60 +1744,87 @@ export class MontrealSoulManager {
     const bagelCount = SQUIRREL_SPOTS.filter((s) => s.hasBagel).length;
     const totalSquirrels = SQUIRREL_SPOTS.length;
 
-    const greyBodyInst = new THREE.InstancedMesh(greyParts.bodyGeo, greyBodyMat, greyCount);
-    const blackBodyInst = new THREE.InstancedMesh(blackParts.bodyGeo, blackBodyMat, blackCount);
-    const greyHeadInst = new THREE.InstancedMesh(greyParts.headGeo, greyHeadMat, greyCount);
-    const blackHeadInst = new THREE.InstancedMesh(blackParts.headGeo, blackHeadMat, blackCount);
-    const greyTailInst = new THREE.InstancedMesh(greyParts.tailGeo, greyTailMat, greyCount);
-    const blackTailInst = new THREE.InstancedMesh(blackParts.tailGeo, blackTailMat, blackCount);
+    const greyBodyInst = new THREE.InstancedMesh(greyParts.bodyGeo, greyFurMat, greyCount);
+    const blackBodyInst = new THREE.InstancedMesh(blackParts.bodyGeo, blackFurMat, blackCount);
+    const greyArmsInst = new THREE.InstancedMesh(greyParts.armsGeo, greyFurMat, greyCount);
+    const blackArmsInst = new THREE.InstancedMesh(blackParts.armsGeo, blackFurMat, blackCount);
+    const greyHeadInst = new THREE.InstancedMesh(greyParts.headGeo, greyFurMat, greyCount);
+    const blackHeadInst = new THREE.InstancedMesh(blackParts.headGeo, blackFurMat, blackCount);
+    const eyeNoseInst = new THREE.InstancedMesh(eyeNoseGeo, eyeNoseMat, totalSquirrels);
+    const greyTailBaseInst = new THREE.InstancedMesh(greyParts.tailBaseGeo, greyFurMat, greyCount);
+    const blackTailBaseInst = new THREE.InstancedMesh(blackParts.tailBaseGeo, blackFurMat, blackCount);
+    const greyTailTipInst = new THREE.InstancedMesh(greyParts.tailTipGeo, greyFurMat, greyCount);
+    const blackTailTipInst = new THREE.InstancedMesh(blackParts.tailTipGeo, blackFurMat, blackCount);
     const bagelInst = new THREE.InstancedMesh(bagelGeo, bagelMat, bagelCount);
     const shadowInst = new THREE.InstancedMesh(shadowGeo, shadowMat, totalSquirrels);
 
     greyBodyInst.castShadow = !this.isLowQuality;
     blackBodyInst.castShadow = !this.isLowQuality;
+    greyArmsInst.castShadow = false;
+    blackArmsInst.castShadow = false;
     greyHeadInst.castShadow = false;
     blackHeadInst.castShadow = false;
-    greyTailInst.castShadow = false;
-    blackTailInst.castShadow = false;
+    eyeNoseInst.castShadow = false;
+    greyTailBaseInst.castShadow = false;
+    blackTailBaseInst.castShadow = false;
+    greyTailTipInst.castShadow = false;
+    blackTailTipInst.castShadow = false;
     bagelInst.castShadow = false;
     shadowInst.castShadow = false;
     shadowInst.receiveShadow = false;
 
     // Instances span the full city; disable origin-centered base-geometry frustum culling
-    greyBodyInst.frustumCulled = false;
-    blackBodyInst.frustumCulled = false;
-    greyHeadInst.frustumCulled = false;
-    blackHeadInst.frustumCulled = false;
-    greyTailInst.frustumCulled = false;
-    blackTailInst.frustumCulled = false;
-    bagelInst.frustumCulled = false;
-    shadowInst.frustumCulled = false;
+    for (const inst of [
+      greyBodyInst,
+      blackBodyInst,
+      greyArmsInst,
+      blackArmsInst,
+      greyHeadInst,
+      blackHeadInst,
+      eyeNoseInst,
+      greyTailBaseInst,
+      blackTailBaseInst,
+      greyTailTipInst,
+      blackTailTipInst,
+      bagelInst,
+      shadowInst,
+    ]) {
+      inst.frustumCulled = false;
+    }
 
     this.squirrelAssets = {
       greyBodyGeo: greyParts.bodyGeo,
       blackBodyGeo: blackParts.bodyGeo,
+      greyArmsGeo: greyParts.armsGeo,
+      blackArmsGeo: blackParts.armsGeo,
       greyHeadGeo: greyParts.headGeo,
       blackHeadGeo: blackParts.headGeo,
-      greyTailGeo: greyParts.tailGeo,
-      blackTailGeo: blackParts.tailGeo,
+      eyeNoseGeo,
+      greyTailBaseGeo: greyParts.tailBaseGeo,
+      blackTailBaseGeo: blackParts.tailBaseGeo,
+      greyTailTipGeo: greyParts.tailTipGeo,
+      blackTailTipGeo: blackParts.tailTipGeo,
       bagelGeo,
       shadowGeo,
-      greyBodyMat,
-      blackBodyMat,
-      greyHeadMat,
-      blackHeadMat,
-      greyTailMat,
-      blackTailMat,
+      furTex,
+      greyFurMat,
+      blackFurMat,
+      eyeNoseMat,
       bagelTex,
       bagelMat,
       shadowTex,
       shadowMat,
       greyBodyInst,
       blackBodyInst,
+      greyArmsInst,
+      blackArmsInst,
       greyHeadInst,
       blackHeadInst,
-      greyTailInst,
-      blackTailInst,
+      eyeNoseInst,
+      greyTailBaseInst,
+      blackTailBaseInst,
+      greyTailTipInst,
+      blackTailTipInst,
       bagelInst,
       shadowInst,
     };
@@ -1536,18 +2091,23 @@ export class MontrealSoulManager {
   }
 
   /**
-   * Populate 46 verified zero-collision chonky Montreal squirrels (Eastern Grey & Montreal Black morphs)
-   * across all 6 districts into 8 InstancedMesh draw calls total (body/head/tail × 2 morphs + bagels + shadows).
+   * Populate verified zero-collision chonky Montreal squirrels (Eastern Grey & Montreal Black morphs)
+   * across park zones into GPU-instanced articulated rigs (body/arms/head/tailBase/tailTip + glossy eyes + bagels + shadows).
    */
   private buildChonkySquirrels(): void {
     const a = this.squirrelAssets;
     this.squirrelGroup.add(
       a.greyBodyInst,
       a.blackBodyInst,
+      a.greyArmsInst,
+      a.blackArmsInst,
       a.greyHeadInst,
       a.blackHeadInst,
-      a.greyTailInst,
-      a.blackTailInst,
+      a.eyeNoseInst,
+      a.greyTailBaseInst,
+      a.blackTailBaseInst,
+      a.greyTailTipInst,
+      a.blackTailTipInst,
       a.bagelInst,
       a.shadowInst,
     );
@@ -1599,15 +2159,36 @@ export class MontrealSoulManager {
         agent.surface === 'coping'
           ? agent.copingTopY
           : this.terrain.getHeight(agent.baseX, agent.baseZ) + agent.yOffset;
-      this.writeSquirrelInstanceMatrices(agent, agent.baseX, groundY, agent.baseZ, 0, 0, 0, 0.04, 0, 0, 0);
+      this.writeSquirrelInstanceMatrices(
+        agent,
+        agent.baseX,
+        groundY,
+        agent.baseZ,
+        0,
+        0,
+        0,
+        0,
+        0.04,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+      );
     });
 
     a.greyBodyInst.instanceMatrix.needsUpdate = true;
     a.blackBodyInst.instanceMatrix.needsUpdate = true;
+    a.greyArmsInst.instanceMatrix.needsUpdate = true;
+    a.blackArmsInst.instanceMatrix.needsUpdate = true;
     a.greyHeadInst.instanceMatrix.needsUpdate = true;
     a.blackHeadInst.instanceMatrix.needsUpdate = true;
-    a.greyTailInst.instanceMatrix.needsUpdate = true;
-    a.blackTailInst.instanceMatrix.needsUpdate = true;
+    a.eyeNoseInst.instanceMatrix.needsUpdate = true;
+    a.greyTailBaseInst.instanceMatrix.needsUpdate = true;
+    a.blackTailBaseInst.instanceMatrix.needsUpdate = true;
+    a.greyTailTipInst.instanceMatrix.needsUpdate = true;
+    a.blackTailTipInst.instanceMatrix.needsUpdate = true;
     a.bagelInst.instanceMatrix.needsUpdate = true;
     a.shadowInst.instanceMatrix.needsUpdate = true;
   }
@@ -1620,14 +2201,18 @@ export class MontrealSoulManager {
     hop: number,
     bodyPitchX: number,
     bodyRollZ: number,
+    armsPitchX: number,
     headPitchX: number,
+    headYawY: number,
     headRollZ: number,
-    tailPitchX: number,
-    tailRollZ: number,
+    tailBasePitchX: number,
+    tailBaseRollZ: number,
+    tailTipPitchX: number,
+    tailTipRollZ: number,
   ): void {
     const a = this.squirrelAssets;
 
-    // 1. World body matrix (ground pivot + hop + yaw/pitch/roll + uniform scale)
+    // 1. World body matrix (ground pivot + bounding hop + spine flex pitch/roll + uniform scale)
     this.sqEuler.set(bodyPitchX, s.currentRotY, bodyRollZ, 'YXZ');
     this.sqQuat.setFromEuler(this.sqEuler);
     this.sqPos.set(currX, groundY + hop, currZ);
@@ -1635,32 +2220,49 @@ export class MontrealSoulManager {
     this.sqBodyMat.compose(this.sqPos, this.sqQuat, this.sqScale);
 
     const bodyInst = s.morph === 'grey' ? a.greyBodyInst : a.blackBodyInst;
+    const armsInst = s.morph === 'grey' ? a.greyArmsInst : a.blackArmsInst;
     const headInst = s.morph === 'grey' ? a.greyHeadInst : a.blackHeadInst;
-    const tailInst = s.morph === 'grey' ? a.greyTailInst : a.blackTailInst;
+    const tailBaseInst = s.morph === 'grey' ? a.greyTailBaseInst : a.blackTailBaseInst;
+    const tailTipInst = s.morph === 'grey' ? a.greyTailTipInst : a.blackTailTipInst;
     bodyInst.setMatrixAt(s.morphIdx, this.sqBodyMat);
 
-    // 2. Head matrix = bodyMat * localHeadMat (neck pivot (0, 0.296, 0.095))
-    this.sqEuler.set(headPitchX, 0, headRollZ, 'YXZ');
+    // 2. Articulated front arms/paws matrix (shoulder pivot) + attached St-Viateur bagel!
+    this.sqEuler.set(armsPitchX, 0, 0, 'YXZ');
     this.sqQuat.setFromEuler(this.sqEuler);
-    this.sqPos.set(0, 0.296, 0.095);
+    this.sqPos.set(SQ_SHOULDER_PIVOT[0], SQ_SHOULDER_PIVOT[1], SQ_SHOULDER_PIVOT[2]);
     this.sqScale.set(1, 1, 1);
+    this.sqLocalMat.compose(this.sqPos, this.sqQuat, this.sqScale);
+    this.sqArmsMat.multiplyMatrices(this.sqBodyMat, this.sqLocalMat);
+    armsInst.setMatrixAt(s.morphIdx, this.sqArmsMat);
+
+    if (s.bagelIdx >= 0) {
+      this.sqSubMat.multiplyMatrices(this.sqArmsMat, this.sqBagelLocalMat);
+      a.bagelInst.setMatrixAt(s.bagelIdx, this.sqSubMat);
+    }
+
+    // 3. Expressive head + glossy eye/nose matrix (neck pivot)
+    this.sqEuler.set(headPitchX, headYawY, headRollZ, 'YXZ');
+    this.sqQuat.setFromEuler(this.sqEuler);
+    this.sqPos.set(SQ_NECK_PIVOT[0], SQ_NECK_PIVOT[1], SQ_NECK_PIVOT[2]);
     this.sqLocalMat.compose(this.sqPos, this.sqQuat, this.sqScale);
     this.sqSubMat.multiplyMatrices(this.sqBodyMat, this.sqLocalMat);
     headInst.setMatrixAt(s.morphIdx, this.sqSubMat);
+    a.eyeNoseInst.setMatrixAt(s.id, this.sqSubMat);
 
-    // 3. Tail matrix = bodyMat * localTailMat (tail root pivot (0, 0.132, -0.148))
-    this.sqEuler.set(tailPitchX, 0, tailRollZ, 'YXZ');
+    // 4. Two-segment S-curve fluffy tail (base joint + phase-lagged whip tip joint!)
+    this.sqEuler.set(tailBasePitchX, 0, tailBaseRollZ, 'YXZ');
     this.sqQuat.setFromEuler(this.sqEuler);
-    this.sqPos.set(0, 0.132, -0.148);
+    this.sqPos.set(SQ_TAIL_BASE_PIVOT[0], SQ_TAIL_BASE_PIVOT[1], SQ_TAIL_BASE_PIVOT[2]);
     this.sqLocalMat.compose(this.sqPos, this.sqQuat, this.sqScale);
-    this.sqSubMat.multiplyMatrices(this.sqBodyMat, this.sqLocalMat);
-    tailInst.setMatrixAt(s.morphIdx, this.sqSubMat);
+    this.sqTailBaseMat.multiplyMatrices(this.sqBodyMat, this.sqLocalMat);
+    tailBaseInst.setMatrixAt(s.morphIdx, this.sqTailBaseMat);
 
-    // 4. Optional St-Viateur toasted sesame bagel clutched in paws
-    if (s.bagelIdx >= 0) {
-      this.sqSubMat.multiplyMatrices(this.sqBodyMat, this.sqBagelLocalMat);
-      a.bagelInst.setMatrixAt(s.bagelIdx, this.sqSubMat);
-    }
+    this.sqEuler.set(tailTipPitchX, 0, tailTipRollZ, 'YXZ');
+    this.sqQuat.setFromEuler(this.sqEuler);
+    this.sqPos.set(SQ_TAIL_TIP_REL_PIVOT[0], SQ_TAIL_TIP_REL_PIVOT[1], SQ_TAIL_TIP_REL_PIVOT[2]);
+    this.sqLocalMat.compose(this.sqPos, this.sqQuat, this.sqScale);
+    this.sqSubMat.multiplyMatrices(this.sqTailBaseMat, this.sqLocalMat);
+    tailTipInst.setMatrixAt(s.morphIdx, this.sqSubMat);
 
     // 5. Terrain-glued soft radial contact shadow disc (slope-aligned on hills, horizontal on stone coping)
     if (s.surface === 'coping') {
@@ -3283,22 +3885,24 @@ export class MontrealSoulManager {
       let hop = 0;
       let bodyPitchX = 0;
       let bodyRollZ = 0;
+      let boundWave = 0;
+      let boundEnv = 0;
       let isMoving = false;
       let moveDir = 1;
 
       if (s.scamperRadius > 0) {
         let offset: number;
         let burstPhase = 0;
-        if (u < 1.4) {
-          burstPhase = u / 1.4;
+        if (u < 1.45) {
+          burstPhase = u / 1.45;
           const smooth = burstPhase * burstPhase * (3 - 2 * burstPhase);
           offset = (-1 + 2 * smooth) * s.scamperRadius;
           isMoving = true;
           moveDir = 1;
-        } else if (u < 4.0) {
+        } else if (u < 4.2) {
           offset = s.scamperRadius;
-        } else if (u < 5.4) {
-          burstPhase = (u - 4.0) / 1.4;
+        } else if (u < 5.65) {
+          burstPhase = (u - 4.2) / 1.45;
           const smooth = burstPhase * burstPhase * (3 - 2 * burstPhase);
           offset = (1 - 2 * smooth) * s.scamperRadius;
           isMoving = true;
@@ -3311,15 +3915,21 @@ export class MontrealSoulManager {
         currZ = s.baseZ + Math.sin(s.scamperAngle) * offset;
 
         if (isMoving) {
-          const burstEnv = Math.sin(burstPhase * Math.PI);
-          hop = Math.abs(Math.sin(burstPhase * Math.PI * 3.0)) * 0.16 * burstEnv * s.waddleBlend;
-          bodyPitchX = Math.cos(burstPhase * Math.PI * 3.0) * 0.14 * burstEnv * s.waddleBlend;
-          bodyRollZ = Math.sin(burstPhase * Math.PI * 3.0) * 0.075 * burstEnv * s.waddleBlend;
+          // Quadrupedal bounding hop gait & spine flex (boris-bikes fox/squirrel inspired)
+          boundEnv = Math.sin(burstPhase * Math.PI) * s.waddleBlend;
+          const stridePhase = burstPhase * 3.0;
+          const frac = stridePhase - Math.floor(stridePhase);
+          const arc = Math.sin(frac * Math.PI);
+          hop = arc * 0.145 * boundEnv;
+          // Spine leans forward into bound, flexes nose-up on launch and pitches forward over apex
+          bodyPitchX = (0.38 + Math.cos(frac * Math.PI * 2) * 0.24) * boundEnv;
+          bodyRollZ = Math.sin(stridePhase * Math.PI * 2) * 0.055 * boundEnv;
+          boundWave = Math.sin(stridePhase * Math.PI * 2 - 0.7) * boundEnv;
         }
       } else {
-        // Anchored on canal stone coping / narrow Old Montreal sidewalk: lively hop-in-place
-        hop = Math.abs(Math.sin(t * 2.6 + s.phase)) * 0.08 * s.waddleBlend;
-        bodyRollZ = Math.sin(t * 2.6 + s.phase) * 0.07 * s.waddleBlend;
+        // Anchored on canal stone coping: energetic hop-in-place
+        hop = Math.abs(Math.sin(t * 2.6 + s.phase)) * 0.07 * s.waddleBlend;
+        bodyRollZ = Math.sin(t * 2.6 + s.phase) * 0.06 * s.waddleBlend;
       }
 
       s.currX = currX;
@@ -3330,7 +3940,7 @@ export class MontrealSoulManager {
           ? s.copingTopY
           : this.terrain.getHeight(currX, currZ) + s.yOffset;
 
-      // Fearless r/montreal stare-down vs travel heading vs alert scanning
+      // Fearless r/montreal stare-down vs bounding travel heading vs alert scanning
       let targetYaw: number;
       if (staring) {
         targetYaw = Math.atan2(riderX - currX, riderZ - currZ);
@@ -3340,24 +3950,66 @@ export class MontrealSoulManager {
           Math.sin(s.scamperAngle) * moveDir,
         );
       } else {
-        targetYaw = s.baseRotY + Math.sin(t * 0.55 + s.phase) * 0.45;
+        targetYaw = s.baseRotY + Math.sin(t * 0.45 + s.phase) * 0.35;
       }
       const yawDiff = Math.atan2(
         Math.sin(targetYaw - s.currentRotY),
         Math.cos(targetYaw - s.currentRotY),
       );
-      s.currentRotY += yawDiff * Math.min(1, dt * (staring ? 8 : isMoving ? 6 : 2.5));
+      s.currentRotY += yawDiff * Math.min(1, dt * (staring ? 8 : isMoving ? 7 : 2.5));
 
-      // Bushy tail flick & curious head tilt (boosted energetically during squirrel chitter!)
+      // Nibble-nibble-freeze-stare cycle + double-joint S-curve fluffy tail flick physics!
       const chattering = s.chatterAnimTimer > 0;
-      const tailFlick = chattering
-        ? Math.sin(t * 9.5 + s.phase) * 0.34
-        : Math.sin(t * 4.5 + s.phase) * 0.16 * (staring ? 1.3 : 1.0);
-      const tailRoll = Math.cos(t * (chattering ? 6.8 : 3.1) + s.phase) * (chattering ? 0.13 : 0.07);
+      const cyc = (((t + s.phase) % 7.4) + 7.4) % 7.4;
+      const alertUp = Math.max(
+        sqSmoothstep(4.4, 4.6, cyc) * (1 - sqSmoothstep(6.7, 7.0, cyc)),
+        staring ? 1 : 0,
+        boundEnv,
+      );
+      const munch = (1 - alertUp) * (s.hasBagel ? 1.0 : 0.45);
+      const nibble = Math.sin(t * 46 + s.phase) * munch;
+      const scanLook =
+        (sqSmoothstep(4.75, 4.9, cyc) * (1 - sqSmoothstep(5.6, 5.75, cyc)) -
+          sqSmoothstep(5.6, 5.75, cyc) * (1 - sqSmoothstep(6.5, 6.7, cyc)) * 0.72) *
+        (1 - boundEnv) *
+        (staring ? 0.2 : 1.0);
 
+      // Arms reach during bounding hop, tuck & bob rapidly with bagel during nibbling!
+      const armsPitchX =
+        -0.34 * boundEnv + (nibble * 0.025 + alertUp * 0.14) * (1 - boundEnv);
+
+      // Head levels smoothly against spine flex while bounding, nibbles down when munching
       const headPitchX =
-        (staring ? -0.15 : 0.04) + (chattering ? Math.sin(t * 28 + s.phase) * 0.12 : 0);
-      const headRollZ = Math.sin(t * (staring ? 2.1 : 1.3) + s.phase) * (staring ? 0.08 : 0.06);
+        -bodyPitchX * 0.62 +
+        (0.08 * munch + nibble * 0.032 - alertUp * 0.11) * (1 - boundEnv) +
+        (chattering ? Math.sin(t * 28 + s.phase) * 0.11 : 0);
+      const headYawY = scanLook * 0.52;
+      const headRollZ =
+        scanLook * 0.09 + Math.sin(t * (staring ? 2.2 : 1.3) + s.phase) * (staring ? 0.07 : 0.04);
+
+      // Double-joint fluffy S-curve tail flick (tip whips with higher amplitude & phase lag!)
+      const pulse = (timeVal: number, period: number, width: number) => {
+        const px = ((timeVal % period) + period) % period;
+        return px < width ? px / width : 0;
+      };
+      const f1 = pulse(t + s.phase, chattering ? 0.9 : 3.7, chattering ? 0.7 : 0.75);
+      const f2 = pulse(t + s.phase + 1.2, chattering ? 0.9 : 3.7, 0.5);
+      const k1 = f1 ? Math.sin(f1 * Math.PI * 6) * (1 - f1) * (chattering ? 1.85 : staring ? 1.35 : 1.0) : 0;
+      const k2 = f2 ? Math.sin(f2 * Math.PI * 4) * (1 - f2) * (chattering ? 1.6 : 1.0) : 0;
+
+      // Tail trails backward dynamically during bounding hops, arches & flicks upright when paused
+      const tailBasePitchX =
+        -0.52 * boundEnv +
+        boundWave * 0.14 +
+        (k1 * 0.09 + Math.sin(t * 1.4 + s.phase) * 0.025) * (1 - boundEnv);
+      const tailBaseRollZ =
+        Math.sin(t * 0.95 + s.phase) * 0.045 + k2 * 0.08;
+      const tailTipPitchX =
+        -0.25 * boundEnv -
+        boundWave * 0.24 +
+        (-k1 * 0.28 + Math.sin(t * 1.4 + s.phase - 0.8) * 0.065) * (1 - boundEnv);
+      const tailTipRollZ =
+        Math.sin(t * 0.95 + s.phase - 0.7) * 0.09 + k2 * 0.24;
 
       this.writeSquirrelInstanceMatrices(
         s,
@@ -3367,10 +4019,14 @@ export class MontrealSoulManager {
         hop,
         bodyPitchX,
         bodyRollZ,
+        armsPitchX,
         headPitchX,
+        headYawY,
         headRollZ,
-        tailFlick,
-        tailRoll,
+        tailBasePitchX,
+        tailBaseRollZ,
+        tailTipPitchX,
+        tailTipRollZ,
       );
 
       if (s.morph === 'grey') greyDirty = true;
@@ -3399,13 +4055,20 @@ export class MontrealSoulManager {
     const sqA = this.squirrelAssets;
     if (greyDirty) {
       sqA.greyBodyInst.instanceMatrix.needsUpdate = true;
+      sqA.greyArmsInst.instanceMatrix.needsUpdate = true;
       sqA.greyHeadInst.instanceMatrix.needsUpdate = true;
-      sqA.greyTailInst.instanceMatrix.needsUpdate = true;
+      sqA.greyTailBaseInst.instanceMatrix.needsUpdate = true;
+      sqA.greyTailTipInst.instanceMatrix.needsUpdate = true;
     }
     if (blackDirty) {
       sqA.blackBodyInst.instanceMatrix.needsUpdate = true;
+      sqA.blackArmsInst.instanceMatrix.needsUpdate = true;
       sqA.blackHeadInst.instanceMatrix.needsUpdate = true;
-      sqA.blackTailInst.instanceMatrix.needsUpdate = true;
+      sqA.blackTailBaseInst.instanceMatrix.needsUpdate = true;
+      sqA.blackTailTipInst.instanceMatrix.needsUpdate = true;
+    }
+    if (greyDirty || blackDirty) {
+      sqA.eyeNoseInst.instanceMatrix.needsUpdate = true;
     }
     if (bagelDirty) {
       sqA.bagelInst.instanceMatrix.needsUpdate = true;
@@ -3802,30 +4465,38 @@ export class MontrealSoulManager {
     this.pairLeaderMap.clear();
     this.pairSteeringSet.clear();
 
-    // Dispose all 8 squirrel InstancedMeshes, merged geometries, materials & textures
+    // Dispose all squirrel InstancedMeshes, sculpted geometries, fur materials & textures
     const sq = this.squirrelAssets;
     sq.greyBodyInst.dispose();
     sq.blackBodyInst.dispose();
+    sq.greyArmsInst.dispose();
+    sq.blackArmsInst.dispose();
     sq.greyHeadInst.dispose();
     sq.blackHeadInst.dispose();
-    sq.greyTailInst.dispose();
-    sq.blackTailInst.dispose();
+    sq.eyeNoseInst.dispose();
+    sq.greyTailBaseInst.dispose();
+    sq.blackTailBaseInst.dispose();
+    sq.greyTailTipInst.dispose();
+    sq.blackTailTipInst.dispose();
     sq.bagelInst.dispose();
     sq.shadowInst.dispose();
     sq.greyBodyGeo.dispose();
     sq.blackBodyGeo.dispose();
+    sq.greyArmsGeo.dispose();
+    sq.blackArmsGeo.dispose();
     sq.greyHeadGeo.dispose();
     sq.blackHeadGeo.dispose();
-    sq.greyTailGeo.dispose();
-    sq.blackTailGeo.dispose();
+    sq.eyeNoseGeo.dispose();
+    sq.greyTailBaseGeo.dispose();
+    sq.blackTailBaseGeo.dispose();
+    sq.greyTailTipGeo.dispose();
+    sq.blackTailTipGeo.dispose();
     sq.bagelGeo.dispose();
     sq.shadowGeo.dispose();
-    sq.greyBodyMat.dispose();
-    sq.blackBodyMat.dispose();
-    sq.greyHeadMat.dispose();
-    sq.blackHeadMat.dispose();
-    sq.greyTailMat.dispose();
-    sq.blackTailMat.dispose();
+    sq.furTex.dispose();
+    sq.greyFurMat.dispose();
+    sq.blackFurMat.dispose();
+    sq.eyeNoseMat.dispose();
     sq.bagelTex.dispose();
     sq.bagelMat.dispose();
     sq.shadowTex.dispose();
