@@ -1,9 +1,15 @@
 import * as THREE from 'three';
-import type { LiveBixiDock, WorldManifest } from './types';
+import type { LiveBixiDock } from './types';
 import type { TerrainHeightSampler } from './terrainHeight';
-import type { RoadSegmentIndex } from './workers/chunkBuffers';
-import { Y_OFF_ROAD, Y_OFF_SIDEWALK } from './workers/chunkBuffers';
+import { Y_OFF_ROAD, Y_OFF_SIDEWALK, type RoadSegmentIndex } from './chunkConstants';
 import { pointInPolygonXZ, type BuildingCollider } from './collision';
+export {
+  BIXI_FALLBACK_URL,
+  fetchBixiFallbackDocks,
+  parseBixiFallbackSnapshot,
+  type BixiFallbackSnapshot,
+  type BixiFallbackStation,
+} from '../services/bixiService';
 
 /** Pitch between adjacent BIXI docking posts along the rail (meters). */
 export const DOCK_SPACING_M = 0.85;
@@ -23,8 +29,6 @@ export const PARKING_CURB_INSET_M = 1.2;
 export const SIDEWALK_CURB_OFFSET_M = 1.5;
 /** Maximum distance a raw station coordinate may snap to a `kind 1 | 2` road segment (meters). */
 export const MAX_SNAP_DISTANCE_M = 55;
-/** Fallback JSON path relative to `public/`. */
-export const BIXI_FALLBACK_URL = './data/bixi_stations_fallback.json';
 
 /** Local X offset of the kiosk relative to the rail end (`-railLen/2 - KIOSK_GAP_M`). */
 const KIOSK_GAP_M = 0.52;
@@ -70,23 +74,6 @@ export interface PlacedBixiStation {
   bikeLocalXs: number[];
   /** True if snapped to a real road segment; false if placed raw (e.g. before roads load). */
   snapped: boolean;
-}
-
-export interface BixiFallbackStation {
-  station_id: string;
-  name: string;
-  lat: number;
-  lon: number;
-  capacity: number;
-  num_bikes_available: number;
-  num_ebikes_available: number;
-  num_docks_available: number;
-}
-
-export interface BixiFallbackSnapshot {
-  source?: string;
-  fetched_at?: string;
-  stations: BixiFallbackStation[];
 }
 
 export function computeDockCount(capacity: number): number {
@@ -315,79 +302,6 @@ export function snapStationToRoad(
 
   // Every candidate side/shift overlapped a building collider: skip this station cleanly
   return null;
-}
-
-/**
- * Parse and validate `public/data/bixi_stations_fallback.json` into Zone A `LiveBixiDock[]`.
- */
-export function parseBixiFallbackSnapshot(
-  json: unknown,
-  manifest: Pick<WorldManifest, 'originLat' | 'originLon' | 'metersPerDegLat' | 'metersPerDegLon' | 'bounds'>,
-): LiveBixiDock[] {
-  if (!json || typeof json !== 'object') return [];
-  const rawStations = (json as { stations?: unknown }).stations;
-  if (!Array.isArray(rawStations)) return [];
-
-  const out: LiveBixiDock[] = [];
-  for (let i = 0; i < rawStations.length; i++) {
-    const s = rawStations[i] as Record<string, unknown> | null;
-    if (!s || typeof s !== 'object') continue;
-    const id = typeof s.station_id === 'string' || typeof s.station_id === 'number'
-      ? String(s.station_id)
-      : '';
-    const name = typeof s.name === 'string' ? s.name : '';
-    const lat = Number(s.lat);
-    const lon = Number(s.lon);
-    if (!id || !name || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-
-    const x = (lon - manifest.originLon) * manifest.metersPerDegLon;
-    const z = -(lat - manifest.originLat) * manifest.metersPerDegLat;
-    if (
-      x < manifest.bounds.minX + 60 ||
-      x > manifest.bounds.maxX - 60 ||
-      z < manifest.bounds.minZ + 60 ||
-      z > manifest.bounds.maxZ - 60
-    ) {
-      continue;
-    }
-
-    const bikesAvailable = Math.max(0, Math.floor(Number(s.num_bikes_available) || 0));
-    const ebikesAvailable = Math.min(
-      bikesAvailable,
-      Math.max(0, Math.floor(Number(s.num_ebikes_available) || 0)),
-    );
-    const classicBikesAvailable = bikesAvailable - ebikesAvailable;
-    const docksAvailable = Math.max(0, Math.floor(Number(s.num_docks_available) || 0));
-    const rawCap = Math.max(0, Math.floor(Number(s.capacity) || 0));
-    const capacity = rawCap > 0 ? rawCap : bikesAvailable + docksAvailable;
-
-    out.push({
-      stationId: id,
-      name,
-      x,
-      z,
-      lon,
-      lat,
-      capacity,
-      bikesAvailable,
-      ebikesAvailable,
-      classicBikesAvailable,
-      docksAvailable,
-    });
-  }
-  return out;
-}
-
-/**
- * Load bundled Zone A BIXI fallback snapshot when live GBFS is unreachable or times out.
- */
-export async function fetchBixiFallbackDocks(
-  manifest: Pick<WorldManifest, 'originLat' | 'originLon' | 'metersPerDegLat' | 'metersPerDegLon' | 'bounds'>,
-): Promise<LiveBixiDock[]> {
-  const res = await fetch(BIXI_FALLBACK_URL);
-  if (!res.ok) throw new Error(`BIXI fallback HTTP ${res.status}`);
-  const json = (await res.json()) as unknown;
-  return parseBixiFallbackSnapshot(json, manifest);
 }
 
 /**

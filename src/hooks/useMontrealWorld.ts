@@ -7,14 +7,12 @@ import {
   type RideActions,
 } from '../components/hud/types';
 import type { ViewportProfile } from './useViewportProfile';
-import { fetchBixiLive } from '../services/bixiService';
+import { fetchBixiFallbackDocks, fetchBixiLive } from '../services/bixiService';
 import { fetchMontrealWeather, getFallbackWeather } from '../services/weatherService';
 import type { BixiStation, LngLat, MontrealWeather, ZoneADataset } from '../types/montreal';
 import { extractIslandRings } from '../utils/geo';
 import type { MontrealWorldEngine } from '../world/MontrealWorldEngine';
-import type { RoadSegmentIndex } from '../world/chunkBuilder';
-import { fetchBixiFallbackDocks } from '../world/bixiStations';
-import { cancelSpeechSynthesis } from '../world/sound';
+import type { RoadSegmentIndex } from '../world/chunkConstants';
 import type {
   HoveredPlace,
   PickedPlace,
@@ -250,7 +248,8 @@ export function useMontrealWorld(): UseMontrealWorldResult {
 
     const touchFirst =
       typeof window !== 'undefined' &&
-      (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches);
+      (Math.min(window.innerWidth, window.innerHeight) < 768 ||
+        window.matchMedia('(pointer: coarse)').matches);
 
     const engine = new engineCtor({
       container: mountRef.current,
@@ -595,7 +594,13 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       setMuted: (nextMuted) => {
         mutedRef.current = nextMuted;
         setMutedState(nextMuted);
-        if (nextMuted) cancelSpeechSynthesis();
+        if (nextMuted && typeof window !== 'undefined') {
+          try {
+            window.speechSynthesis?.cancel();
+          } catch {
+            // Ignore platform speech synthesis errors
+          }
+        }
         engineRef.current?.setMuted(nextMuted);
       },
       setLocale: (nextLocale) => {

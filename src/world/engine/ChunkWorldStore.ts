@@ -7,10 +7,17 @@ import {
   buildChunkMeshFromBuffers,
   type BuiltChunk,
   type ChunkBuildPayload,
-  type RoadSegmentIndex,
 } from '../chunkBuilder';
-import { buildChunkBuffers } from '../workers/chunkBuffers';
+import type { RoadSegmentIndex } from '../chunkConstants';
 import { ChunkWorkerClient } from '../workers/ChunkWorkerClient';
+
+let chunkBuffersModulePromise: Promise<typeof import('../workers/chunkBuffers')> | null = null;
+function loadChunkBuffersModule(): Promise<typeof import('../workers/chunkBuffers')> {
+  if (!chunkBuffersModulePromise) {
+    chunkBuffersModulePromise = import('../workers/chunkBuffers');
+  }
+  return chunkBuffersModulePromise;
+}
 
 export interface NearbyCafe {
   name: string;
@@ -260,6 +267,9 @@ export class ChunkWorldStore {
       const data = (await res.json()) as ChunkData;
       if (this.disposed || !this.loadedChunks.has(key)) return false;
 
+      const { buildChunkBuffers } = await loadChunkBuffersModule();
+      if (this.disposed || !this.loadedChunks.has(key)) return false;
+
       const payload = buildChunkBuffers(data, this.terrain, { lod2Footprints });
       if (this.disposed || !this.loadedChunks.has(key)) return false;
 
@@ -457,6 +467,9 @@ export class ChunkWorldStore {
           }
           if (this.disposed || ac.signal.aborted) return;
 
+          const { buildChunkBuffers } = await loadChunkBuffersModule();
+          if (this.disposed || ac.signal.aborted) return;
+
           const payload = buildChunkBuffers(data, this.terrain, { lod2Footprints });
           if (this.disposed || ac.signal.aborted) return;
 
@@ -467,7 +480,28 @@ export class ChunkWorldStore {
             this.enqueueReady(ready);
           }
         } else if (this.workerClient) {
-          const payload = await this.workerClient.loadChunk(key, epoch, ac.signal, reqId);
+          let payload: ChunkBuildPayload | null = null;
+          try {
+            payload = await this.workerClient.loadChunk(key, epoch, ac.signal, reqId);
+          } catch {
+            if (
+              this.terrain &&
+              typeof globalThis.fetch === 'function' &&
+              !this.disposed &&
+              !ac.signal.aborted
+            ) {
+              const res = await globalThis.fetch(`${this.chunksBaseUrl}${key}.json`, {
+                signal: ac.signal,
+              });
+              if (res.ok && !this.disposed && !ac.signal.aborted) {
+                const data = (await res.json()) as ChunkData;
+                const { buildChunkBuffers } = await loadChunkBuffersModule();
+                if (!this.disposed && !ac.signal.aborted) {
+                  payload = buildChunkBuffers(data, this.terrain);
+                }
+              }
+            }
+          }
           if (this.disposed || ac.signal.aborted || !payload) return;
           const ready: ReadyQueueItem = { key, gx, gz, epoch, payload };
           if (commitImmediately) {
