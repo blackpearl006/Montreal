@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { VehicleCollider } from '../collision';
 import {
+  applySharedVehicleLampShader,
   buildBakedVehicleVisual,
   canLoadBakedCars,
   disposeBakedCarCaches,
@@ -39,21 +40,21 @@ interface ColoredPart {
 }
 
 const CAR_VARIANT_TO_BAKED_ID: readonly BakedCarId[] = [
-  'car_grand',    // 0: Porsche 911
-  'car_saloon',   // 1: Honda City
-  'car_saloon',   // 2: BMW M3 (sport paint)
-  'car_suv',      // 3: Mercedes-Benz G 63
-  'car_electric', // 4: Tesla Model 3
-  'car_hatch',    // 5: Toyota RAV4
+  'car_grand',    // 0: Full-size luxury SUV
+  'car_saloon',   // 1: Executive sedan
+  'car_small',    // 2: Compact city hatch
+  'car_suv',      // 3: Crossover SUV
+  'car_electric', // 4: Modern EV fastback
+  'car_hatch',    // 5: 5-door hatchback
 ] as const;
 
 const PRELOAD_BAKED_IDS: readonly BakedCarId[] = [
   'car_grand',
   'car_saloon',
+  'car_small',
   'car_suv',
   'car_electric',
   'car_hatch',
-  'taxi_electric',
   'white_van',
 ] as const;
 
@@ -62,9 +63,13 @@ function resolveBakedCarId(kind: VehicleKind, variantIdx: number): BakedCarId | 
     case 'car':
       return CAR_VARIANT_TO_BAKED_ID[variantIdx % CAR_VARIANT_TO_BAKED_ID.length];
     case 'taxi':
-      return 'taxi_electric';
+      // Authentic Montréal modern sedan / EV taxis with illuminated BONJOUR rooftop dome
+      return variantIdx % 2 === 0 ? 'car_saloon' : 'car_electric';
     case 'van':
       return 'white_van';
+    case 'police':
+      // Authentic SPVM Montreal Police Interceptor SUV
+      return 'car_suv';
     default:
       return null;
   }
@@ -243,42 +248,53 @@ function traceSillWithWheelArches(
   shape.lineTo(rearZ, sillY);
 }
 
+interface SplitWheelGeometry {
+  tireGeo: THREE.BufferGeometry;
+  rimGeo: THREE.BufferGeometry;
+}
+
 /**
- * Build a single spinning rubber wheel + dual-sided metallic silver 5-spoke hubcap geometry.
+ * Build a split spinning rubber tyre + machined 5-spoke metallic alloy rim geometry pair.
  * Centered at `(0, 0, 0)`, axle along X so `wheel.rotation.x` spins smoothly!
  */
-function buildWheelGeometry(radius: number, tireWidth: number): THREE.BufferGeometry {
-  const parts: ColoredPart[] = [];
+function buildWheelGeometry(radius: number, tireWidth: number): SplitWheelGeometry {
+  const tireParts: ColoredPart[] = [];
+  const rimParts: ColoredPart[] = [];
 
-  // Black rubber tire tread & sidewall
-  const tireGeo = new THREE.CylinderGeometry(radius, radius, tireWidth, 16);
+  // Black vulcanized rubber tire tread & sidewall with sculpted shoulder bevels
+  const tireGeo = new THREE.CylinderGeometry(radius, radius, tireWidth, 20);
   tireGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: tireGeo, color: 0x171a20 });
+  tireParts.push({ geo: tireGeo, color: 0x1c1f25 });
 
-  // Slightly recessed inner sidewall shadow ring
-  const rimRecessGeo = new THREE.CylinderGeometry(radius * 0.68, radius * 0.68, tireWidth + 0.012, 14);
+  // Slightly proud outer rubber sidewall shoulder ring
+  const sidewallGeo = new THREE.CylinderGeometry(radius * 0.87, radius * 0.87, tireWidth + 0.012, 18);
+  sidewallGeo.rotateZ(Math.PI / 2);
+  tireParts.push({ geo: sidewallGeo, color: 0x252931 });
+
+  // Recessed inner tyre bead shadow ring
+  const rimRecessGeo = new THREE.CylinderGeometry(radius * 0.67, radius * 0.67, tireWidth + 0.016, 16);
   rimRecessGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: rimRecessGeo, color: 0x262d38 });
+  tireParts.push({ geo: rimRecessGeo, color: 0x15181e });
 
-  // Outer silver metallic alloy rim ring
-  const alloyRimGeo = new THREE.CylinderGeometry(radius * 0.62, radius * 0.62, tireWidth + 0.022, 14);
+  // Outer machined silver alloy rim lip
+  const alloyRimGeo = new THREE.CylinderGeometry(radius * 0.63, radius * 0.63, tireWidth + 0.024, 18);
   alloyRimGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: alloyRimGeo, color: 0xcbd5e1 });
+  rimParts.push({ geo: alloyRimGeo, color: 0xdbe3ec });
 
-  // Dark inner brake-rotor backing so 5 silver spokes stand out sharply when spinning!
-  const rotorGeo = new THREE.CylinderGeometry(radius * 0.50, radius * 0.50, tireWidth + 0.028, 12);
+  // Dark gunmetal inner brake-rotor backing so 5 diamond-cut spokes pop sharply when spinning!
+  const rotorGeo = new THREE.CylinderGeometry(radius * 0.51, radius * 0.51, tireWidth + 0.028, 14);
   rotorGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: rotorGeo, color: 0x2d3748 });
+  rimParts.push({ geo: rotorGeo, color: 0x2c3442 });
 
-  // 5 radial silver spokes across both sides (makes spinning unmistakable up close!)
-  const spokeLen = radius * 0.96;
-  const spokeThick = Math.max(0.032, radius * 0.12);
+  // 5 radial diamond-cut alloy spokes across both sides
+  const spokeLen = radius * 0.98;
+  const spokeThick = Math.max(0.032, radius * 0.115);
   for (let i = 0; i < 5; i++) {
     const angle = (i / 5) * Math.PI;
     const spokeGeo = new THREE.BoxGeometry(tireWidth + 0.036, spokeLen, spokeThick);
-    parts.push({
+    rimParts.push({
       geo: spokeGeo,
-      color: 0xe2e8f0,
+      color: 0xeaf0f6,
       matrix: makeTransform(0, 0, 0, angle, 0, 0),
     });
   }
@@ -286,48 +302,57 @@ function buildWheelGeometry(radius: number, tireWidth: number): THREE.BufferGeom
   // Center lug cap
   const centerCapGeo = new THREE.CylinderGeometry(radius * 0.16, radius * 0.16, tireWidth + 0.044, 10);
   centerCapGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: centerCapGeo, color: 0x475569 });
+  rimParts.push({ geo: centerCapGeo, color: 0x475569 });
 
-  return mergeColoredParts(parts);
+  return {
+    tireGeo: mergeColoredParts(tireParts),
+    rimGeo: mergeColoredParts(rimParts),
+  };
 }
 
 /**
- * Build a heavy-duty multi-bolt transit bus wheel geometry (10-lug hub, deep-dish steel rim, chunky tire).
+ * Build a heavy-duty split transit bus wheel geometry pair (vulcanized ribbed tyre + 10-lug brushed steel rim).
  */
-function buildBusWheelGeometry(radius: number, tireWidth: number): THREE.BufferGeometry {
-  const parts: ColoredPart[] = [];
+function buildBusWheelGeometry(radius: number, tireWidth: number): SplitWheelGeometry {
+  const tireParts: ColoredPart[] = [];
+  const rimParts: ColoredPart[] = [];
 
   // Heavy rubber tire casing
-  const tireGeo = new THREE.CylinderGeometry(radius, radius, tireWidth, 20);
+  const tireGeo = new THREE.CylinderGeometry(radius, radius, tireWidth, 24);
   tireGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: tireGeo, color: 0x15181e });
+  tireParts.push({ geo: tireGeo, color: 0x1a1e24 });
 
-  // Slightly proud sculpted rubber sidewall bead rings
-  const beadGeo = new THREE.CylinderGeometry(radius * 0.88, radius * 0.88, tireWidth + 0.014, 18);
+  // Sculpted rubber sidewall bead rings
+  const beadGeo = new THREE.CylinderGeometry(radius * 0.87, radius * 0.87, tireWidth + 0.016, 22);
   beadGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: beadGeo, color: 0x1e222a });
+  tireParts.push({ geo: beadGeo, color: 0x242933 });
 
-  // Deep-dish heavy commercial brushed steel rim
-  const rimGeo = new THREE.CylinderGeometry(radius * 0.58, radius * 0.58, tireWidth + 0.024, 18);
+  // Inner dark tire-to-rim seat ring
+  const seatGeo = new THREE.CylinderGeometry(radius * 0.65, radius * 0.65, tireWidth + 0.020, 20);
+  seatGeo.rotateZ(Math.PI / 2);
+  tireParts.push({ geo: seatGeo, color: 0x13161b });
+
+  // Deep-dish heavy commercial brushed steel / aluminum rim
+  const rimGeo = new THREE.CylinderGeometry(radius * 0.59, radius * 0.59, tireWidth + 0.026, 20);
   rimGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: rimGeo, color: 0xc8d2de });
+  rimParts.push({ geo: rimGeo, color: 0xd5dde7 });
 
   // Inner dark recessed wheel dish
-  const dishGeo = new THREE.CylinderGeometry(radius * 0.48, radius * 0.48, tireWidth + 0.030, 16);
+  const dishGeo = new THREE.CylinderGeometry(radius * 0.48, radius * 0.48, tireWidth + 0.032, 18);
   dishGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: dishGeo, color: 0x384150 });
+  rimParts.push({ geo: dishGeo, color: 0x3a4454 });
 
   // Raised center axle hub barrel
-  const hubGeo = new THREE.CylinderGeometry(radius * 0.24, radius * 0.26, tireWidth + 0.068, 12);
+  const hubGeo = new THREE.CylinderGeometry(radius * 0.24, radius * 0.26, tireWidth + 0.068, 14);
   hubGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: hubGeo, color: 0x94a3b8 });
+  rimParts.push({ geo: hubGeo, color: 0x9aa8ba });
 
-  // Hub end cap + 2 cross ridges so wheel rotation reads unmistakably up close
+  // Hub end cap
   const capGeo = new THREE.CylinderGeometry(radius * 0.14, radius * 0.14, tireWidth + 0.082, 10);
   capGeo.rotateZ(Math.PI / 2);
-  parts.push({ geo: capGeo, color: 0x1f2937 });
+  rimParts.push({ geo: capGeo, color: 0x252e3d });
 
-  // 10-bolt heavy commercial lug ring (both sides!)
+  // 10-bolt heavy commercial lug ring (both sides!) + ventilation slots
   const boltR = radius * 0.36;
   for (let i = 0; i < 10; i++) {
     const a = (i / 10) * Math.PI * 2;
@@ -335,14 +360,17 @@ function buildBusWheelGeometry(radius: number, tireWidth: number): THREE.BufferG
     const bz = Math.cos(a) * boltR;
     const boltGeo = new THREE.CylinderGeometry(0.019, 0.019, tireWidth + 0.056, 6);
     boltGeo.rotateZ(Math.PI / 2);
-    parts.push({
+    rimParts.push({
       geo: boltGeo,
-      color: 0xe2e8f0,
+      color: 0xeef3f8,
       matrix: makeTransform(0, by, bz),
     });
   }
 
-  return mergeColoredParts(parts);
+  return {
+    tireGeo: mergeColoredParts(tireParts),
+    rimGeo: mergeColoredParts(rimParts),
+  };
 }
 
 /**
@@ -352,38 +380,44 @@ function buildBusWheelGeometry(radius: number, tireWidth: number): THREE.BufferG
 function createStmSideLiveryTexture(mirrorRight: boolean): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 256;
+  c.width = 2048;
+  c.height = 512;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
 
   ctx.save();
+  ctx.scale(2, 2);
   if (mirrorRight) {
     // Flip horizontally so chevrons always sweep cleanly forward-to-back on both sides
     ctx.translate(1024, 0);
     ctx.scale(-1, 1);
   }
 
-  // Crisp pearl-white Nova Bus lower body
+  // Crisp pearl-white Nova Bus lower body with subtle vertical shading
   const bg = ctx.createLinearGradient(0, 0, 0, 256);
-  bg.addColorStop(0, '#f8fafc');
-  bg.addColorStop(0.85, '#eef3f8');
-  bg.addColorStop(1, '#dce4ee');
+  bg.addColorStop(0, '#f4f7fb');
+  bg.addColorStop(0.78, '#e8eef5');
+  bg.addColorStop(1, '#d2dce7');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 1024, 256);
 
-  // Subtle horizontal panel seam lines
-  ctx.strokeStyle = 'rgba(100, 116, 139, 0.22)';
-  ctx.lineWidth = 2;
+  // Subtle horizontal & vertical Nova Bus LFS body panel seams
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.26)';
+  ctx.lineWidth = 1.5;
   for (const sx of [160, 320, 480, 640, 800, 910]) {
     ctx.beginPath();
     ctx.moveTo(sx, 0);
     ctx.lineTo(sx, 256);
     ctx.stroke();
   }
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.18)';
+  ctx.beginPath();
+  ctx.moveTo(0, 74);
+  ctx.lineTo(1024, 74);
+  ctx.stroke();
 
   // Signature deep STM navy chevron band along lower skirt
-  ctx.fillStyle = '#004b87';
+  ctx.fillStyle = '#004680';
   ctx.beginPath();
   ctx.moveTo(0, 178);
   ctx.lineTo(1024, 152);
@@ -429,12 +463,23 @@ function createStmSideLiveryTexture(mirrorRight: boolean): THREE.CanvasTexture |
   ctx.fillStyle = '#8cc63f';
   ctx.fillRect(0, 82, 1024, 12);
 
-  // Subtle dark lower rubber rub rail
-  ctx.fillStyle = '#1e2530';
-  ctx.fillRect(0, 226, 1024, 14);
+  // Subtle dark lower rubber rub rail + reflective side markers + slight urban road-spray grounding
+  ctx.fillStyle = '#181e27';
+  ctx.fillRect(0, 224, 1024, 16);
+  ctx.fillStyle = '#f59e0b';
+  for (const rx of [92, 502, 912]) {
+    ctx.fillRect(rx, 228, 22, 7);
+  }
+  const grimeGrad = ctx.createLinearGradient(0, 186, 0, 256);
+  grimeGrad.addColorStop(0, 'rgba(24, 22, 20, 0.0)');
+  grimeGrad.addColorStop(1, 'rgba(24, 22, 20, 0.28)');
+  ctx.fillStyle = grimeGrad;
+  ctx.fillRect(0, 186, 1024, 70);
 
   // Un-flip text so STM lettering always reads left-to-right!
   ctx.restore();
+  ctx.save();
+  ctx.scale(2, 2);
 
   // Bold STM wordmark + unit number
   ctx.fillStyle = '#004b87';
@@ -451,58 +496,70 @@ function createStmSideLiveryTexture(mirrorRight: boolean): THREE.CanvasTexture |
   ctx.font = '700 20px ui-monospace, SFMono-Regular, monospace';
   ctx.textAlign = mirrorRight ? 'left' : 'right';
   ctx.fillText('34-108', mirrorRight ? 54 : 970, 200);
+  ctx.restore();
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
- * Create dark-tinted panoramic STM side window strip texture showing subtle blue passenger
- * seat-backs, yellow grab stanchions, black mullions, and diagonal daylight reflection sheen.
+ * Create crisp 2048x384 dark-tinted panoramic STM side window strip texture showing subtle blue
+ * passenger seat-backs, yellow grab stanchions, overhead cabin strip, black mullions, and sky sheen.
  */
 function createStmSideWindowTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 192;
+  c.width = 2048;
+  c.height = 384;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
 
+  ctx.save();
+  ctx.scale(2, 2);
+
   // Deep tinted automotive transit glass base
   const g = ctx.createLinearGradient(0, 0, 0, 192);
-  g.addColorStop(0, '#0a1420');
-  g.addColorStop(0.45, '#122234');
-  g.addColorStop(1, '#0c1826');
+  g.addColorStop(0, '#070f1a');
+  g.addColorStop(0.42, '#0f1f30');
+  g.addColorStop(1, '#09131f');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 1024, 192);
 
+  // Subtle warm interior ceiling light strip visible behind upper glass
+  const ceilGlow = ctx.createLinearGradient(0, 14, 0, 56);
+  ceilGlow.addColorStop(0, 'rgba(255, 224, 170, 0.24)');
+  ceilGlow.addColorStop(1, 'rgba(255, 224, 170, 0.0)');
+  ctx.fillStyle = ceilGlow;
+  ctx.fillRect(0, 14, 1024, 42);
+
   // Subtle rows of iconic Montreal STM blue upholstered passenger seat-backs inside!
   for (let sx = 44; sx < 970; sx += 78) {
-    ctx.fillStyle = 'rgba(0, 130, 198, 0.34)';
-    ctx.fillRect(sx, 110, 38, 66);
-    ctx.fillStyle = 'rgba(0, 168, 232, 0.25)';
-    ctx.fillRect(sx + 2, 104, 34, 12);
+    ctx.fillStyle = 'rgba(0, 126, 194, 0.34)';
+    ctx.fillRect(sx, 112, 36, 64);
+    ctx.fillStyle = 'rgba(0, 166, 230, 0.24)';
+    ctx.fillRect(sx + 2, 106, 32, 10);
     // Faint chrome/yellow vertical grab pole
     if ((sx / 78) % 2 < 1) {
-      ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
-      ctx.fillRect(sx - 10, 16, 4, 170);
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
+      ctx.fillRect(sx - 10, 16, 3.5, 170);
     }
   }
 
   // Diagonal glossy glass sky reflection sweep
   const sheen = ctx.createLinearGradient(120, 0, 560, 192);
   sheen.addColorStop(0, 'rgba(255,255,255,0)');
-  sheen.addColorStop(0.45, 'rgba(205,230,255,0.11)');
-  sheen.addColorStop(0.55, 'rgba(255,255,255,0.18)');
-  sheen.addColorStop(0.66, 'rgba(205,230,255,0.05)');
+  sheen.addColorStop(0.45, 'rgba(205,230,255,0.13)');
+  sheen.addColorStop(0.55, 'rgba(255,255,255,0.22)');
+  sheen.addColorStop(0.66, 'rgba(205,230,255,0.06)');
   sheen.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = sheen;
   ctx.fillRect(0, 0, 1024, 192);
 
   // Crisp upper/lower black gasket frame & vertical Nova Bus LFS window mullions
-  ctx.fillStyle = '#090e16';
+  ctx.fillStyle = '#070a10';
   ctx.fillRect(0, 0, 1024, 14);
   ctx.fillRect(0, 178, 1024, 14);
   for (const mx of [0, 164, 336, 512, 688, 860, 1010]) {
@@ -510,8 +567,53 @@ function createStmSideWindowTexture(): THREE.CanvasTexture | null {
   }
 
   // Upper horizontal hopper-vent line
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+  ctx.fillStyle = 'rgba(10, 16, 26, 0.78)';
   ctx.fillRect(0, 44, 1024, 5);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Create warm interior cabin emissive mask for STM bus side windows (glows gently at blue hour/night).
+ */
+function createStmWindowEmissiveTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 96;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, 512, 96);
+
+  // Warm transit cabin fluorescent glow inside window bays
+  const g = ctx.createLinearGradient(0, 8, 0, 88);
+  g.addColorStop(0, '#ffe3b0');
+  g.addColorStop(0.32, '#d8a86a');
+  g.addColorStop(0.75, '#6e5234');
+  g.addColorStop(1, '#261d14');
+  ctx.fillStyle = g;
+  ctx.fillRect(8, 8, 496, 80);
+
+  // Darken seat-back silhouettes so interior depth reads cleanly at night
+  ctx.fillStyle = 'rgba(10, 18, 28, 0.78)';
+  for (let sx = 22; sx < 485; sx += 39) {
+    ctx.fillRect(sx, 54, 19, 34);
+  }
+
+  // Opaque black window mullions & frame gaskets (never glow!)
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, 512, 8);
+  ctx.fillRect(0, 88, 512, 8);
+  for (const mx of [0, 82, 168, 256, 344, 430, 504]) {
+    ctx.fillRect(mx, 0, 9, 96);
+  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -526,36 +628,41 @@ function createStmSideWindowTexture(): THREE.CanvasTexture | null {
 function createStmRouteTexture(routeLabel: string): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
+  canvas.width = 512;
+  canvas.height = 128;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
+  ctx.save();
+  ctx.scale(2, 2);
+
   // Matte black LED bezel
-  ctx.fillStyle = '#090c12';
+  ctx.fillStyle = '#070a0f';
   ctx.fillRect(0, 0, 256, 64);
-  ctx.strokeStyle = '#1f2937';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(2, 2, 252, 60);
+  ctx.strokeStyle = '#1b2430';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(1.5, 1.5, 253, 61);
 
   // Subtle LED matrix grid sheen
   ctx.fillStyle = 'rgba(255, 174, 26, 0.08)';
-  for (let y = 8; y < 56; y += 6) {
-    ctx.fillRect(8, y, 240, 2);
+  for (let y = 8; y < 56; y += 5) {
+    ctx.fillRect(8, y, 240, 1.5);
   }
 
   // Glowing amber-gold LED route number + street name
-  ctx.font = 'bold 30px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = '800 30px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.shadowColor = '#ff8c00';
-  ctx.shadowBlur = 10;
-  ctx.fillStyle = '#ffb923';
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = '#ffc130';
   ctx.fillText(routeLabel, 128, 34);
   ctx.shadowBlur = 0;
+  ctx.restore();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
 }
@@ -615,23 +722,126 @@ function createSpvmDecalTexture(): THREE.CanvasTexture | null {
 }
 
 /**
- * Soft radial ground contact shadow texture for grounded vehicles (eliminates floating look).
+ * Sculpted rounded-rectangle automotive ground contact shadow + 4 darker tire contact AO patches
+ * (eliminates floating look under chassis sills, bumpers, and all 4 tyres on Y_OFF_ROAD asphalt).
  */
 function createVehicleShadowTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
+  const size = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  const grad = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
-  grad.addColorStop(0, 'rgba(10,14,22,0.52)');
-  grad.addColorStop(0.55, 'rgba(10,14,22,0.32)');
-  grad.addColorStop(1, 'rgba(10,14,22,0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(canvas);
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  // Normalized chassis rounded-rect half extents inside [0..1] plane (matches ~2.52*halfW x ~2.26*halfL)
+  const hx = 0.36;
+  const hy = 0.40;
+  const cornerR = 0.08;
+
+  for (let py = 0; py < size; py++) {
+    const ny = (py + 0.5) / size - 0.5;
+    for (let px = 0; px < size; px++) {
+      const nx = (px + 0.5) / size - 0.5;
+
+      // Signed distance to rounded rectangle footprint
+      const qx = Math.abs(nx) - (hx - cornerR);
+      const qy = Math.abs(ny) - (hy - cornerR);
+      const outside = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
+      const inside = Math.min(Math.max(qx, qy), 0);
+      const sdf = outside + inside - cornerR;
+
+      // Smooth soft penumbra outside the body footprint, rich dark core underneath chassis
+      const bodyAo =
+        sdf <= 0
+          ? 0.84 - 0.14 * Math.min(1, (-sdf) / 0.12) * -1 // deepest near center (0.86..0.90)
+          : 0.84 * Math.exp(-Math.pow(sdf / 0.072, 1.75));
+      const bodyAlpha = sdf <= 0 ? 0.82 + 0.08 * Math.min(1, -sdf / 0.14) : bodyAo;
+
+      // 4 localized darker wheel-contact shadow patches right under front & rear axles
+      let wheelAlpha = 0;
+      for (const sx of [-0.33, 0.33]) {
+        for (const sy of [-0.27, 0.27]) {
+          const dx = (nx - sx) / 0.075;
+          const dy = (ny - sy) / 0.095;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < 3.5) {
+            wheelAlpha = Math.max(wheelAlpha, 0.94 * Math.exp(-d2 * 1.45));
+          }
+        }
+      }
+
+      // Smooth edge fade to exact 0 at texture boundary (prevents quad-edge seams)
+      const edgeX = Math.max(0, 1 - Math.abs(nx) / 0.49);
+      const edgeY = Math.max(0, 1 - Math.abs(ny) / 0.49);
+      const edgeFade = Math.min(1, Math.min(edgeX, edgeY) * 8);
+
+      const alpha = Math.max(0, Math.min(0.95, Math.max(bodyAlpha, wheelAlpha) * edgeFade));
+      const idx = (py * size + px) * 4;
+      data[idx] = 6;
+      data[idx + 1] = 8;
+      data[idx + 2] = 13;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
 }
+
+/**
+ * Additive radial crimson brake-light glow sprite texture (only visible while braking!).
+ */
+function createBrakeGlowHaloTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0.0, 'rgba(255, 75, 55, 0.94)');
+  g.addColorStop(0.3, 'rgba(255, 22, 26, 0.58)');
+  g.addColorStop(0.65, 'rgba(215, 10, 16, 0.16)');
+  g.addColorStop(1.0, 'rgba(180, 0, 10, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Pure white radial glow sprite texture (tinted cleanly via material emissive/color for bus headlights).
+ */
+function createWhiteRadialGlowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+  g.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  g.addColorStop(0.28, 'rgba(255, 252, 244, 0.65)');
+  g.addColorStop(0.62, 'rgba(255, 248, 232, 0.18)');
+  g.addColorStop(1.0, 'rgba(255, 240, 210, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Shared night/snow state cached for zero-allocation vehicle lighting updates. */
+const vehicleLightState = {
+  isNight: false,
+  isSnowing: false,
+};
 
 /**
  * Create the iconic Montreal illuminated `BONJOUR` rooftop taxi lantern texture.
@@ -974,38 +1184,31 @@ function buildStmBusGeos(): ArchetypeGeos {
   shellShape.closePath();
 
   const bodyParts: ColoredPart[] = [
-    // Crisp pearl-white Nova Bus transit shell
-    { geo: extrudeSideProfile(shellShape, 2.50, 0.055), color: 0xf6f8fb },
+    // Crisp pearl-white Nova Bus transit shell (subtle off-white so highlights catch clearcoat!)
+    { geo: extrudeSideProfile(shellShape, 2.50, 0.055), color: 0xeaf0f6 },
     // Deep turquoise-blue rounded aerodynamic upper header accent stripe wrapping front cap
     { geo: new THREE.BoxGeometry(2.44, 0.16, 0.42), color: 0x009ee0, matrix: makeTransform(0, 3.08, -5.18, 0.28, 0, 0) },
     // Navy wraparound lower bumper valance cap
-    { geo: new THREE.BoxGeometry(2.52, 0.26, 0.22), color: 0x004b87, matrix: makeTransform(0, 0.62, -5.52) },
-    { geo: new THREE.BoxGeometry(2.52, 0.28, 0.22), color: 0x004b87, matrix: makeTransform(0, 0.64, 5.52) },
+    { geo: new THREE.BoxGeometry(2.52, 0.26, 0.22), color: 0x004680, matrix: makeTransform(0, 0.62, -5.52) },
+    { geo: new THREE.BoxGeometry(2.52, 0.28, 0.22), color: 0x004680, matrix: makeTransform(0, 0.64, 5.52) },
     // Subtle STM rear turquoise & navy livery header band
     { geo: new THREE.BoxGeometry(2.50, 0.42, 0.14), color: 0x009ee0, matrix: makeTransform(0, 2.52, 5.51) },
     { geo: new THREE.BoxGeometry(2.50, 0.10, 0.14), color: 0x8cc63f, matrix: makeTransform(0, 2.26, 5.51) },
     // Sculpted multi-tier rooftop HVAC / hybrid battery pod with aerodynamic front & rear fairings!
-    { geo: new THREE.BoxGeometry(1.98, 0.22, 6.20), color: 0xe6edf4, matrix: makeTransform(0, 3.27, 0.45) },
-    { geo: new THREE.BoxGeometry(1.70, 0.10, 4.60), color: 0xd7e0ea, matrix: makeTransform(0, 3.40, 0.62) },
+    { geo: new THREE.BoxGeometry(1.98, 0.22, 6.20), color: 0xdfe7f0, matrix: makeTransform(0, 3.27, 0.45) },
+    { geo: new THREE.BoxGeometry(1.70, 0.10, 4.60), color: 0xd0dae5, matrix: makeTransform(0, 3.40, 0.62) },
     {
       geo: new THREE.BoxGeometry(1.96, 0.19, 0.86),
-      color: 0xdce5ef,
+      color: 0xd4dfe9,
       matrix: makeTransform(0, 3.21, -2.98, -0.24, 0, 0),
     },
     {
       geo: new THREE.BoxGeometry(1.96, 0.19, 0.80),
-      color: 0xdce5ef,
+      color: 0xd4dfe9,
       matrix: makeTransform(0, 3.21, 3.92, 0.24, 0, 0),
     },
     // Rear aerodynamic engine roof cowl
     { geo: new THREE.BoxGeometry(2.16, 0.18, 1.15), color: 0x009ee0, matrix: makeTransform(0, 3.20, 4.86) },
-    // Interior subtle driver seat headrest & passenger blue seat-backs visible through front glass!
-    { geo: new THREE.BoxGeometry(0.42, 0.56, 0.16), color: 0x0066a6, matrix: makeTransform(-0.68, 1.48, -4.55) },
-    ...[-0.78, -0.34, 0.34, 0.78].map((sx) => ({
-      geo: new THREE.BoxGeometry(0.36, 0.42, 0.10),
-      color: 0x0077b6,
-      matrix: makeTransform(sx, 1.44, -3.20),
-    })),
   ];
 
   // Recessed dark wheel-well arch liners wrapping all 4 heavy bus tires!
@@ -1030,72 +1233,86 @@ function buildStmBusGeos(): ArchetypeGeos {
     // Deep recessed dark wheel-well underbody
     { geo: new THREE.BoxGeometry(1.82, 0.68, 10.55), color: 0x101319, matrix: makeTransform(0, 0.64, 0) },
     ...wheelArchParts,
-    // Dark recessed front cabin alcove (dashboard + steering wheel + driver silhouette!)
-    { geo: new THREE.BoxGeometry(2.38, 1.66, 0.24), color: 0x0b1119, matrix: makeTransform(0, 1.98, -5.42) },
-    { geo: new THREE.BoxGeometry(2.26, 0.42, 0.28), color: 0x1e293b, matrix: makeTransform(0, 1.24, -5.46) },
-    // Steering wheel ring
-    { geo: new THREE.TorusGeometry(0.16, 0.022, 6, 14), color: 0x3b495e, matrix: makeTransform(-0.68, 1.50, -5.51, -0.68, 0, 0) },
-    // Subtle driver torso & head silhouette seated on left (-X)
-    { geo: new THREE.BoxGeometry(0.42, 0.56, 0.16), color: 0x253347, matrix: makeTransform(-0.68, 1.52, -5.48) },
-    { geo: new THREE.SphereGeometry(0.145, 10, 8), color: 0x475569, matrix: makeTransform(-0.68, 1.92, -5.48) },
+    // Dark recessed front cabin alcove (dashboard + steering wheel + soft dark driver silhouette)
+    { geo: new THREE.BoxGeometry(2.40, 1.70, 0.24), color: 0x090e15, matrix: makeTransform(0, 1.98, -5.42) },
+    { geo: new THREE.BoxGeometry(2.26, 0.38, 0.26), color: 0x161f2d, matrix: makeTransform(0, 1.24, -5.45) },
+    // Sleek black wraparound Nova Bus LFS front windshield A-pillars, header & sill gasket mask!
+    { geo: new THREE.BoxGeometry(0.11, 1.76, 0.16), color: 0x0c1017, matrix: makeTransform(-1.22, 1.98, -5.56) },
+    { geo: new THREE.BoxGeometry(0.11, 1.76, 0.16), color: 0x0c1017, matrix: makeTransform(1.22, 1.98, -5.56) },
+    { geo: new THREE.BoxGeometry(2.50, 0.12, 0.16), color: 0x0c1017, matrix: makeTransform(0, 2.84, -5.56) },
+    { geo: new THREE.BoxGeometry(2.50, 0.10, 0.16), color: 0x0c1017, matrix: makeTransform(0, 1.12, -5.58) },
+    // Recessed smoked headlight housings & front lower grille slats between headlamps
+    { geo: new THREE.BoxGeometry(0.46, 0.20, 0.08), color: 0x0d1219, matrix: makeTransform(-0.92, 0.78, -5.58) },
+    { geo: new THREE.BoxGeometry(0.46, 0.20, 0.08), color: 0x0d1219, matrix: makeTransform(0.92, 0.78, -5.58) },
+    { geo: new THREE.BoxGeometry(1.16, 0.16, 0.06), color: 0x111720, matrix: makeTransform(0, 0.78, -5.58) },
+    { geo: new THREE.BoxGeometry(1.06, 0.025, 0.07), color: 0x64748b, matrix: makeTransform(0, 0.81, -5.59) },
+    { geo: new THREE.BoxGeometry(1.06, 0.025, 0.07), color: 0x64748b, matrix: makeTransform(0, 0.75, -5.59) },
+    // Steering wheel ring + subtle dark driver silhouette recessed behind glass
+    { geo: new THREE.TorusGeometry(0.16, 0.02, 6, 14), color: 0x263142, matrix: makeTransform(-0.68, 1.48, -5.48, -0.68, 0, 0) },
+    { geo: new THREE.BoxGeometry(0.38, 0.48, 0.14), color: 0x151e2c, matrix: makeTransform(-0.68, 1.48, -5.45) },
+    { geo: new THREE.SphereGeometry(0.125, 10, 8), color: 0x1e293b, matrix: makeTransform(-0.68, 1.84, -5.45) },
     // Faint blue passenger seat-backs visible inside front windshield alcove
     ...[-0.12, 0.34, 0.78].map((sx) => ({
-      geo: new THREE.BoxGeometry(0.32, 0.36, 0.08),
-      color: 0x0a4d7a,
-      matrix: makeTransform(sx, 1.56, -5.45),
+      geo: new THREE.BoxGeometry(0.30, 0.34, 0.08),
+      color: 0x083b5e,
+      matrix: makeTransform(sx, 1.52, -5.44),
     })),
     // Twin dark recessed HVAC roof cooling fan grilles
     { geo: new THREE.BoxGeometry(1.36, 0.04, 0.90), color: 0x1e2530, matrix: makeTransform(0, 3.46, -0.65) },
     { geo: new THREE.BoxGeometry(1.36, 0.04, 0.90), color: 0x1e2530, matrix: makeTransform(0, 3.46, 1.65) },
     // Twin black windshield wipers angled cleanly across lower front glass!
-    { geo: new THREE.BoxGeometry(0.032, 0.88, 0.03), color: 0x0b0e14, matrix: makeTransform(-0.62, 1.52, -5.66, 0.04, 0, -0.58) },
-    { geo: new THREE.BoxGeometry(0.032, 0.88, 0.03), color: 0x0b0e14, matrix: makeTransform(0.32, 1.52, -5.66, 0.04, 0, -0.58) },
-    // Twin dark bi-fold passenger doors on CURB (+X) side
-    { geo: new THREE.BoxGeometry(0.06, 2.18, 1.12), color: 0x141d2b, matrix: makeTransform(1.255, 1.46, -4.45) },
-    { geo: new THREE.BoxGeometry(0.06, 2.18, 1.18), color: 0x141d2b, matrix: makeTransform(1.255, 1.46, 0.35) },
+    { geo: new THREE.BoxGeometry(0.026, 0.84, 0.025), color: 0x0b0e14, matrix: makeTransform(-0.62, 1.50, -5.66, 0.04, 0, -0.58) },
+    { geo: new THREE.BoxGeometry(0.026, 0.84, 0.025), color: 0x0b0e14, matrix: makeTransform(0.32, 1.50, -5.66, 0.04, 0, -0.58) },
+    // Twin dark bi-fold passenger doors on CURB (+X) side with subtle frame gasket
+    { geo: new THREE.BoxGeometry(0.06, 2.18, 1.12), color: 0x121b28, matrix: makeTransform(1.255, 1.46, -4.45) },
+    { geo: new THREE.BoxGeometry(0.06, 2.18, 1.18), color: 0x121b28, matrix: makeTransform(1.255, 1.46, 0.35) },
     // Heavy black rubber transit bumpers front & rear
     { geo: new THREE.BoxGeometry(2.56, 0.28, 0.22), color: 0x14181e, matrix: makeTransform(0, 0.42, -5.60) },
     { geo: new THREE.BoxGeometry(2.56, 0.30, 0.22), color: 0x14181e, matrix: makeTransform(0, 0.44, 5.58) },
-    // Authentic Montreal STM FRONT-BUMPER FOLDED BICYCLE RACK (Sportworks 2-bike steel rack!)
-    { geo: new THREE.BoxGeometry(1.78, 0.055, 0.14), color: 0x1f252e, matrix: makeTransform(0, 0.48, -5.78) },
-    { geo: new THREE.BoxGeometry(0.06, 0.56, 0.06), color: 0x262f3c, matrix: makeTransform(-0.84, 0.72, -5.78) },
-    { geo: new THREE.BoxGeometry(0.06, 0.56, 0.06), color: 0x262f3c, matrix: makeTransform(0.84, 0.72, -5.78) },
-    { geo: new THREE.BoxGeometry(1.74, 0.05, 0.05), color: 0x262f3c, matrix: makeTransform(0, 0.98, -5.78) },
-    { geo: new THREE.BoxGeometry(0.46, 0.04, 0.05), color: 0x334155, matrix: makeTransform(-0.42, 0.74, -5.78) },
-    { geo: new THREE.BoxGeometry(0.46, 0.04, 0.05), color: 0x334155, matrix: makeTransform(0.42, 0.74, -5.78) },
-    { geo: new THREE.BoxGeometry(0.06, 0.08, 0.20), color: 0x11151b, matrix: makeTransform(-0.56, 0.46, -5.70) },
-    { geo: new THREE.BoxGeometry(0.06, 0.08, 0.20), color: 0x11151b, matrix: makeTransform(0.56, 0.46, -5.70) },
+    // Sleek authentic Montreal STM FRONT-BUMPER FOLDED BICYCLE RACK (Sportworks 2-bike tubular steel!)
+    { geo: new THREE.BoxGeometry(1.70, 0.04, 0.10), color: 0x1a2029, matrix: makeTransform(0, 0.46, -5.75) },
+    { geo: new THREE.BoxGeometry(0.036, 0.48, 0.036), color: 0x202834, matrix: makeTransform(-0.80, 0.68, -5.75) },
+    { geo: new THREE.BoxGeometry(0.036, 0.48, 0.036), color: 0x202834, matrix: makeTransform(0.80, 0.68, -5.75) },
+    { geo: new THREE.BoxGeometry(1.66, 0.034, 0.036), color: 0x202834, matrix: makeTransform(0, 0.90, -5.75) },
+    { geo: new THREE.BoxGeometry(0.44, 0.028, 0.034), color: 0x2d3847, matrix: makeTransform(-0.40, 0.69, -5.75) },
+    { geo: new THREE.BoxGeometry(0.44, 0.028, 0.034), color: 0x2d3847, matrix: makeTransform(0.40, 0.69, -5.75) },
+    { geo: new THREE.BoxGeometry(0.045, 0.06, 0.16), color: 0x11151b, matrix: makeTransform(-0.54, 0.45, -5.68) },
+    { geo: new THREE.BoxGeometry(0.045, 0.06, 0.16), color: 0x11151b, matrix: makeTransform(0.54, 0.45, -5.68) },
     // Rear engine cooling louvers
     { geo: new THREE.BoxGeometry(1.78, 1.06, 0.07), color: 0x1a222e, matrix: makeTransform(0, 1.38, 5.58) },
     // Forward curb & driver transit mirrors on sculpted arms
     { geo: new THREE.BoxGeometry(0.18, 0.44, 0.14), color: 0x14181e, matrix: makeTransform(-1.38, 2.04, -5.42) },
-    { geo: new THREE.BoxGeometry(0.05, 0.05, 0.28), color: 0x1f252e, matrix: makeTransform(-1.30, 2.18, -5.32) },
+    { geo: new THREE.BoxGeometry(0.045, 0.045, 0.28), color: 0x1f252e, matrix: makeTransform(-1.30, 2.18, -5.32) },
     { geo: new THREE.BoxGeometry(0.18, 0.44, 0.14), color: 0x14181e, matrix: makeTransform(1.38, 2.04, -5.66) },
-    { geo: new THREE.BoxGeometry(0.05, 0.05, 0.34), color: 0x1f252e, matrix: makeTransform(1.30, 2.18, -5.52) },
-    // Amber front roofline + SIDE clearance marker lights!
-    ...[-1.12, -0.58, 0, 0.58, 1.12].map((mx) => ({
-      geo: new THREE.BoxGeometry(0.12, 0.06, 0.06),
-      color: 0xf59e0b,
-      matrix: makeTransform(mx, 3.04, -5.46),
-    })),
-    ...[-1, 1].flatMap((sgn) =>
-      [-4.9, -2.0, 0.4, 2.8, 5.0].map((mz) => ({
-        geo: new THREE.BoxGeometry(0.04, 0.065, 0.13),
-        color: mz > 4.2 ? 0xdc2626 : 0xf59e0b,
-        matrix: makeTransform(sgn * 1.275, 0.58, mz),
-      })),
-    ),
+    { geo: new THREE.BoxGeometry(0.045, 0.045, 0.34), color: 0x1f252e, matrix: makeTransform(1.30, 2.18, -5.52) },
     // Recessed dark rear taillight bezels
     { geo: new THREE.BoxGeometry(0.28, 0.72, 0.06), color: 0x11151b, matrix: makeTransform(-1.08, 1.18, 5.58) },
     { geo: new THREE.BoxGeometry(0.28, 0.72, 0.06), color: 0x11151b, matrix: makeTransform(1.08, 1.18, 5.58) },
   ];
 
   const headlightGeo = mergeColoredParts([
-    // Crisp glowing LED headlights + lower round fog lamps
-    { geo: new THREE.BoxGeometry(0.36, 0.14, 0.07), color: 0xffffff, matrix: makeTransform(-0.92, 0.78, -5.60) },
-    { geo: new THREE.BoxGeometry(0.36, 0.14, 0.07), color: 0xffffff, matrix: makeTransform(0.92, 0.78, -5.60) },
-    { geo: new THREE.CylinderGeometry(0.065, 0.065, 0.06, 10), color: 0xfff8dc, matrix: makeTransform(-0.92, 0.56, -5.62, Math.PI / 2, 0, 0) },
-    { geo: new THREE.CylinderGeometry(0.065, 0.065, 0.06, 10), color: 0xfff8dc, matrix: makeTransform(0.92, 0.56, -5.62, Math.PI / 2, 0, 0) },
+    // Crisp glowing LED projector headlights + slim DRL eyebrow + lower round fog lamps
+    { geo: new THREE.CylinderGeometry(0.062, 0.062, 0.06, 12), color: 0xffffff, matrix: makeTransform(-1.01, 0.77, -5.61, Math.PI / 2, 0, 0) },
+    { geo: new THREE.CylinderGeometry(0.052, 0.052, 0.06, 12), color: 0xfff6dc, matrix: makeTransform(-0.84, 0.77, -5.61, Math.PI / 2, 0, 0) },
+    { geo: new THREE.BoxGeometry(0.38, 0.032, 0.05), color: 0xeef6ff, matrix: makeTransform(-0.92, 0.855, -5.615) },
+    { geo: new THREE.CylinderGeometry(0.062, 0.062, 0.06, 12), color: 0xffffff, matrix: makeTransform(1.01, 0.77, -5.61, Math.PI / 2, 0, 0) },
+    { geo: new THREE.CylinderGeometry(0.052, 0.052, 0.06, 12), color: 0xfff6dc, matrix: makeTransform(0.84, 0.77, -5.61, Math.PI / 2, 0, 0) },
+    { geo: new THREE.BoxGeometry(0.38, 0.032, 0.05), color: 0xeef6ff, matrix: makeTransform(0.92, 0.855, -5.615) },
+    { geo: new THREE.CylinderGeometry(0.058, 0.058, 0.06, 12), color: 0xfff4d0, matrix: makeTransform(-0.92, 0.56, -5.62, Math.PI / 2, 0, 0) },
+    { geo: new THREE.CylinderGeometry(0.058, 0.058, 0.06, 12), color: 0xfff4d0, matrix: makeTransform(0.92, 0.56, -5.62, Math.PI / 2, 0, 0) },
+    // Glowing amber front roofline + side clearance marker LEDs (carried with headlight emissive!)
+    ...[-1.12, -0.58, 0, 0.58, 1.12].map((mx) => ({
+      geo: new THREE.BoxGeometry(0.11, 0.05, 0.05),
+      color: 0xffb020,
+      matrix: makeTransform(mx, 3.04, -5.46),
+    })),
+    ...[-1, 1].flatMap((sgn) =>
+      [-4.9, -2.0, 0.4, 2.8, 5.0].map((mz) => ({
+        geo: new THREE.BoxGeometry(0.035, 0.055, 0.12),
+        color: mz > 4.2 ? 0xff2828 : 0xffb020,
+        matrix: makeTransform(sgn * 1.275, 0.58, mz),
+      })),
+    ),
   ]);
 
   const brakeGeoL = new THREE.BoxGeometry(0.20, 0.62, 0.08);
@@ -1249,16 +1466,20 @@ export class VehicleModelLibrary {
   private readonly busGeos: ArchetypeGeos;
   private readonly plowGeos: ArchetypeGeos;
 
-  private readonly carWheelGeo: THREE.BufferGeometry;
-  private readonly suvVanWheelGeo: THREE.BufferGeometry;
-  private readonly busWheelGeo: THREE.BufferGeometry;
-  private readonly plowWheelGeo: THREE.BufferGeometry;
+  private readonly carWheelGeo: SplitWheelGeometry;
+  private readonly suvVanWheelGeo: SplitWheelGeometry;
+  private readonly busWheelGeo: SplitWheelGeometry;
+  private readonly plowWheelGeo: SplitWheelGeometry;
 
   private readonly busFrontSignGeo: THREE.PlaneGeometry;
   private readonly busSideSignGeo: THREE.PlaneGeometry;
   private readonly busSideLiveryGeo: THREE.PlaneGeometry;
   private readonly busSideWindowGeo: THREE.PlaneGeometry;
   private readonly busFrontGlassGeo: THREE.PlaneGeometry;
+  private readonly busBrakeHaloGeo: THREE.PlaneGeometry;
+  private readonly busHeadlightCoronaGeo: THREE.PlaneGeometry;
+  private readonly busHeadlightBeamGeo: THREE.PlaneGeometry;
+  private readonly carBrakeHaloGeo: THREE.PlaneGeometry;
   private readonly taxiBaseGeo: THREE.BoxGeometry;
   private readonly taxiDomeGeo: THREE.BoxGeometry;
   private readonly plowBeaconGeo: THREE.CylinderGeometry;
@@ -1270,31 +1491,35 @@ export class VehicleModelLibrary {
   private readonly spvmPushBarGeo: THREE.BoxGeometry;
   private readonly shadowPlaneGeo: THREE.PlaneGeometry;
 
-  private readonly vertexColorBodyMat: THREE.MeshStandardMaterial;
+  private readonly vertexColorBodyMat: THREE.MeshPhysicalMaterial;
   private readonly trimMat: THREE.MeshStandardMaterial;
-  private readonly wheelMat: THREE.MeshStandardMaterial;
-  private readonly headlightMat: THREE.MeshBasicMaterial;
-  private readonly brakeIdleMat: THREE.MeshBasicMaterial;
-  private readonly brakeActiveMat: THREE.MeshBasicMaterial;
-  private readonly beaconOffMat: THREE.MeshBasicMaterial;
-  private readonly beaconOnMat: THREE.MeshBasicMaterial;
-  private readonly hazardOnMat: THREE.MeshBasicMaterial;
+  private readonly wheelRubberMat: THREE.MeshStandardMaterial;
+  private readonly wheelRimMat: THREE.MeshPhysicalMaterial;
+  private readonly headlightMat: THREE.MeshStandardMaterial;
+  private readonly brakeIdleMat: THREE.MeshStandardMaterial;
+  private readonly brakeActiveMat: THREE.MeshStandardMaterial;
+  private readonly brakeHaloMat: THREE.MeshBasicMaterial;
+  private readonly busHeadlightCoronaMat: THREE.MeshBasicMaterial;
+  private readonly busHeadlightBeamMat: THREE.MeshBasicMaterial;
+  private readonly beaconOffMat: THREE.MeshStandardMaterial;
+  private readonly beaconOnMat: THREE.MeshStandardMaterial;
+  private readonly hazardOnMat: THREE.MeshStandardMaterial;
   private readonly spvmBodyMat: THREE.MeshPhysicalMaterial;
-  private readonly spvmDecalMat: THREE.MeshBasicMaterial;
+  private readonly spvmDecalMat: THREE.MeshStandardMaterial;
   private readonly spvmPushBarMat: THREE.MeshStandardMaterial;
-  private readonly plateMat: THREE.MeshBasicMaterial;
+  private readonly plateMat: THREE.MeshStandardMaterial;
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly taxiBaseMat: THREE.MeshStandardMaterial;
-  private readonly taxiSideMat: THREE.MeshBasicMaterial;
-  private readonly taxiDomeMat: THREE.MeshBasicMaterial;
+  private readonly taxiSideMat: THREE.MeshStandardMaterial;
+  private readonly taxiDomeMat: THREE.MeshStandardMaterial;
   private readonly taxiDomeMats: THREE.Material[];
 
   private readonly carMats: THREE.MeshPhysicalMaterial[];
   private readonly taxiMats: THREE.MeshPhysicalMaterial[];
-  private readonly vanMats: THREE.MeshStandardMaterial[];
-  private readonly stmSignMats: THREE.MeshBasicMaterial[];
-  private readonly stmLiveryLeftMat: THREE.MeshStandardMaterial;
-  private readonly stmLiveryRightMat: THREE.MeshStandardMaterial;
+  private readonly vanMats: THREE.MeshPhysicalMaterial[];
+  private readonly stmSignMats: THREE.MeshStandardMaterial[];
+  private readonly stmLiveryLeftMat: THREE.MeshPhysicalMaterial;
+  private readonly stmLiveryRightMat: THREE.MeshPhysicalMaterial;
   private readonly stmSideWindowMat: THREE.MeshPhysicalMaterial;
   private readonly stmFrontGlassMat: THREE.MeshPhysicalMaterial;
   private readonly textures: THREE.Texture[] = [];
@@ -1319,6 +1544,11 @@ export class VehicleModelLibrary {
     this.busSideLiveryGeo = new THREE.PlaneGeometry(5.52, 0.92);
     this.busSideWindowGeo = new THREE.PlaneGeometry(9.64, 1.08);
     this.busFrontGlassGeo = new THREE.PlaneGeometry(2.38, 1.66);
+    this.busBrakeHaloGeo = new THREE.PlaneGeometry(0.56, 0.86);
+    this.busHeadlightCoronaGeo = new THREE.PlaneGeometry(0.62, 0.40);
+    this.busHeadlightBeamGeo = new THREE.PlaneGeometry(3.2, 6.8);
+    this.busHeadlightBeamGeo.rotateX(-Math.PI / 2);
+    this.carBrakeHaloGeo = new THREE.PlaneGeometry(0.46, 0.28);
     this.taxiBaseGeo = new THREE.BoxGeometry(0.58, 0.055, 0.22);
     this.taxiDomeGeo = new THREE.BoxGeometry(0.52, 0.18, 0.20);
     this.plowBeaconGeo = new THREE.CylinderGeometry(0.14, 0.18, 0.20, 12);
@@ -1336,35 +1566,147 @@ export class VehicleModelLibrary {
     this.shadowPlaneGeo = new THREE.PlaneGeometry(1, 1);
     this.shadowPlaneGeo.rotateX(-Math.PI / 2);
 
-    this.vertexColorBodyMat = new THREE.MeshStandardMaterial({
+    this.vertexColorBodyMat = new THREE.MeshPhysicalMaterial({
       vertexColors: true,
-      roughness: 0.34,
-      metalness: 0.18,
+      roughness: 0.22,
+      metalness: 0.14,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.06,
+      ior: 1.5,
+      envMapIntensity: 1.55,
     });
     this.trimMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.28,
-      metalness: 0.38,
+      roughness: 0.48,
+      metalness: 0.28,
+      envMapIntensity: 0.95,
     });
-    this.wheelMat = new THREE.MeshStandardMaterial({
+    this.wheelRubberMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.72,
-      metalness: 0.25,
+      roughness: 0.85,
+      metalness: 0.03,
+      envMapIntensity: 0.55,
     });
-    this.headlightMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc });
-    this.brakeIdleMat = new THREE.MeshBasicMaterial({ color: 0x7a1218 });
-    this.brakeActiveMat = new THREE.MeshBasicMaterial({ color: 0xff1624 });
-    this.beaconOffMat = new THREE.MeshBasicMaterial({ color: 0x6b3d08 });
-    this.beaconOnMat = new THREE.MeshBasicMaterial({ color: 0xffc312 });
-    this.hazardOnMat = new THREE.MeshBasicMaterial({ color: 0xffb703 });
-    this.taxiBaseMat = new THREE.MeshStandardMaterial({ color: 0x161a22, roughness: 0.65 });
-    this.taxiSideMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+    this.wheelRimMat = new THREE.MeshPhysicalMaterial({
+      vertexColors: true,
+      roughness: 0.16,
+      metalness: 0.92,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.9,
+    });
+
+    this.headlightMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      color: 0xffffff,
+      emissive: 0xffffff,
+      emissiveIntensity: 1.0,
+      roughness: 0.08,
+      metalness: 0.1,
+      envMapIntensity: 1.6,
+    });
+    // Shares the exact single GPU pipeline `mtl-car-lamp-v1` with baked car lamps (0 extra shaders!)
+    applySharedVehicleLampShader(this.headlightMat, 0.65, 3.4, true);
+
+    this.brakeIdleMat = new THREE.MeshStandardMaterial({
+      color: 0x641016,
+      emissive: 0x9e121a,
+      emissiveIntensity: 0.25,
+      roughness: 0.14,
+      metalness: 0.12,
+      envMapIntensity: 1.5,
+    });
+
+    this.brakeActiveMat = new THREE.MeshStandardMaterial({
+      color: 0xff1e24,
+      emissive: 0xff141a,
+      emissiveIntensity: 1.95,
+      roughness: 0.1,
+      metalness: 0.05,
+      envMapIntensity: 1.4,
+    });
+
+    const brakeHaloTex = createBrakeGlowHaloTexture();
+    if (brakeHaloTex) this.textures.push(brakeHaloTex);
+    this.brakeHaloMat = new THREE.MeshBasicMaterial({
+      map: brakeHaloTex,
+      color: 0xff2228,
+      transparent: true,
+      opacity: brakeHaloTex ? 0.66 : 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    // Built-in MeshBasicMaterial night headlight coronas & road wash (0 extra shader pipelines!)
+    const busCoronaTex = createWhiteRadialGlowTexture();
+    if (busCoronaTex) this.textures.push(busCoronaTex);
+    this.busHeadlightCoronaMat = new THREE.MeshBasicMaterial({
+      map: busCoronaTex,
+      color: 0xfff2d2,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.busHeadlightBeamMat = new THREE.MeshBasicMaterial({
+      map: busCoronaTex,
+      color: 0xffe6b8,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+
+    this.beaconOffMat = new THREE.MeshStandardMaterial({
+      color: 0x6b3d08,
+      roughness: 0.24,
+      metalness: 0.1,
+    });
+    this.beaconOnMat = new THREE.MeshStandardMaterial({
+      color: 0xffc312,
+      emissive: 0xffaa00,
+      emissiveIntensity: 1.65,
+      roughness: 0.14,
+    });
+
+    this.hazardOnMat = new THREE.MeshStandardMaterial({
+      color: 0xffb703,
+      emissive: 0xff9f00,
+      emissiveIntensity: 1.85,
+      roughness: 0.14,
+    });
+
+    this.taxiBaseMat = new THREE.MeshStandardMaterial({ color: 0x161a22, roughness: 0.62, metalness: 0.12 });
+    this.taxiSideMat = new THREE.MeshStandardMaterial({
+      color: 0xfef3c7,
+      emissive: 0xffe49e,
+      emissiveIntensity: 0.65,
+      roughness: 0.28,
+    });
 
     const taxiTex = createBonjourTaxiTexture();
     if (taxiTex) this.textures.push(taxiTex);
     this.taxiDomeMat = taxiTex
-      ? new THREE.MeshBasicMaterial({ color: 0xffffff, map: taxiTex })
-      : new THREE.MeshBasicMaterial({ color: 0xfef08a });
+      ? new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: taxiTex,
+          emissive: 0xfff2cc,
+          emissiveMap: taxiTex,
+          emissiveIntensity: 0.75,
+          roughness: 0.22,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xfef08a,
+          emissive: 0xffe680,
+          emissiveIntensity: 0.75,
+          roughness: 0.22,
+        });
     this.taxiDomeMats = [
       this.taxiSideMat,
       this.taxiSideMat,
@@ -1377,14 +1719,21 @@ export class VehicleModelLibrary {
     const qcPlateTex = createQuebecPlateTexture();
     if (qcPlateTex) this.textures.push(qcPlateTex);
     this.plateMat = qcPlateTex
-      ? new THREE.MeshBasicMaterial({ map: qcPlateTex })
-      : new THREE.MeshBasicMaterial({ color: 0xf4f6f9 });
+      ? new THREE.MeshStandardMaterial({ map: qcPlateTex, roughness: 0.34, metalness: 0.12 })
+      : new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.34 });
 
     const spvmTex = createSpvmDecalTexture();
     if (spvmTex) this.textures.push(spvmTex);
     this.spvmDecalMat = spvmTex
-      ? new THREE.MeshBasicMaterial({ map: spvmTex })
-      : new THREE.MeshBasicMaterial({ color: 0x122954 });
+      ? new THREE.MeshStandardMaterial({
+          map: spvmTex,
+          roughness: 0.26,
+          metalness: 0.15,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        })
+      : new THREE.MeshStandardMaterial({ color: 0x122954, roughness: 0.3 });
 
     const shadowTex = createVehicleShadowTexture();
     if (shadowTex) this.textures.push(shadowTex);
@@ -1392,7 +1741,7 @@ export class VehicleModelLibrary {
       map: shadowTex,
       transparent: true,
       depthWrite: false,
-      opacity: shadowTex ? 0.85 : 0,
+      opacity: shadowTex ? 0.94 : 0,
       polygonOffset: true,
       polygonOffsetFactor: -4,
       polygonOffsetUnits: -4,
@@ -1400,50 +1749,71 @@ export class VehicleModelLibrary {
 
     this.spvmBodyMat = new THREE.MeshPhysicalMaterial({
       color: 0xf4f6f8,
-      roughness: 0.22,
+      roughness: 0.18,
       metalness: 0.18,
-      clearcoat: 0.78,
-      clearcoatRoughness: 0.14,
-      envMapIntensity: 1.25,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 1.55,
     });
     this.spvmPushBarMat = new THREE.MeshStandardMaterial({
       color: 0x1a1d22,
-      roughness: 0.55,
-      metalness: 0.7,
+      roughness: 0.45,
+      metalness: 0.78,
+      envMapIntensity: 1.25,
     });
 
     this.carMats = CAR_PAINTS.map(
       (c) =>
         new THREE.MeshPhysicalMaterial({
           color: c,
-          roughness: 0.24,
-          metalness: 0.34,
-          clearcoat: 0.75,
-          clearcoatRoughness: 0.16,
-          envMapIntensity: 1.2,
+          roughness: 0.2,
+          metalness: 0.56,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.045,
+          envMapIntensity: 1.7,
         }),
     );
     this.taxiMats = TAXI_PAINTS.map(
       (c) =>
         new THREE.MeshPhysicalMaterial({
           color: c,
-          roughness: 0.24,
-          metalness: 0.32,
-          clearcoat: 0.7,
-          clearcoatRoughness: 0.18,
-          envMapIntensity: 1.15,
+          roughness: 0.18,
+          metalness: 0.48,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.045,
+          envMapIntensity: 1.75,
         }),
     );
     this.vanMats = VAN_PAINTS.map(
-      (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.42, metalness: 0.15 }),
+      (c) =>
+        new THREE.MeshPhysicalMaterial({
+          color: c,
+          roughness: 0.28,
+          metalness: 0.18,
+          clearcoat: 0.8,
+          clearcoatRoughness: 0.09,
+          envMapIntensity: 1.4,
+        }),
     );
 
     this.stmSignMats = STM_ROUTES.map((route) => {
       const tex = createStmRouteTexture(route);
       if (tex) this.textures.push(tex);
       return tex
-        ? new THREE.MeshBasicMaterial({ color: 0xffffff, map: tex })
-        : new THREE.MeshBasicMaterial({ color: 0xffb923 });
+        ? new THREE.MeshStandardMaterial({
+            color: 0x141820,
+            map: tex,
+            emissive: 0xffffff,
+            emissiveMap: tex,
+            emissiveIntensity: 1.35,
+            roughness: 0.35,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: 0xffb923,
+            emissive: 0xffa600,
+            emissiveIntensity: 1.35,
+            roughness: 0.35,
+          });
     });
 
     const stmLivL = createStmSideLiveryTexture(false);
@@ -1452,46 +1822,62 @@ export class VehicleModelLibrary {
     if (stmLivR) this.textures.push(stmLivR);
     const stmWinTex = createStmSideWindowTexture();
     if (stmWinTex) this.textures.push(stmWinTex);
+    const stmWinEmissiveTex = createStmWindowEmissiveTexture();
+    if (stmWinEmissiveTex) this.textures.push(stmWinEmissiveTex);
 
-    this.stmLiveryLeftMat = new THREE.MeshStandardMaterial({
+    this.stmLiveryLeftMat = new THREE.MeshPhysicalMaterial({
       color: stmLivL ? 0xffffff : 0x009ee0,
       ...(stmLivL ? { map: stmLivL } : {}),
-      roughness: 0.30,
-      metalness: 0.14,
+      roughness: 0.22,
+      metalness: 0.16,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.55,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
-    this.stmLiveryRightMat = new THREE.MeshStandardMaterial({
+    this.stmLiveryRightMat = new THREE.MeshPhysicalMaterial({
       color: stmLivR ? 0xffffff : 0x009ee0,
       ...(stmLivR ? { map: stmLivR } : {}),
-      roughness: 0.30,
-      metalness: 0.14,
+      roughness: 0.22,
+      metalness: 0.16,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.55,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
     this.stmSideWindowMat = new THREE.MeshPhysicalMaterial({
-      color: stmWinTex ? 0xffffff : 0x101d2b,
+      color: stmWinTex ? 0xffffff : 0x0d1a28,
       ...(stmWinTex ? { map: stmWinTex } : {}),
-      roughness: 0.08,
+      ...(stmWinEmissiveTex
+        ? { emissive: 0xffdfaa, emissiveMap: stmWinEmissiveTex, emissiveIntensity: 0.14 }
+        : {}),
+      roughness: 0.04,
       metalness: 0.22,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 1.8,
+      clearcoatRoughness: 0.02,
+      ior: 1.52,
+      reflectivity: 1.0,
+      envMapIntensity: 2.15,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+
     this.stmFrontGlassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x102030,
-      roughness: 0.06,
-      metalness: 0.15,
+      color: 0x0c1b2b,
+      roughness: 0.04,
+      metalness: 0.18,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
+      clearcoatRoughness: 0.02,
+      ior: 1.52,
+      reflectivity: 1.0,
       transparent: true,
       opacity: 0.56,
-      envMapIntensity: 2.0,
+      envMapIntensity: 2.2,
       depthWrite: false,
     });
 
@@ -1521,16 +1907,27 @@ export class VehicleModelLibrary {
   }
 
   /**
-   * Adjust emissive/basic brightness slightly for night or snow visibility (zero allocations).
+   * Adjust emissive brightness for night or snow visibility (zero allocations).
+   * Blue hour & golden hour are also boosted continuously in-shader on headlights & brake lamps.
    */
   setEnvLighting(isNight: boolean, isSnowing: boolean): void {
+    vehicleLightState.isNight = isNight;
+    vehicleLightState.isSnowing = isSnowing;
     const boost = isNight || isSnowing;
-    this.headlightMat.color.setHex(boost ? 0xfffff0 : 0xfff3cf);
-    this.brakeIdleMat.color.setHex(isNight ? 0xaa171f : 0x741218);
-    if (this.taxiDomeMat.map) {
-      this.taxiDomeMat.color.setHex(boost ? 0xffffff : 0xf2eedc);
+    this.brakeIdleMat.emissiveIntensity = isNight ? 1.45 : isSnowing ? 0.85 : 0.25;
+    this.brakeActiveMat.emissiveIntensity = isNight ? 3.6 : isSnowing ? 2.6 : 1.95;
+    this.brakeHaloMat.opacity = isNight ? 0.92 : isSnowing ? 0.78 : 0.64;
+    this.busHeadlightCoronaMat.opacity = isNight ? 0.90 : isSnowing ? 0.34 : 0.0;
+    this.busHeadlightBeamMat.opacity = isNight ? 0.42 : isSnowing ? 0.14 : 0.0;
+    this.beaconOnMat.emissiveIntensity = boost ? 3.0 : 1.65;
+    this.hazardOnMat.emissiveIntensity = boost ? 3.0 : 1.85;
+    this.taxiSideMat.emissiveIntensity = isNight ? 1.9 : isSnowing ? 1.2 : 0.65;
+    this.taxiDomeMat.emissiveIntensity = isNight ? 2.2 : isSnowing ? 1.3 : 0.75;
+    this.stmSideWindowMat.emissiveIntensity = isNight ? 1.35 : isSnowing ? 0.45 : 0.14;
+    const signIntensity = isNight ? 2.4 : isSnowing ? 1.7 : 1.35;
+    for (let i = 0; i < this.stmSignMats.length; i++) {
+      this.stmSignMats[i].emissiveIntensity = signIntensity;
     }
-    this.taxiSideMat.color.setHex(boost ? 0xfff7d1 : 0xf2e4b0);
     setBakedCarLighting(isNight, isSnowing);
   }
 
@@ -1544,7 +1941,7 @@ export class VehicleModelLibrary {
 
     let geos: ArchetypeGeos;
     let bodyMat: THREE.Material;
-    let wheelGeo: THREE.BufferGeometry;
+    let wheelGeo: SplitWheelGeometry;
     let modelName: string | undefined;
 
     switch (kind) {
@@ -1597,10 +1994,11 @@ export class VehicleModelLibrary {
     bodyMesh.receiveShadow = true;
     fallbackGroup.add(bodyMesh);
 
-    // Soft grounded contact shadow underneath every vehicle (flush just above Y_OFF_ROAD asphalt)
+    // Sculpted rounded-rect + 4-tyre contact-shadow AO blob directly on Y_OFF_ROAD asphalt
     const cShadow = new THREE.Mesh(this.shadowPlaneGeo, this.shadowMat);
-    cShadow.scale.set(geos.halfW * 2.45, 1, geos.halfL * 2.35);
-    cShadow.position.y = 0.005;
+    cShadow.scale.set(geos.halfW * 2.52, 1, geos.halfL * 2.26);
+    cShadow.position.y = 0.01;
+    cShadow.renderOrder = -1;
     group.add(cShadow);
 
     // Rear Québec license plate ("⚜ Québec · Je me souviens") on passenger & service vehicles
@@ -1617,12 +2015,16 @@ export class VehicleModelLibrary {
     const headMesh = new THREE.Mesh(geos.headlightGeo, this.headlightMat);
     fallbackGroup.add(headMesh);
 
-    // 4 real spinning rubber wheels + silver hubcaps
+    // 4 real spinning rubber wheels + separate gleaming alloy/steel rim child meshes
     const wheels: THREE.Mesh[] = [];
     for (let i = 0; i < geos.axlePositions.length; i++) {
       const [wx, wy, wz] = geos.axlePositions[i];
-      const wheel = new THREE.Mesh(wheelGeo, this.wheelMat);
+      const wheel = new THREE.Mesh(wheelGeo.tireGeo, this.wheelRubberMat);
       wheel.position.set(wx, wy, wz);
+      wheel.receiveShadow = true;
+      const rim = new THREE.Mesh(wheelGeo.rimGeo, this.wheelRimMat);
+      rim.receiveShadow = true;
+      wheel.add(rim);
       fallbackGroup.add(wheel);
       wheels.push(wheel);
     }
@@ -1639,13 +2041,34 @@ export class VehicleModelLibrary {
       brakeLights.push(blC);
     }
 
+    // Additive crimson glow halos behind brake lamps (0 DC when cruising, crisp red flare when braking!)
+    const fallbackBrakeHalos = new THREE.Group();
+    fallbackBrakeHalos.visible = false;
+    const haloGeo = kind === 'bus' ? this.busBrakeHaloGeo : this.carBrakeHaloGeo;
+    const haloY = kind === 'bus' ? 1.18 : kind === 'van' ? 1.06 : kind === 'snowplow' ? 1.04 : 0.78;
+    const haloX = kind === 'bus' ? 1.08 : geos.halfW * 0.72;
+    const haloZ = kind === 'bus' ? 5.67 : geos.halfL + 0.03;
+    for (const side of [-1, 1] as const) {
+      const halo = new THREE.Mesh(haloGeo, this.brakeHaloMat);
+      halo.position.set(side * haloX, haloY, haloZ);
+      halo.renderOrder = 3;
+      fallbackBrakeHalos.add(halo);
+    }
+    fallbackGroup.add(fallbackBrakeHalos);
+
     // Archetype-specific iconic Montreal features
     let beacon: THREE.Mesh | null = null;
     let hazardMesh: THREE.Mesh | null = null;
     let taxiBaseMesh: THREE.Mesh | null = null;
     let taxiDomeMesh: THREE.Mesh | null = null;
-    let policeRedMat: THREE.MeshBasicMaterial | null = null;
-    let policeBlueMat: THREE.MeshBasicMaterial | null = null;
+    let policeDecalL: THREE.Mesh | null = null;
+    let policeDecalR: THREE.Mesh | null = null;
+    let policePushBar: THREE.Mesh | null = null;
+    let policeBarBase: THREE.Mesh | null = null;
+    let policeStrobeRed: THREE.Mesh | null = null;
+    let policeStrobeBlue: THREE.Mesh | null = null;
+    let policeRedMat: THREE.MeshStandardMaterial | null = null;
+    let policeBlueMat: THREE.MeshStandardMaterial | null = null;
 
     if (kind === 'bus') {
       const signMat = this.stmSignMats[vIdx % this.stmSignMats.length];
@@ -1691,6 +2114,19 @@ export class VehicleModelLibrary {
       hazardMesh = new THREE.Mesh(this.busHazardGeo, this.hazardOnMat);
       hazardMesh.visible = false;
       group.add(hazardMesh);
+
+      // Night / blue-hour headlight coronas + warm forward road wash (0 alpha by day!)
+      for (const side of [-1, 1] as const) {
+        const hlCorona = new THREE.Mesh(this.busHeadlightCoronaGeo, this.busHeadlightCoronaMat);
+        hlCorona.position.set(side * 0.94, 0.77, -5.66);
+        hlCorona.rotation.y = Math.PI;
+        hlCorona.renderOrder = 3;
+        group.add(hlCorona);
+      }
+      const hlBeam = new THREE.Mesh(this.busHeadlightBeamGeo, this.busHeadlightBeamMat);
+      hlBeam.position.set(0, 0.022, -8.8);
+      hlBeam.renderOrder = 1;
+      group.add(hlBeam);
     } else if (kind === 'taxi') {
       taxiBaseMesh = new THREE.Mesh(this.taxiBaseGeo, this.taxiBaseMat);
       taxiBaseMesh.position.set(0, 1.49, 0.06);
@@ -1702,32 +2138,78 @@ export class VehicleModelLibrary {
       beacon.position.set(0, 2.93, -1.35);
       group.add(beacon);
     } else if (kind === 'police') {
-      // Iconic SPVM Montreal police SUV livery: navy/gold side panels, push bar & red/blue strobe bar
-      const decalL = new THREE.Mesh(this.spvmDecalGeo, this.spvmDecalMat);
-      decalL.position.set(-geos.halfW - 0.005, 0.78, 0.0);
-      decalL.rotation.y = -Math.PI / 2;
-      const decalR = new THREE.Mesh(this.spvmDecalGeo, this.spvmDecalMat);
-      decalR.position.set(geos.halfW + 0.005, 0.78, 0.0);
-      decalR.rotation.y = Math.PI / 2;
-      const pushBar = new THREE.Mesh(this.spvmPushBarGeo, this.spvmPushBarMat);
-      pushBar.position.set(0, 0.56, -geos.halfL - 0.07);
+      // Iconic SPVM Montreal police SUV livery: navy/gold side panels, push bar & red/blue LED strobe bar
+      policeDecalL = new THREE.Mesh(this.spvmDecalGeo, this.spvmDecalMat);
+      policeDecalL.position.set(-geos.halfW - 0.005, 0.78, 0.0);
+      policeDecalL.rotation.y = -Math.PI / 2;
+      policeDecalR = new THREE.Mesh(this.spvmDecalGeo, this.spvmDecalMat);
+      policeDecalR.position.set(geos.halfW + 0.005, 0.78, 0.0);
+      policeDecalR.rotation.y = Math.PI / 2;
+      policePushBar = new THREE.Mesh(this.spvmPushBarGeo, this.spvmPushBarMat);
+      policePushBar.position.set(0, 0.56, -geos.halfL - 0.07);
 
-      const barBase = new THREE.Mesh(this.spvmLightbarBaseGeo, this.spvmPushBarMat);
-      barBase.position.set(0, 1.79, -0.05);
-      policeRedMat = new THREE.MeshBasicMaterial({ color: 0xff1f2d });
-      policeBlueMat = new THREE.MeshBasicMaterial({ color: 0x1e6bff });
-      const strobeRed = new THREE.Mesh(this.spvmStrobeGeo, policeRedMat);
-      strobeRed.position.set(-0.31, 1.84, -0.05);
-      const strobeBlue = new THREE.Mesh(this.spvmStrobeGeo, policeBlueMat);
-      strobeBlue.position.set(0.31, 1.84, -0.05);
-      group.add(decalL, decalR, pushBar, barBase, strobeRed, strobeBlue);
+      policeBarBase = new THREE.Mesh(this.spvmLightbarBaseGeo, this.spvmPushBarMat);
+      policeBarBase.position.set(0, 1.79, -0.05);
+      policeRedMat = new THREE.MeshStandardMaterial({
+        color: 0xff1f2d,
+        emissive: 0xff1826,
+        emissiveIntensity: 2.2,
+        roughness: 0.14,
+      });
+      policeBlueMat = new THREE.MeshStandardMaterial({
+        color: 0x1e6bff,
+        emissive: 0x1664ff,
+        emissiveIntensity: 2.2,
+        roughness: 0.14,
+      });
+      policeStrobeRed = new THREE.Mesh(this.spvmStrobeGeo, policeRedMat);
+      policeStrobeRed.position.set(-0.31, 1.84, -0.05);
+      policeStrobeBlue = new THREE.Mesh(this.spvmStrobeGeo, policeBlueMat);
+      policeStrobeBlue.position.set(0.31, 1.84, -0.05);
+      group.add(
+        policeDecalL,
+        policeDecalR,
+        policePushBar,
+        policeBarBase,
+        policeStrobeRed,
+        policeStrobeBlue,
+      );
     }
 
-    let brakingState = false;
+    let externalBraking = false;
+    let decelBrakingUntilMs = 0;
+    let busDwellBrakingUntilMs = 0;
+    let effectiveBraking = false;
+    let hasDriven = false;
+    let lastSpinTimeMs = 0;
+    let smoothSpeedMs = -1;
     let beaconLitState = true;
     let hazardLitState = false;
     const wheelRadius = geos.wheelRadius;
     let bakedVisual: BakedVehicleVisual | null = null;
+
+    const nowMs = (): number =>
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    const syncBrakeVisuals = (nextBraking: boolean): void => {
+      if (nextBraking === effectiveBraking) return;
+      effectiveBraking = nextBraking;
+      if (bakedVisual?.brakeGroup) {
+        bakedVisual.brakeGroup.visible = nextBraking;
+        return;
+      }
+      const mat = nextBraking ? this.brakeActiveMat : this.brakeIdleMat;
+      for (let i = 0; i < brakeLights.length; i++) {
+        brakeLights[i].material = mat;
+      }
+      fallbackBrakeHalos.visible = nextBraking;
+    };
+
+    const refreshReactiveBrakes = (tMs: number): void => {
+      const active =
+        externalBraking || tMs < decelBrakingUntilMs || tMs < busDwellBrakingUntilMs;
+      syncBrakeVisuals(active);
+    };
 
     const applyBakedUpgrade = (baked: BakedCarData): void => {
       if (this.disposed || bakedVisual) return;
@@ -1739,15 +2221,15 @@ export class VehicleModelLibrary {
       group.remove(fallbackGroup);
       group.add(visual.root);
 
-      cShadow.scale.set(visual.halfW * 2.45, 1, visual.halfL * 2.35);
+      cShadow.scale.set(visual.halfW * 2.52, 1, visual.halfL * 2.26);
 
       if (plateMesh) {
         if (visual.rearPlate) {
           const [py, pz, , , px, ptilt] = visual.rearPlate;
-          plateMesh.position.set(px, py, pz + 0.014);
+          plateMesh.position.set(px, py + visual.groundOffsetY, pz + 0.014);
           plateMesh.rotation.set(ptilt, 0, 0);
         } else {
-          plateMesh.position.set(0, 0.68, visual.halfL + 0.015);
+          plateMesh.position.set(0, 0.68 + visual.groundOffsetY, visual.halfL + 0.015);
           plateMesh.rotation.set(0, 0, 0);
         }
       }
@@ -1758,8 +2240,28 @@ export class VehicleModelLibrary {
         taxiDomeMesh.position.set(0, roofY + 0.125, 0.02);
       }
 
+      if (
+        policeDecalL &&
+        policeDecalR &&
+        policePushBar &&
+        policeBarBase &&
+        policeStrobeRed &&
+        policeStrobeBlue
+      ) {
+        const roofY = visual.bodyMaxY;
+        policeDecalL.position.set(-visual.halfW - 0.012, 0.68, 0.08);
+        policeDecalR.position.set(visual.halfW + 0.012, 0.68, 0.08);
+        policePushBar.position.set(0, 0.48, -visual.halfL - 0.06);
+        policeBarBase.position.set(0, roofY + 0.03, -0.02);
+        policeStrobeRed.position.set(-0.31, roofY + 0.08, -0.02);
+        policeStrobeBlue.position.set(0.31, roofY + 0.08, -0.02);
+      }
+
       if (visual.brakeGroup) {
-        visual.brakeGroup.visible = brakingState;
+        visual.brakeGroup.visible = effectiveBraking;
+      }
+      if (visual.nightLightsGroup) {
+        visual.nightLightsGroup.visible = hasDriven;
       }
     };
 
@@ -1790,16 +2292,8 @@ export class VehicleModelLibrary {
       brakeLights,
       beacon,
       setBraking: (braking: boolean) => {
-        if (braking === brakingState) return;
-        brakingState = braking;
-        if (bakedVisual?.brakeGroup) {
-          bakedVisual.brakeGroup.visible = braking;
-          return;
-        }
-        const mat = braking ? this.brakeActiveMat : this.brakeIdleMat;
-        for (let i = 0; i < brakeLights.length; i++) {
-          brakeLights[i].material = mat;
-        }
+        externalBraking = braking;
+        refreshReactiveBrakes(nowMs());
       },
       setBeaconLit: (lit: boolean) => {
         if (!beacon || lit === beaconLitState) return;
@@ -1807,7 +2301,13 @@ export class VehicleModelLibrary {
         beacon.material = lit ? this.beaconOnMat : this.beaconOffMat;
       },
       setHazardLit: (lit: boolean) => {
-        if (!hazardMesh || lit === hazardLitState) return;
+        if (!hazardMesh) return;
+        if (lit) {
+          // STM bus dwelling at a shelter: hold reactive brake lights steady between hazard blinks
+          busDwellBrakingUntilMs = nowMs() + 1200;
+          refreshReactiveBrakes(nowMs());
+        }
+        if (lit === hazardLitState) return;
         hazardLitState = lit;
         hazardMesh.visible = lit;
       },
@@ -1817,11 +2317,43 @@ export class VehicleModelLibrary {
               const p = phase % 1;
               const redOn = p < 0.25 || (p >= 0.35 && p < 0.48);
               const blueOn = (p >= 0.5 && p < 0.75) || (p >= 0.85 && p < 0.98);
+              const boost = vehicleLightState.isNight ? 3.4 : 2.1;
               policeRedMat!.color.setHex(redOn ? 0xff1e2d : 0x450b10);
+              policeRedMat!.emissiveIntensity = redOn ? boost : 0.05;
               policeBlueMat!.color.setHex(blueOn ? 0x1a75ff : 0x0b1f48);
+              policeBlueMat!.emissiveIntensity = blueOn ? boost : 0.05;
             }
           : undefined,
       spinWheels: (distanceM: number) => {
+        if (!hasDriven && distanceM !== 0) {
+          hasDriven = true;
+          if (bakedVisual?.nightLightsGroup) {
+            bakedVisual.nightLightsGroup.visible = true;
+          }
+        }
+        const tMs = nowMs();
+        if (lastSpinTimeMs > 0) {
+          const dtSec = (tMs - lastSpinTimeMs) * 0.001;
+          if (dtSec >= 0.004 && dtSec <= 0.25) {
+            const instSpeed = Math.abs(distanceM) / dtSec;
+            if (smoothSpeedMs < 0) {
+              smoothSpeedMs = instSpeed;
+            } else {
+              const prevSpeed = smoothSpeedMs;
+              smoothSpeedMs = prevSpeed + (instSpeed - prevSpeed) * 0.35;
+              const estAccel = (smoothSpeedMs - prevSpeed) / dtSec;
+              // Detect gentle-to-hard deceleration (including STM bus shelter approaches & cornering)
+              if (estAccel < -0.52 && prevSpeed > 0.65) {
+                decelBrakingUntilMs = tMs + 360;
+              }
+            }
+          } else if (dtSec > 0.5) {
+            smoothSpeedMs = -1;
+          }
+        }
+        lastSpinTimeMs = tMs;
+        refreshReactiveBrakes(tMs);
+
         if (distanceM === 0) return;
         if (bakedVisual) {
           const deltaAngle = distanceM / bakedVisual.wheelRadius;
@@ -1857,16 +2389,20 @@ export class VehicleModelLibrary {
       a.brakeGeoC?.dispose();
     }
 
-    this.carWheelGeo.dispose();
-    this.suvVanWheelGeo.dispose();
-    this.busWheelGeo.dispose();
-    this.plowWheelGeo.dispose();
+    for (const w of [this.carWheelGeo, this.suvVanWheelGeo, this.busWheelGeo, this.plowWheelGeo]) {
+      w.tireGeo.dispose();
+      w.rimGeo.dispose();
+    }
 
     this.busFrontSignGeo.dispose();
     this.busSideSignGeo.dispose();
     this.busSideLiveryGeo.dispose();
     this.busSideWindowGeo.dispose();
     this.busFrontGlassGeo.dispose();
+    this.busBrakeHaloGeo.dispose();
+    this.busHeadlightCoronaGeo.dispose();
+    this.busHeadlightBeamGeo.dispose();
+    this.carBrakeHaloGeo.dispose();
     this.taxiBaseGeo.dispose();
     this.taxiDomeGeo.dispose();
     this.plowBeaconGeo.dispose();
@@ -1880,10 +2416,14 @@ export class VehicleModelLibrary {
 
     this.vertexColorBodyMat.dispose();
     this.trimMat.dispose();
-    this.wheelMat.dispose();
+    this.wheelRubberMat.dispose();
+    this.wheelRimMat.dispose();
     this.headlightMat.dispose();
     this.brakeIdleMat.dispose();
     this.brakeActiveMat.dispose();
+    this.brakeHaloMat.dispose();
+    this.busHeadlightCoronaMat.dispose();
+    this.busHeadlightBeamMat.dispose();
     this.beaconOffMat.dispose();
     this.beaconOnMat.dispose();
     this.hazardOnMat.dispose();

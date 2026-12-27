@@ -1,3 +1,10 @@
+/**
+ * High-detail baked automotive loader and photorealistic PBR material suite.
+ *
+ * Planar zigzag-delta geometry decoder, `aGap` panel-seam shading, metallic paint flop,
+ * Fresnel tinted automotive glass, and `.car.json` baked vehicle meshes adapted from
+ * `boris-bikes` (terminum-labs, MIT License).
+ */
 import * as THREE from 'three';
 
 /**
@@ -59,8 +66,14 @@ export interface BakedCarData {
   parts: Map<string, THREE.BufferGeometry>;
   /** Deduplicated list of geometries (safe to dispose once each). */
   uniqueGeos: THREE.BufferGeometry[];
-  /** Highest Y coordinate of `root|car` shell (useful for mounting rooftop taxi lanterns). */
+  /** Highest Y coordinate of `root|car` shell (useful for mounting rooftop taxi lanterns/lightbars). */
   bodyMaxY: number;
+  /** Lowest Y coordinate of `root|rubber` tires (e.g. +0.011 m in boris bakes; grounded to 0.000). */
+  rubberMinY: number;
+  /** Bounding box of `brake|signal` lamps for positioning reactive brake glow halos. */
+  brakeBounds: { min: [number, number, number]; max: [number, number, number] } | null;
+  /** Front headlight cluster position `[absX, y, frontZ]` for night coronas. */
+  headlightPos: [number, number, number] | null;
   /** Rear plate mount (`dir > 0`) when present in `info.plates`. */
   rearPlate: BakedPlateMount | null;
 }
@@ -70,117 +83,498 @@ export interface BakedVehicleVisual {
   frontWheel: THREE.Group | null;
   backWheel: THREE.Group | null;
   brakeGroup: THREE.Group | null;
+  nightLightsGroup: THREE.Group | null;
   wheelRadius: number;
   halfW: number;
   halfL: number;
   bodyMaxY: number;
+  groundOffsetY: number;
   rearPlate: BakedPlateMount | null;
 }
 
 const bakedCache = new Map<BakedCarId, BakedCarData>();
 const inflightLoads = new Map<BakedCarId, Promise<BakedCarData | null>>();
 
+/** Shared reactive lighting uniforms updated once per lighting mood change (zero allocations). */
+const carLightUniforms = {
+  uNight: { value: 0.0 },
+  uSnow: { value: 0.0 },
+};
+
+/**
+ * GLSL snippet deriving twilight factor `[0..1]` from both explicit `uNight` and live sun elevation
+ * (`directionalLights[0].direction` transformed to world space) so golden hour & blue hour
+ * automatically brighten headlights, taillights, and brake lights without extra engine wiring.
+ */
+const TWILIGHT_GLSL = `
+float carTwilight = uNight;
+#if NUM_DIR_LIGHTS > 0
+  vec3 carSunWorld = (vec4(directionalLights[0].direction, 0.0) * viewMatrix).xyz;
+  carTwilight = max(carTwilight, smoothstep(0.24, 0.05, carSunWorld.y));
+#endif
+`;
+
 interface SharedBakedMaterials {
   matte: THREE.MeshStandardMaterial;
   rubber: THREE.MeshStandardMaterial;
   cloth: THREE.MeshStandardMaterial;
-  paint: THREE.MeshStandardMaterial;
+  paint: THREE.MeshPhysicalMaterial;
   metal: THREE.MeshStandardMaterial;
-  chrome: THREE.MeshStandardMaterial;
+  alloyRim: THREE.MeshPhysicalMaterial;
+  chrome: THREE.MeshPhysicalMaterial;
   glass: THREE.MeshPhysicalMaterial;
   clear: THREE.MeshPhysicalMaterial;
-  glow: THREE.MeshBasicMaterial;
-  signal: THREE.MeshBasicMaterial;
-  brake: THREE.MeshBasicMaterial;
+  glow: THREE.MeshStandardMaterial;
+  signal: THREE.MeshStandardMaterial;
+  brake: THREE.MeshStandardMaterial;
+  brakeHaloMat: THREE.MeshBasicMaterial;
+  brakeHaloGeo: THREE.PlaneGeometry;
+  brakeHaloTex: THREE.CanvasTexture | null;
+  headlightCoronaMat: THREE.MeshBasicMaterial;
+  headlightCoronaGeo: THREE.PlaneGeometry;
+  headlightCoronaTex: THREE.CanvasTexture | null;
+  headlightBeamMat: THREE.MeshBasicMaterial;
+  headlightBeamGeo: THREE.PlaneGeometry;
+  headlightBeamTex: THREE.CanvasTexture | null;
   paints: Map<number, THREE.MeshPhysicalMaterial>;
 }
 
 let sharedMats: SharedBakedMaterials | null = null;
 
+function createBrakeHaloTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0.0, 'rgba(255, 70, 50, 0.92)');
+  g.addColorStop(0.28, 'rgba(255, 24, 24, 0.56)');
+  g.addColorStop(0.62, 'rgba(220, 10, 16, 0.16)');
+  g.addColorStop(1.0, 'rgba(180, 0, 10, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createHeadlightCoronaTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+  g.addColorStop(0.0, 'rgba(255, 252, 240, 1.0)');
+  g.addColorStop(0.24, 'rgba(255, 240, 205, 0.68)');
+  g.addColorStop(0.58, 'rgba(255, 224, 170, 0.18)');
+  g.addColorStop(1.0, 'rgba(255, 210, 140, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createHeadlightBeamTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(64, 122, 6, 64, 64, 64);
+  g.addColorStop(0.0, 'rgba(255, 244, 214, 0.50)');
+  g.addColorStop(0.35, 'rgba(255, 236, 194, 0.24)');
+  g.addColorStop(0.75, 'rgba(255, 224, 170, 0.07)');
+  g.addColorStop(1.0, 'rgba(255, 210, 150, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.globalCompositeOperation = 'destination-in';
+  const mask = ctx.createLinearGradient(0, 0, 0, 128);
+  mask.addColorStop(0.0, 'rgba(255,255,255,0)');
+  mask.addColorStop(0.22, 'rgba(255,255,255,0.65)');
+  mask.addColorStop(0.88, 'rgba(255,255,255,1.0)');
+  mask.addColorStop(1.0, 'rgba(255,255,255,0)');
+  ctx.fillStyle = mask;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Patch reflective tinted automotive glass (`root|clear`) decoding boris-bikes green-channel
+ * per-pane opacity (`vColor.g * 20.0`) in a single shared shader program (`mtl-car-glass-v1`):
+ * - Headlight polycarbonate covers (`~0.10`) stay crystal-clear so projector lamps & DRLs blaze cleanly.
+ * - Windshields (`~0.58`) & rear privacy glass (`~0.86`) render sleek dark laminated automotive glass
+ *   with Fresnel grazing opacity & strong HDRI sky reflection.
+ */
+function enhanceTintedGlassMaterial(mat: THREE.MeshPhysicalMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nfloat carGlassPaneAlpha = 0.55;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          carGlassPaneAlpha = clamp(vColor.g * 20.0, 0.07, 0.92);
+          float isWindowPane = smoothstep(0.16, 0.40, carGlassPaneAlpha);
+          diffuseColor.rgb = mix(vec3(0.08, 0.095, 0.11), vec3(0.009, 0.015, 0.022), isWindowPane);
+          diffuseColor.a = mix(0.08, carGlassPaneAlpha, isWindowPane);
+        }`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `{
+          float ndv = abs(dot(normalize(geometryNormal), normalize(geometryViewDir)));
+          float glassFresnel = pow(1.0 - ndv, 3.4);
+          float isWindowPane = smoothstep(0.16, 0.40, carGlassPaneAlpha);
+          float specLum = dot(totalSpecular + clearcoatSpecularDirect + clearcoatSpecularIndirect, vec3(0.333));
+          diffuseColor.a = clamp(diffuseColor.a + (glassFresnel * 0.46 + specLum * 0.38) * isWindowPane + glassFresnel * 0.10 * (1.0 - isWindowPane), 0.06, 0.95);
+          outgoingLight += (clearcoatSpecularDirect + clearcoatSpecularIndirect) * mix(0.25, 0.45 + glassFresnel * 0.85, isWindowPane);
+        }
+        #include <opaque_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'mtl-car-glass-v1';
+}
+
+/**
+ * Single shared twilight-adaptive emissive lamp shader (`mtl-car-lamp-v1`) driven purely by uniforms
+ * so headlights, DRLs, taillights, and brake lights all share one GPU pipeline while responding
+ * smoothly to day, golden hour, blue hour, night, and snow!
+ */
+export function applySharedVehicleLampShader(
+  mat: THREE.MeshStandardMaterial,
+  dayGain: number,
+  nightGain: number,
+  useVertexColor: boolean,
+): void {
+  const uDay = { value: dayGain };
+  const uNightGain = { value: nightGain };
+  const uUseVCol = { value: useVertexColor ? 1.0 : 0.0 };
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNight = carLightUniforms.uNight;
+    shader.uniforms.uSnow = carLightUniforms.uSnow;
+    shader.uniforms.uLampDay = uDay;
+    shader.uniforms.uLampNight = uNightGain;
+    shader.uniforms.uLampUseVCol = uUseVCol;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uNight;
+        uniform float uSnow;
+        uniform float uLampDay;
+        uniform float uLampNight;
+        uniform float uLampUseVCol;`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        ${TWILIGHT_GLSL}
+        float lampBoost = max(carTwilight, uSnow * 0.55);
+        float lampGain = mix(uLampDay, uLampNight, lampBoost);
+        #ifdef USE_COLOR
+          vec3 lampSrc = mix(emissive, vColor.rgb, uLampUseVCol);
+        #else
+          vec3 lampSrc = emissive;
+        #endif
+        totalEmissiveRadiance = lampSrc * lampGain;`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'mtl-car-lamp-v1';
+}
+
+/**
+ * Single shared automotive clearcoat metallic paint shader (`mtl-car-paint-v1`) for ALL car colors:
+ * - `aGap` panel seams (2.4 mm dark door/hood/trunk gaps + edge bevel normal kick, adapted from boris-bikes)
+ * - Viewing-angle metallic flop via uniform `uCarFlop`
+ * - Subtle lower-sill road film so sills sit naturally in urban Montreal streets
+ */
+function enhanceCarPaintMaterial(mat: THREE.MeshPhysicalMaterial, metallicFlop: number): void {
+  const uFlop = { value: metallicFlop };
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCarFlop = uFlop;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec2 aGap;\nvarying vec2 vCarGap;\nvarying vec3 vCarLocalPos;\nvarying vec3 vCarLocalNorm;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvCarGap = aGap;\nvCarLocalPos = position;\nvCarLocalNorm = normal;',
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uCarFlop;
+        varying vec2 vCarGap;
+        varying vec3 vCarLocalPos;
+        varying vec3 vCarLocalNorm;
+        float carGapEdge = 0.0;
+        float carGapMask = 0.0;
+        float carRoadFilm = 0.0;
+        vec2 carGapGrad = vec2(0.0);`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float gapD = min(abs(vCarGap.x), abs(vCarGap.y)) * 0.02;
+          float px = max(length(dFdx(vCarLocalPos)), length(dFdy(vCarLocalPos)));
+          float gapP = max(fwidth(gapD), max(0.6 * px, 1e-5));
+          carGapGrad = vec2(dFdx(gapD), dFdy(gapD)) / gapP;
+          carGapMask = clamp((0.0024 + gapP * 0.5 - gapD) / gapP, 0.0, 1.0) * min(1.0, 0.0046 / gapP);
+          carGapEdge = exp(-max(gapD - 0.0022, 0.0) / 0.0032) * (1.0 - carGapMask) * smoothstep(0.0048, 0.0012, gapP);
+
+          float face = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+          diffuseColor.rgb *= mix(1.0, mix(0.76, 1.18, face * face), uCarFlop);
+
+          float lowSill = exp(-max(vCarLocalPos.y - 0.16, 0.0) * 6.0);
+          float downShade = 1.0 + min(vCarLocalNorm.y, 0.0) * 0.42;
+          carRoadFilm = clamp(lowSill * 0.28, 0.0, 0.32);
+          diffuseColor.rgb = mix(diffuseColor.rgb * downShade, vec3(0.13, 0.125, 0.12), carRoadFilm * 0.45);
+          diffuseColor.rgb *= 1.0 - carGapMask * 0.90;
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(roughnessFactor + carRoadFilm * 0.28 + carGapMask * 0.42, 0.04, 1.0);`,
+      )
+      .replace(
+        '#include <clearcoat_normal_fragment_maps>',
+        `if (carGapEdge > 0.01) {
+          vec3 ga = dFdx(-vViewPosition);
+          vec3 gb = dFdy(-vViewPosition);
+          vec3 gDir = ga * carGapGrad.x / max(dot(ga, ga), 1e-9) + gb * carGapGrad.y / max(dot(gb, gb), 1e-9);
+          float gLen = length(gDir);
+          if (gLen > 1e-6) {
+            normal = normalize(normal - (gDir / gLen) * carGapEdge * 0.55);
+          }
+        }
+        #include <clearcoat_normal_fragment_maps>
+        #ifdef USE_CLEARCOAT
+          clearcoatNormal = normal;
+        #endif`,
+      )
+      .replace(
+        '#include <lights_physical_fragment>',
+        `#include <lights_physical_fragment>
+        #ifdef USE_CLEARCOAT
+          float ccKeep = (1.0 - carGapMask) * (1.0 - carRoadFilm * 0.7);
+          material.clearcoat *= ccKeep;
+          material.clearcoatRoughness = min(1.0, material.clearcoatRoughness + (1.0 - ccKeep) * 0.35);
+        #endif`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'mtl-car-paint-v1';
+}
+
 function getSharedMaterials(): SharedBakedMaterials {
   if (sharedMats) return sharedMats;
+
+  // Built-in PBR (0 extra shader pipelines): tyre sidewall lift & alloy spoke brightness are baked at decode time!
+  const rubber = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.84,
+    metalness: 0.03,
+    envMapIntensity: 0.65,
+  });
+
+  const alloyRim = new THREE.MeshPhysicalMaterial({
+    vertexColors: true,
+    roughness: 0.16,
+    metalness: 0.9,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.9,
+  });
+
+  const clear = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.04,
+    metalness: 0.16,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    ior: 1.52,
+    reflectivity: 1.0,
+    transparent: true,
+    opacity: 1.0,
+    depthWrite: false,
+    envMapIntensity: 2.15,
+  });
+  enhanceTintedGlassMaterial(clear);
+
+  const glow = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.08,
+    metalness: 0.12,
+    envMapIntensity: 1.8,
+  });
+  applySharedVehicleLampShader(glow, 0.52, 3.8, true);
+
+  const signal = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.12,
+    metalness: 0.1,
+    envMapIntensity: 1.4,
+  });
+  applySharedVehicleLampShader(signal, 1.25, 3.2, true);
+
+  const brake = new THREE.MeshStandardMaterial({
+    color: 0xff1c1c,
+    emissive: 0xff1218,
+    emissiveIntensity: 1.0,
+    roughness: 0.12,
+    metalness: 0.06,
+    envMapIntensity: 1.4,
+  });
+  applySharedVehicleLampShader(brake, 1.95, 4.0, false);
+
+  const brakeHaloTex = createBrakeHaloTexture();
+  const brakeHaloMat = new THREE.MeshBasicMaterial({
+    map: brakeHaloTex,
+    color: 0xff2228,
+    transparent: true,
+    opacity: 0.66,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const brakeHaloGeo = new THREE.PlaneGeometry(0.46, 0.28);
+
+  // Pure MeshBasicMaterial overlays (0 extra shaders!) toggled cleanly at night/snow
+  const headlightCoronaTex = createHeadlightCoronaTexture();
+  const headlightCoronaMat = new THREE.MeshBasicMaterial({
+    map: headlightCoronaTex,
+    color: 0xfff3d8,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const headlightCoronaGeo = new THREE.PlaneGeometry(0.54, 0.36);
+
+  const headlightBeamTex = createHeadlightBeamTexture();
+  const headlightBeamMat = new THREE.MeshBasicMaterial({
+    map: headlightBeamTex,
+    color: 0xffe8bd,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const headlightBeamGeo = new THREE.PlaneGeometry(2.6, 5.4);
+  headlightBeamGeo.rotateX(-Math.PI / 2);
+
   sharedMats = {
     matte: new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.8,
-      metalness: 0.08,
-    }),
-    rubber: new THREE.MeshStandardMaterial({
-      vertexColors: true,
       roughness: 0.78,
-      metalness: 0.04,
+      metalness: 0.08,
+      envMapIntensity: 0.75,
     }),
+    rubber,
     cloth: new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.02,
+      envMapIntensity: 0.4,
     }),
-    paint: new THREE.MeshStandardMaterial({
+    paint: new THREE.MeshPhysicalMaterial({
       vertexColors: true,
-      roughness: 0.4,
-      metalness: 0.18,
+      roughness: 0.28,
+      metalness: 0.28,
+      clearcoat: 0.75,
+      clearcoatRoughness: 0.12,
+      envMapIntensity: 1.35,
     }),
     metal: new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.3,
+      roughness: 0.26,
       metalness: 0.88,
-      envMapIntensity: 1.25,
+      envMapIntensity: 1.5,
     }),
-    chrome: new THREE.MeshStandardMaterial({
+    alloyRim,
+    chrome: new THREE.MeshPhysicalMaterial({
       vertexColors: true,
-      roughness: 0.08,
+      roughness: 0.05,
       metalness: 0.98,
-      envMapIntensity: 1.55,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 2.1,
     }),
     glass: new THREE.MeshPhysicalMaterial({
       vertexColors: true,
-      roughness: 0.06,
-      metalness: 0.25,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 1.6,
-    }),
-    // `root|clear` in boris-bikes encodes a green sentinel (`r=26, b=26`) for custom shader tinting;
-    // omit vertexColors so windows render as sleek dark reflective automotive glass.
-    clear: new THREE.MeshPhysicalMaterial({
-      color: 0x0f1c2b,
       roughness: 0.05,
-      metalness: 0.28,
+      metalness: 0.16,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      transparent: true,
-      opacity: 0.46,
-      depthWrite: false,
-      envMapIntensity: 1.8,
+      clearcoatRoughness: 0.02,
+      envMapIntensity: 2.0,
     }),
-    // Preserves bright white front headlights (-Z) and crimson rear taillights (+Z) from vertex colors.
-    glow: new THREE.MeshBasicMaterial({
-      vertexColors: true,
-    }),
-    signal: new THREE.MeshBasicMaterial({
-      vertexColors: true,
-    }),
-    brake: new THREE.MeshBasicMaterial({
-      color: 0xff1624,
-    }),
+    clear,
+    glow,
+    signal,
+    brake,
+    brakeHaloMat,
+    brakeHaloGeo,
+    brakeHaloTex,
+    headlightCoronaMat,
+    headlightCoronaGeo,
+    headlightCoronaTex,
+    headlightBeamMat,
+    headlightBeamGeo,
+    headlightBeamTex,
     paints: new Map(),
   };
   return sharedMats;
 }
 
+/**
+ * Derive physically authentic metallic vs pearlescent clearcoat finish from base paint hex.
+ */
 function getPaintMaterial(hex: number): THREE.MeshPhysicalMaterial {
   const mats = getSharedMaterials();
   let mat = mats.paints.get(hex);
   if (!mat) {
+    const col = new THREE.Color(hex);
+    const maxC = Math.max(col.r, col.g, col.b);
+    const minC = Math.min(col.r, col.g, col.b);
+    const sat = maxC - minC;
+    const isWhite = maxC > 0.72 && sat < 0.12;
+    const isVeryDark = maxC < 0.05;
+
+    const metalness = isWhite ? 0.18 : isVeryDark ? 0.45 : 0.62;
+    const roughness = isWhite ? 0.18 : isVeryDark ? 0.15 : 0.21;
+    const clearcoatRoughness = isWhite ? 0.035 : 0.04;
+    const envMapIntensity = isWhite ? 1.55 : isVeryDark ? 1.85 : 1.75;
+    const flop = isWhite ? 0.2 : 0.6;
+
     mat = new THREE.MeshPhysicalMaterial({
       color: hex,
       vertexColors: true,
-      roughness: 0.24,
-      metalness: 0.34,
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.08,
-      envMapIntensity: 1.25,
+      roughness,
+      metalness,
+      clearcoat: 1.0,
+      clearcoatRoughness,
+      ior: 1.52,
+      reflectivity: 0.95,
+      envMapIntensity,
     });
+    enhanceCarPaintMaterial(mat, flop);
     mats.paints.set(hex, mat);
   }
   return mat;
@@ -206,13 +600,17 @@ export function getCachedBakedCar(id: BakedCarId): BakedCarData | undefined {
 }
 
 /**
- * Adjust baked car light intensity slightly for night / snow visibility (zero allocations).
+ * Adjust baked car emissive lighting intensity & night headlight coronas (zero allocations).
+ * Blue hour & golden hour are also tracked continuously in-shader via live sun elevation.
  */
 export function setBakedCarLighting(isNight: boolean, isSnowing: boolean): void {
-  if (!sharedMats) return;
-  const boost = isNight || isSnowing;
-  sharedMats.glow.color.setHex(boost ? 0xffffff : 0xf0ead8);
-  sharedMats.signal.color.setHex(boost ? 0xffffff : 0xe6e0d4);
+  carLightUniforms.uNight.value = isNight ? 1.0 : 0.0;
+  carLightUniforms.uSnow.value = isSnowing ? 1.0 : 0.0;
+  if (sharedMats) {
+    sharedMats.brakeHaloMat.opacity = isNight ? 0.92 : isSnowing ? 0.78 : 0.64;
+    sharedMats.headlightCoronaMat.opacity = isNight ? 0.92 : isSnowing ? 0.34 : 0.0;
+    sharedMats.headlightBeamMat.opacity = isNight ? 0.48 : isSnowing ? 0.14 : 0.0;
+  }
 }
 
 function base64ToUint8Array(b64: string): Uint8Array {
@@ -224,12 +622,16 @@ function base64ToUint8Array(b64: string): Uint8Array {
   return out;
 }
 
-type IntArrayCtor = Uint16ArrayConstructor | Int16ArrayConstructor | Uint8ArrayConstructor;
+type IntArrayCtor =
+  | Uint16ArrayConstructor
+  | Int16ArrayConstructor
+  | Uint8ArrayConstructor
+  | Int8ArrayConstructor;
 
 /**
  * Planar zigzag-delta decoder matching `boris-bikes/src/models/_car.js` `unpack()`.
  */
-function readPlanarZigzag<T extends Uint16Array | Int16Array | Uint8Array>(
+function readPlanarZigzag<T extends Uint16Array | Int16Array | Uint8Array | Int8Array>(
   bin: Uint8Array,
   at: number,
   stride: number,
@@ -249,10 +651,7 @@ function readPlanarZigzag<T extends Uint16Array | Int16Array | Uint8Array>(
   return out;
 }
 
-function unpackPartGeometry(
-  bin: Uint8Array,
-  meta: BakedCarPartMeta,
-): THREE.BufferGeometry {
+function unpackPartGeometry(bin: Uint8Array, meta: BakedCarPartMeta): THREE.BufferGeometry {
   if (!meta.at || !meta.min || !meta.max) {
     throw new Error(`Baked car part "${meta.tag}" is missing buffer offsets or bounds`);
   }
@@ -278,6 +677,15 @@ function unpackPartGeometry(
     n,
     Uint8Array as IntArrayCtor as { new (length: number): Uint8Array },
   );
+  const gapAttr = meta.gap
+    ? readPlanarZigzag<Int8Array>(
+        bin,
+        meta.at[3],
+        2,
+        n,
+        Int8Array as IntArrayCtor as { new (length: number): Int8Array },
+      )
+    : null;
   const idx = readPlanarZigzag<Uint16Array>(
     bin,
     meta.at[meta.gap ? 4 : 3],
@@ -295,6 +703,9 @@ function unpackPartGeometry(
   const span1 = meta.max[1] - min[1];
   const span2 = meta.max[2] - min[2];
 
+  const isRubber = meta.tag === 'root|rubber';
+  const isWheelRim = meta.tag === 'front|metal' || meta.tag === 'back|metal';
+
   for (let i = 0; i < n; i++) {
     const k = i * 3;
     positions[k] = min[0] + (q[k] / 65535) * span0;
@@ -308,15 +719,41 @@ function unpackPartGeometry(
     const r = c[k] / 255;
     const g = c[k + 1] / 255;
     const b = c[k + 2] / 255;
-    colors[k] = r * r;
-    colors[k + 1] = g * g;
-    colors[k + 2] = b * b;
+    let lr = r * r;
+    let lg = g * g;
+    let lb = b * b;
+
+    if (isRubber) {
+      // Lift ultra-dark vulcanized rubber slightly so tyre sidewalls & tread geometry read cleanly
+      lr = Math.min(1, lr * 1.55 + 0.013);
+      lg = Math.min(1, lg * 1.55 + 0.0135);
+      lb = Math.min(1, lb * 1.55 + 0.0145);
+    } else if (isWheelRim) {
+      // Crisp machined-alloy spoke highlight lift while keeping dark inner wheel barrels recessed
+      const lum = 0.299 * lr + 0.587 * lg + 0.114 * lb;
+      const t = Math.max(0, Math.min(1, (lum - 0.04) / 0.24));
+      const lift = 1.05 + t * 0.45;
+      lr = Math.min(0.95, lr * lift);
+      lg = Math.min(0.95, lg * lift);
+      lb = Math.min(0.95, lb * lift);
+    }
+
+    colors[k] = lr;
+    colors[k + 1] = lg;
+    colors[k + 2] = lb;
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  if (gapAttr) {
+    geo.setAttribute('aGap', new THREE.BufferAttribute(gapAttr, 2, true));
+  } else if (meta.tag.endsWith('|car')) {
+    const fallbackGap = new Int8Array(n * 2);
+    fallbackGap.fill(127);
+    geo.setAttribute('aGap', new THREE.BufferAttribute(fallbackGap, 2, true));
+  }
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeBoundingSphere();
   return geo;
@@ -330,7 +767,9 @@ async function decodeCarPayload(id: BakedCarId, zBase64: string): Promise<BakedC
   let buf: ArrayBuffer;
   if (rawBytes.length >= 2 && rawBytes[0] === 31 && rawBytes[1] === 139) {
     const blob = new Blob([rawBytes.slice().buffer]);
-    buf = await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    buf = await new Response(
+      blob.stream().pipeThrough(new DecompressionStream('gzip')),
+    ).arrayBuffer();
   } else {
     buf = rawBytes.slice().buffer;
   }
@@ -343,7 +782,6 @@ async function decodeCarPayload(id: BakedCarId, zBase64: string): Promise<BakedC
   const parts = new Map<string, THREE.BufferGeometry>();
   const uniqueGeos: THREE.BufferGeometry[] = [];
 
-  // Pass 1: decode concrete parts
   for (const meta of header.parts) {
     if (meta.same) continue;
     const geo = unpackPartGeometry(bin, meta);
@@ -351,7 +789,6 @@ async function decodeCarPayload(id: BakedCarId, zBase64: string): Promise<BakedC
     uniqueGeos.push(geo);
   }
 
-  // Pass 2: link aliased parts (e.g. `back|metal` -> `front|metal`)
   for (const meta of header.parts) {
     if (!meta.same) continue;
     const shared = parts.get(meta.same);
@@ -361,7 +798,24 @@ async function decodeCarPayload(id: BakedCarId, zBase64: string): Promise<BakedC
   }
 
   const carMeta = header.parts.find((p) => p.tag === 'root|car');
+  const rubberMeta = header.parts.find((p) => p.tag === 'root|rubber');
+  const brakeMeta = header.parts.find((p) => p.tag === 'brake|signal');
+  const signalMeta = header.parts.find((p) => p.tag === 'root|signal');
+  const glowMeta = header.parts.find((p) => p.tag === 'root|glow');
   const bodyMaxY = carMeta?.max ? carMeta.max[1] : 1.45;
+  const rubberMinY = rubberMeta?.min ? rubberMeta.min[1] : 0.011;
+  const brakeBounds =
+    brakeMeta?.min && brakeMeta?.max
+      ? { min: brakeMeta.min, max: brakeMeta.max }
+      : null;
+  let headlightPos: [number, number, number] | null = null;
+  const hlSrc = signalMeta?.min && signalMeta?.max ? signalMeta : glowMeta;
+  if (hlSrc?.min && hlSrc?.max) {
+    const absX = Math.max(0.48, Math.min(header.info.W * 0.8, hlSrc.max[0] - 0.14));
+    const y = (hlSrc.min[1] + hlSrc.max[1]) * 0.5;
+    const z = hlSrc.min[2];
+    headlightPos = [absX, y, z];
+  }
   const rearPlate = header.info.plates.find((pl) => pl[2] > 0) ?? null;
 
   return {
@@ -370,6 +824,9 @@ async function decodeCarPayload(id: BakedCarId, zBase64: string): Promise<BakedC
     parts,
     uniqueGeos,
     bodyMaxY,
+    rubberMinY,
+    brakeBounds,
+    headlightPos,
     rearPlate,
   };
 }
@@ -429,7 +886,11 @@ function getSlotMaterial(
   mats: SharedBakedMaterials,
   slot: string,
   paintHex: number,
+  isWheelJoint = false,
 ): THREE.Material {
+  if (isWheelJoint && slot === 'metal') {
+    return mats.alloyRim;
+  }
   switch (slot) {
     case 'car':
       return getPaintMaterial(paintHex);
@@ -458,9 +919,10 @@ function getSlotMaterial(
 }
 
 /**
- * Build a Three.js visual rig from decoded `BakedCarData`, tinted with glossy clearcoat paint,
- * dark reflective glass, chrome trim, glowing headlights/taillights, spinning alloy wheels,
- * and a toggleable crimson `brakeGroup`.
+ * Build a Three.js visual rig from decoded `BakedCarData`, dressed with clearcoat metallic paint,
+ * `aGap` panel seams, Fresnel reflective tinted glass (with crystal-clear headlight lenses),
+ * vulcanized tyres, machined alloy rims, twilight-adaptive headlights/taillights, and toggleable
+ * crimson reactive brake lights + glow halos.
  */
 export function buildBakedVehicleVisual(
   baked: BakedCarData,
@@ -469,6 +931,10 @@ export function buildBakedVehicleVisual(
   const mats = getSharedMaterials();
   const root = new THREE.Group();
   root.name = `baked-${baked.id}`;
+
+  // Ground tyre flat-spot directly onto road surface Y = 0 (Y_OFF_ROAD = 0.08 in world)
+  const groundOffsetY = -Math.max(0, Math.min(0.025, baked.rubberMinY));
+  root.position.y = groundOffsetY;
 
   let frontWheel: THREE.Group | null = null;
   let backWheel: THREE.Group | null = null;
@@ -493,10 +959,14 @@ export function buildBakedVehicleVisual(
     }
 
     if (joint === 'front' || joint === 'back') {
-      const mat = getSlotMaterial(mats, slot, paintHex);
+      const mat = getSlotMaterial(mats, slot, paintHex, true);
       const wheelGroup = new THREE.Group();
       wheelGroup.name = joint === 'front' ? 'baked-front-wheel' : 'baked-back-wheel';
-      wheelGroup.position.set(0, baked.info.r, joint === 'front' ? baked.info.axles[0] : baked.info.axles[1]);
+      wheelGroup.position.set(
+        0,
+        baked.info.r,
+        joint === 'front' ? baked.info.axles[0] : baked.info.axles[1],
+      );
       const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = true;
       wheelGroup.add(mesh);
@@ -506,7 +976,7 @@ export function buildBakedVehicleVisual(
       continue;
     }
 
-    const mat = getSlotMaterial(mats, slot, paintHex);
+    const mat = getSlotMaterial(mats, slot, paintHex, false);
     const mesh = new THREE.Mesh(geo, mat);
     if (slot === 'car') {
       mesh.castShadow = true;
@@ -519,15 +989,52 @@ export function buildBakedVehicleVisual(
     root.add(mesh);
   }
 
+  // Add subtle additive crimson glow halos on left & right brake lamp clusters (0 DC when not braking)
+  if (brakeGroup && baked.brakeBounds && mats.brakeHaloTex) {
+    const { min, max } = baked.brakeBounds;
+    const lampX = Math.max(0.45, Math.min(baked.info.W * 0.82, max[0] - 0.14));
+    const lampY = min[1] + (max[1] - min[1]) * 0.28;
+    const lampZ = max[2] + 0.028;
+    for (const side of [-1, 1] as const) {
+      const halo = new THREE.Mesh(mats.brakeHaloGeo, mats.brakeHaloMat);
+      halo.position.set(side * lampX, lampY, lampZ);
+      halo.renderOrder = 3;
+      brakeGroup.add(halo);
+    }
+  }
+
+  // Night headlight coronas + soft warm forward asphalt wash (enabled only on moving vehicles!)
+  let nightLightsGroup: THREE.Group | null = null;
+  if (baked.headlightPos && mats.headlightCoronaTex && mats.headlightBeamTex) {
+    nightLightsGroup = new THREE.Group();
+    nightLightsGroup.name = 'baked-night-headlights';
+    nightLightsGroup.visible = false;
+    const [hlX, hlY, hlZ] = baked.headlightPos;
+    for (const side of [-1, 1] as const) {
+      const corona = new THREE.Mesh(mats.headlightCoronaGeo, mats.headlightCoronaMat);
+      corona.position.set(side * hlX, hlY, hlZ - 0.045);
+      corona.rotation.y = Math.PI;
+      corona.renderOrder = 3;
+      nightLightsGroup.add(corona);
+    }
+    const beam = new THREE.Mesh(mats.headlightBeamGeo, mats.headlightBeamMat);
+    beam.position.set(0, 0.024 - groundOffsetY, -baked.info.L * 0.5 - 2.65);
+    beam.renderOrder = 1;
+    nightLightsGroup.add(beam);
+    root.add(nightLightsGroup);
+  }
+
   return {
     root,
     frontWheel,
     backWheel,
     brakeGroup,
+    nightLightsGroup,
     wheelRadius: baked.info.r,
     halfW: baked.info.W,
     halfL: baked.info.L * 0.5,
-    bodyMaxY: baked.bodyMaxY,
+    bodyMaxY: baked.bodyMaxY + groundOffsetY,
+    groundOffsetY,
     rearPlate: baked.rearPlate,
   };
 }
@@ -550,12 +1057,22 @@ export function disposeBakedCarCaches(): void {
     sharedMats.cloth.dispose();
     sharedMats.paint.dispose();
     sharedMats.metal.dispose();
+    sharedMats.alloyRim.dispose();
     sharedMats.chrome.dispose();
     sharedMats.glass.dispose();
     sharedMats.clear.dispose();
     sharedMats.glow.dispose();
     sharedMats.signal.dispose();
     sharedMats.brake.dispose();
+    sharedMats.brakeHaloMat.dispose();
+    sharedMats.brakeHaloGeo.dispose();
+    sharedMats.brakeHaloTex?.dispose();
+    sharedMats.headlightCoronaMat.dispose();
+    sharedMats.headlightCoronaGeo.dispose();
+    sharedMats.headlightCoronaTex?.dispose();
+    sharedMats.headlightBeamMat.dispose();
+    sharedMats.headlightBeamGeo.dispose();
+    sharedMats.headlightBeamTex?.dispose();
     for (const p of sharedMats.paints.values()) {
       p.dispose();
     }
