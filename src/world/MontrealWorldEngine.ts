@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+// @ts-expect-error n8ao ships ESM without bundled TypeScript declarations
+import { N8AOPass } from 'n8ao';
+import type { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import type { MontrealWeather } from '../types/montreal';
 import { resolveMotionPolicy } from '../utils/a11y';
 import {
@@ -102,6 +109,31 @@ export interface MontrealWorldEngineOptions {
   onSelectPlace?: (place: PickedPlace | null) => void;
 }
 
+interface N8AOPassLike extends Pass {
+  configuration: {
+    aoSamples: number;
+    aoRadius: number;
+    denoiseSamples: number;
+    denoiseRadius: number;
+    distanceFalloff: number;
+    intensity: number;
+    denoiseIterations: number;
+    color: THREE.Color;
+    gammaCorrection: boolean;
+    halfRes: boolean;
+    transparencyAware: boolean;
+    depthMips: boolean;
+  };
+  setQualityMode: (mode: string) => void;
+  beautyRenderTarget?: THREE.WebGLRenderTarget;
+  writeTargetInternal?: THREE.WebGLRenderTarget;
+  readTargetInternal?: THREE.WebGLRenderTarget;
+  accumulationRenderTarget?: THREE.WebGLRenderTarget;
+  depthDownsampleTarget?: { dispose: () => void } | null;
+  depthMipAtlas?: { releaseTarget?: () => void };
+  bluenoise?: THREE.Texture;
+}
+
 const DIRECT_VIEW_KEYS: Readonly<Record<string, BikeViewMode>> = {
   '1': 'handlebars',
   '2': 'chase',
@@ -143,6 +175,12 @@ export class MontrealWorldEngine {
   private readonly atmosphere: AtmosphereSystem;
   private readonly quality: AdaptiveQuality;
   private activeQualityBudget: Readonly<QualityBudget>;
+  private composer: EffectComposer | null = null;
+  private n8aoPass: N8AOPassLike | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private smaaPass: SMAAPass | null = null;
+  private outputPass: OutputPass | null = null;
+  private postProcessingActive = false;
 
   private readonly reducedMotionQuery: MediaQueryList | null;
   private motionPolicy: MotionPolicy;
@@ -283,8 +321,8 @@ export class MontrealWorldEngine {
       onGroundColors: (snowFactor, isNight, season) =>
         terrainMeshes.updateGroundColors(snowFactor, isNight, season),
     });
-    this.atmosphere.sunLight.shadow.bias = -0.0004;
-    this.atmosphere.sunLight.shadow.normalBias = 0.04;
+
+    this.initPostProcessing(width, height);
 
     this.reducedMotionQuery =
       hasWindow && typeof window.matchMedia === 'function'
@@ -880,12 +918,14 @@ export class MontrealWorldEngine {
     this.shops.updateMood(moodPayload.isNight, moodPayload.isGolden, moodPayload.isBlueHour);
     this.lod2.updateMood(moodPayload.isNight, moodPayload.isGolden, moodPayload.snowFactor);
     this.renderer.toneMappingExposure = moodPayload.isBlueHour
-      ? 1.04
+      ? 1.12
       : moodPayload.isNight
-        ? 0.95
+        ? 0.98
         : moodPayload.isGolden
           ? 1.02
-          : 1.06;
+          : moodPayload.isRain
+            ? 1.02
+            : 1.04;
     this.landmarks.setSnowFactor(this.atmosphere.snowFactor);
     this.shadowForceDirty = true;
   }
@@ -1220,6 +1260,7 @@ export class MontrealWorldEngine {
     this.waterMat.dispose();
     this.materials.dispose();
     disposeSharedChunkAssets();
+    this.disposePostProcessing();
     this.audio.dispose();
     this.renderer.dispose();
 
@@ -1311,16 +1352,99 @@ export class MontrealWorldEngine {
     }
   }
 
+  private initPostProcessing(width: number, height: number): void {
+    if (this.isMobileDevice) return;
+    try {
+      const dpr = this.renderer.getPixelRatio();
+      const composer = new EffectComposer(this.renderer);
+      composer.setPixelRatio(dpr);
+      composer.setSize(width, height);
+
+      const n8ao = new N8AOPass(
+        this.scene,
+        this.camera,
+        Math.max(1, Math.round(width * dpr)),
+        Math.max(1, Math.round(height * dpr)),
+      ) as N8AOPassLike;
+      n8ao.configuration.halfRes = true;
+      n8ao.configuration.depthMips = false;
+      n8ao.configuration.gammaCorrection = false;
+      n8ao.configuration.transparencyAware = false;
+      n8ao.configuration.aoRadius = 2.1;
+      n8ao.configuration.distanceFalloff = 0.72;
+      n8ao.configuration.intensity = 2.6;
+      n8ao.configuration.color = new THREE.Color(0x141d2b);
+      n8ao.setQualityMode('Performance');
+      n8ao.configuration.denoiseIterations = 1;
+      composer.addPass(n8ao);
+
+      const bloomCfg = this.atmosphere.getBloomSettings();
+      const bloom = new UnrealBloomPass(
+        new THREE.Vector2(width, height),
+        bloomCfg.strength,
+        bloomCfg.radius,
+        bloomCfg.threshold,
+      );
+      composer.addPass(bloom);
+
+      const smaa = new SMAAPass();
+      composer.addPass(smaa);
+
+      const output = new OutputPass();
+      composer.addPass(output);
+
+      this.composer = composer;
+      this.n8aoPass = n8ao;
+      this.bloomPass = bloom;
+      this.smaaPass = smaa;
+      this.outputPass = output;
+    } catch {
+      this.disposePostProcessing();
+    }
+  }
+
+  private disposePostProcessing(): void {
+    this.postProcessingActive = false;
+    if (this.n8aoPass) {
+      this.n8aoPass.beautyRenderTarget?.depthTexture?.dispose();
+      this.n8aoPass.beautyRenderTarget?.dispose();
+      this.n8aoPass.writeTargetInternal?.dispose();
+      this.n8aoPass.readTargetInternal?.dispose();
+      this.n8aoPass.accumulationRenderTarget?.dispose();
+      this.n8aoPass.depthDownsampleTarget?.dispose();
+      this.n8aoPass.depthMipAtlas?.releaseTarget?.();
+      this.n8aoPass.bluenoise?.dispose();
+      this.n8aoPass = null;
+    }
+    this.bloomPass?.dispose();
+    this.bloomPass = null;
+    this.smaaPass?.dispose();
+    this.smaaPass = null;
+    this.outputPass?.dispose();
+    this.outputPass = null;
+    this.composer?.dispose();
+    this.composer = null;
+  }
+
   private applyQualityBudget(budget: Readonly<QualityBudget>): void {
     this.activeQualityBudget = budget;
     this.renderer.setPixelRatio(budget.maxDpr);
     this.renderer.shadowMap.enabled = budget.shadowsEnabled;
     this.atmosphere.setShadowEnabled(budget.shadowsEnabled);
+    this.atmosphere.setShadowMapSize(budget.shadowMapSize);
     this.atmosphere.setShadowFrustum(budget.shadowFrustumD);
     this.atmosphere.sunLight.shadow.camera.far = budget.shadowFar;
     this.atmosphere.sunLight.shadow.camera.updateProjectionMatrix();
     this.chunkStore.setUnloadDist(budget.unloadDist);
     if (budget.shadowsEnabled) this.shadowForceDirty = true;
+
+    this.postProcessingActive = Boolean(budget.postProcessing && this.composer);
+    if (this.postProcessingActive && this.composer) {
+      this.composer.setPixelRatio(budget.maxDpr);
+    }
+    if (this.n8aoPass) this.n8aoPass.enabled = budget.aoEnabled;
+    if (this.bloomPass) this.bloomPass.enabled = budget.bloomEnabled;
+    if (this.smaaPass) this.smaaPass.enabled = budget.smaaEnabled;
   }
 
   private syncBusStopsToTraffic(): void {
@@ -1410,6 +1534,7 @@ export class MontrealWorldEngine {
     const h = Math.max(1, this.container.clientHeight);
     this.cameraRig.onResize(w, h, this.physics.getState().speedMs);
     this.renderer.setSize(w, h);
+    this.composer?.setSize(w, h);
   };
 
   private readonly handleBlur = () => {
@@ -1886,6 +2011,11 @@ export class MontrealWorldEngine {
     );
 
     const focusElevM = this.terrain.getHeight(focusXZ.x, focusXZ.z);
+    const lookDx = camPose.lookAt.x - camPose.position.x;
+    const lookDz = camPose.lookAt.z - camPose.position.z;
+    const lookLen = Math.hypot(lookDx, lookDz);
+    const lookFwdX = lookLen > 1e-3 ? lookDx / lookLen : Math.sin(stepRes.headingRad);
+    const lookFwdZ = lookLen > 1e-3 ? lookDz / lookLen : -Math.cos(stepRes.headingRad);
     const atmo = this.atmosphere.step(
       dt,
       focusXZ.x,
@@ -1895,6 +2025,9 @@ export class MontrealWorldEngine {
       this.camera.position,
       this.motionPolicy.reducedMotion,
       this.motionPolicy.enableWeatherParticles ? this.activeQualityBudget.particleRatio : 0,
+      lookFwdX,
+      lookFwdZ,
+      altitudeM,
     );
 
     updateSharedChunkMood({
@@ -1906,7 +2039,15 @@ export class MontrealWorldEngine {
     });
     this.shops.updateMood(atmo.isNight, atmo.isGolden, atmo.isBlueHour);
     this.lod2.updateMood(atmo.isNight, atmo.isGolden, atmo.snowFactor);
-    const targetExposure = atmo.isBlueHour ? 1.22 : atmo.isNight ? 0.95 : atmo.isGolden ? 1.04 : 1.06;
+    const targetExposure = atmo.isBlueHour
+      ? 1.12
+      : atmo.isNight
+        ? 0.98
+        : atmo.isGolden
+          ? 1.02
+          : atmo.isRain
+            ? 1.02
+            : 1.04;
     this.renderer.toneMappingExposure +=
       (targetExposure - this.renderer.toneMappingExposure) * Math.min(1, dt * 1.6);
     this.landmarks.setSnowFactor(atmo.snowFactor);
@@ -2078,17 +2219,31 @@ export class MontrealWorldEngine {
       cameraAltitudeM: altitudeM,
     });
 
-    // 7. Throttled shadow update, WebGL render, AdaptiveQuality & HUD emission
+    // 7. Throttled shadow update (lockstep with sun shadow camera), WebGL render, AdaptiveQuality & HUD emission
     if (
       this.activeQualityBudget.shadowsEnabled &&
       (this.shadowForceDirty || now - this.lastShadowUpdateAt >= this.activeQualityBudget.shadowIntervalMs)
     ) {
       this.shadowForceDirty = false;
       this.lastShadowUpdateAt = now;
+      this.atmosphere.syncShadowCamera();
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.postProcessingActive && this.composer) {
+      if (this.bloomPass) {
+        const bloomCfg = this.atmosphere.getBloomSettings();
+        this.bloomPass.threshold = bloomCfg.threshold;
+        this.bloomPass.strength = bloomCfg.strength;
+        this.bloomPass.radius = bloomCfg.radius;
+      }
+      this.renderer.info.autoReset = false;
+      this.renderer.info.reset();
+      this.composer.render(dt);
+      this.renderer.info.autoReset = true;
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (hasLandmarkFrameSink()) {
       const mode = this.cameraRig.getMode();
