@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { TerrainSampler } from '../terrain';
-import { Y_OFF_ROAD, type RoadSegmentIndex } from '../workers/chunkBuffers';
+import { Y_OFF_ROAD, type RoadSegmentIndex } from '../chunkConstants';
 import { isInOldPortWater } from '../oldPort';
 
 export interface CrosswalkSpot {

@@ -1945,6 +1945,67 @@ function buildRealisticBlackGuitar(ownedTextures: THREE.Texture[]): THREE.Group 
 // BixiBikeRig: Authentic Montréal BIXI / E-BIXI + MakeHuman Rider + Guitar
 // ============================================================================
 
+interface StaticBikePartSpec {
+  geo: THREE.BufferGeometry;
+  pos?: [number, number, number];
+  rot?: [number, number, number];
+  scale?: [number, number, number];
+}
+
+function mergeStaticBikeParts(parts: StaticBikePartSpec[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const prepared: THREE.BufferGeometry[] = [];
+  const toDispose = new Set<THREE.BufferGeometry>();
+  const mat4 = new THREE.Matrix4();
+  const posV = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const scaleV = new THREE.Vector3();
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    toDispose.add(p.geo);
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+    if (p.pos || p.rot || p.scale) {
+      posV.set(p.pos?.[0] ?? 0, p.pos?.[1] ?? 0, p.pos?.[2] ?? 0);
+      euler.set(p.rot?.[0] ?? 0, p.rot?.[1] ?? 0, p.rot?.[2] ?? 0);
+      quat.setFromEuler(euler);
+      scaleV.set(p.scale?.[0] ?? 1, p.scale?.[1] ?? 1, p.scale?.[2] ?? 1);
+      mat4.compose(posV, quat, scaleV);
+      g.applyMatrix4(mat4);
+    }
+    if (!g.attributes.normal) g.computeVertexNormals();
+    totalVerts += g.attributes.position.count;
+    prepared.push(g);
+  }
+
+  const posArr = new Float32Array(totalVerts * 3);
+  const normArr = new Float32Array(totalVerts * 3);
+  const uvArr = new Float32Array(totalVerts * 2);
+  let offset = 0;
+  for (let i = 0; i < prepared.length; i++) {
+    const g = prepared[i];
+    const posAttr = g.attributes.position as THREE.BufferAttribute;
+    const normAttr = g.attributes.normal as THREE.BufferAttribute;
+    const uvAttr = g.attributes.uv as THREE.BufferAttribute | undefined;
+    posArr.set(posAttr.array as Float32Array, offset * 3);
+    normArr.set(normAttr.array as Float32Array, offset * 3);
+    if (uvAttr) {
+      uvArr.set(uvAttr.array as Float32Array, offset * 2);
+    }
+    offset += posAttr.count;
+    g.dispose();
+  }
+  for (const src of toDispose) src.dispose();
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 const RIDER_MODEL_URL = './data/vendor/people/mtl_rider.json';
 const HERO_GRIP_BASE_URL = './data/boris/rider';
 const WHEEL_RADIUS_M = 0.335;
@@ -2158,10 +2219,8 @@ export class BixiBikeRig {
       color: 0xffffff,
       roughness: 0.06,
       metalness: 0.04,
-      transmission: 0.72,
       transparent: true,
-      opacity: 0.86,
-      ior: 1.5,
+      opacity: 0.45,
       clearcoat: 1.0,
       clearcoatRoughness: 0.05,
     });
@@ -2187,9 +2246,6 @@ export class BixiBikeRig {
     const spokeGeo = new THREE.CylinderGeometry(spokeRadius, spokeRadius, spokeLen, 5);
     const rotorGeo = new THREE.CylinderGeometry(0.082, 0.082, 0.0038, 24);
     rotorGeo.rotateZ(Math.PI / 2);
-    const rotorLockGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.008, 6);
-    rotorLockGeo.rotateZ(Math.PI / 2);
-    const caliperGeo = new THREE.BoxGeometry(0.028, 0.046, 0.036);
 
     const makeWheel = () => {
       const grp = new THREE.Group();
@@ -2198,20 +2254,42 @@ export class BixiBikeRig {
       tire.castShadow = true;
       grp.add(tire);
 
-      for (const side of [-0.029, 0.029]) {
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.315, 0.005, 6, 28), reflectiveMat);
-        ring.rotation.y = Math.PI / 2;
-        ring.position.x = side;
-        grp.add(ring);
-      }
+      const reflectiveRings = new THREE.Mesh(
+        mergeStaticBikeParts([
+          {
+            geo: new THREE.TorusGeometry(0.315, 0.005, 6, 28),
+            pos: [-0.029, 0, 0],
+            rot: [0, Math.PI / 2, 0],
+          },
+          {
+            geo: new THREE.TorusGeometry(0.315, 0.005, 6, 28),
+            pos: [0.029, 0, 0],
+            rot: [0, Math.PI / 2, 0],
+          },
+        ]),
+        reflectiveMat,
+      );
+      grp.add(reflectiveRings);
 
       const rim = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.014, 8, 28), satinAlloyMat);
       rim.rotation.y = Math.PI / 2;
       grp.add(rim);
 
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.1, 12), darkAnodizedMat);
-      hub.rotation.z = Math.PI / 2;
-      grp.add(hub);
+      const hubAndLock = new THREE.Mesh(
+        mergeStaticBikeParts([
+          {
+            geo: new THREE.CylinderGeometry(0.034, 0.034, 0.1, 12),
+            rot: [0, 0, Math.PI / 2],
+          },
+          {
+            geo: new THREE.CylinderGeometry(0.036, 0.036, 0.008, 6),
+            pos: [-0.045, 0, 0],
+            rot: [0, 0, Math.PI / 2],
+          },
+        ]),
+        darkAnodizedMat,
+      );
+      grp.add(hubAndLock);
 
       const spokeCount = 12;
       const spokesInst = new THREE.InstancedMesh(spokeGeo, stainlessSpokeMat, spokeCount);
@@ -2245,9 +2323,7 @@ export class BixiBikeRig {
 
       const rotor = new THREE.Mesh(rotorGeo, discRotorMat);
       rotor.position.set(-0.044, 0, 0);
-      const rotorLock = new THREE.Mesh(rotorLockGeo, darkAnodizedMat);
-      rotorLock.position.set(-0.045, 0, 0);
-      grp.add(rotor, rotorLock);
+      grp.add(rotor);
 
       return grp;
     };
@@ -2257,68 +2333,45 @@ export class BixiBikeRig {
     this.rearWheel.position.set(0, WHEEL_RADIUS_M, 0.57);
     this.bodyLeanGroup.add(this.rearWheel);
 
-    const rearCaliper = new THREE.Mesh(caliperGeo, darkAnodizedMat);
-    rearCaliper.position.set(-0.052, 0.39, 0.51);
-    rearCaliper.rotation.x = 0.55;
-    this.bodyLeanGroup.add(rearCaliper);
-
-    const rearFender = new THREE.Mesh(
-      new THREE.TorusGeometry(0.382, 0.026, 8, 22, Math.PI * 1.08),
-      darkAnodizedMat,
-    );
-    rearFender.rotation.y = Math.PI / 2;
-    rearFender.rotation.z = -0.05;
-    rearFender.position.set(0, WHEEL_RADIUS_M, 0.57);
-    this.bodyLeanGroup.add(rearFender);
-
     const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.072, 0.026), taillightMat);
     taillight.position.set(0, 0.5, 0.945);
     taillight.rotation.x = -0.25;
     this.bodyLeanGroup.add(taillight);
 
-    const skirtGeo = new THREE.PlaneGeometry(0.42, 0.18);
-    for (const side of [-0.072, 0.072]) {
-      const skirt = new THREE.Mesh(skirtGeo, this.badgeMat);
-      skirt.position.set(side, 0.52, 0.65);
-      skirt.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      this.bodyLeanGroup.add(skirt);
-    }
-
-    // 4. Iconic Hydroformed Boomerang Step-Through BIXI Main Frame
+    // 4. Iconic Hydroformed Boomerang Step-Through BIXI Main Frame + Static Rear/Rack Assemblies
+    //    Merged by shared material inside `bodyLeanGroup` to minimize draw calls while keeping
+    //    cranks, pedals, wheels, steering, bell, brake levers, rider & guitar untouched.
     const mainBoomerang = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.79, -0.42),
       new THREE.Vector3(0, 0.56, -0.18),
       new THREE.Vector3(0, 0.33, 0.14),
       new THREE.Vector3(0, 0.68, 0.31),
     ]);
-    const mainFrameMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(mainBoomerang, 28, 0.044, 12, false),
-      this.frameMat,
-    );
-    mainFrameMesh.castShadow = true;
-    this.bodyLeanGroup.add(mainFrameMesh);
-
-    const headTube = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.25, 12), this.frameMat);
-    headTube.position.set(0, 0.77, -0.43);
-    headTube.rotation.x = 0.22;
-    this.bodyLeanGroup.add(headTube);
-
+    const bodyFrameParts: StaticBikePartSpec[] = [
+      { geo: new THREE.TubeGeometry(mainBoomerang, 28, 0.044, 12, false) },
+      {
+        geo: new THREE.CylinderGeometry(0.036, 0.04, 0.25, 12),
+        pos: [0, 0.77, -0.43],
+        rot: [0.22, 0, 0],
+      },
+    ];
     for (const side of [-0.068, 0.068]) {
-      const seatStay = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.44, 8), this.frameMat);
-      seatStay.position.set(side, 0.5, 0.45);
-      seatStay.rotation.x = -0.68;
-      this.bodyLeanGroup.add(seatStay);
-
-      const chainStay = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.014, 0.44, 8), this.frameMat);
-      chainStay.position.set(side, 0.335, 0.36);
-      chainStay.rotation.x = Math.PI / 2;
-      this.bodyLeanGroup.add(chainStay);
+      bodyFrameParts.push(
+        {
+          geo: new THREE.CylinderGeometry(0.012, 0.014, 0.44, 8),
+          pos: [side, 0.5, 0.45],
+          rot: [-0.68, 0, 0],
+        },
+        {
+          geo: new THREE.CylinderGeometry(0.013, 0.014, 0.44, 8),
+          pos: [side, 0.335, 0.36],
+          rot: [Math.PI / 2, 0, 0],
+        },
+      );
     }
-
-    const chainGuard = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.42, 6, 10), darkAnodizedMat);
-    chainGuard.rotation.x = Math.PI / 2;
-    chainGuard.position.set(0.088, 0.335, 0.35);
-    this.bodyLeanGroup.add(chainGuard);
+    const mergedBodyFrame = new THREE.Mesh(mergeStaticBikeParts(bodyFrameParts), this.frameMat);
+    mergedBodyFrame.castShadow = true;
+    this.bodyLeanGroup.add(mergedBodyFrame);
 
     // Spinning bottom-bracket crankset + counter-rotating level pedals!
     this.crankAssembly.position.set(0, 0.335, 0.14);
@@ -2346,32 +2399,11 @@ export class BixiBikeRig {
       this.crankAssembly.add(arm, pivot);
     }
 
-    // Seatpost + cushioned black BIXI cruiser saddle
-    const seatPost = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.36, 10), satinAlloyMat);
-    seatPost.position.set(0, 0.82, 0.355);
-    seatPost.rotation.x = -0.24;
-    this.bodyLeanGroup.add(seatPost);
-
-    const saddleGroup = new THREE.Group();
-    saddleGroup.position.set(0, 0.99, 0.395);
-    const saddleRear = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), rubberMat);
-    saddleRear.scale.set(1.05, 0.38, 0.85);
-    saddleRear.position.set(0, 0, 0.04);
-    const saddleNose = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.14, 6, 10), rubberMat);
-    saddleNose.rotation.x = Math.PI / 2;
-    saddleNose.scale.set(1.0, 0.72, 1.0);
-    saddleNose.position.set(0, -0.005, -0.055);
-    saddleGroup.add(saddleRear, saddleNose);
-    this.bodyLeanGroup.add(saddleGroup);
-
-    // 5. Frame-Mounted Open Tubular BIXI Front Cargo Rack + Crossed Bungee Straps + Twin LED Headlamps
-    const rackGroup = new THREE.Group();
-    rackGroup.position.set(0, 0.88, -0.58);
-    this.bodyLeanGroup.add(rackGroup);
-
-    const rackMount = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.055, 0.18), darkAnodizedMat);
-    rackMount.position.set(0, -0.03, 0.12);
-    rackGroup.add(rackMount);
+    // 5. Saddle, Skirt Guard, Open Tubular Front Cargo Rack, Crossed Bungee Straps & Twin LED Headlamps
+    const rackY = 0.88;
+    const rackZ = -0.58;
+    const saddleY = 0.99;
+    const saddleZ = 0.395;
 
     const rackRimCurve = new THREE.CatmullRomCurve3(
       [
@@ -2386,37 +2418,112 @@ export class BixiBikeRig {
       ],
       true,
     );
-    const rackUpperRail = new THREE.Mesh(
-      new THREE.TubeGeometry(rackRimCurve, 36, 0.011, 8, true),
-      darkAnodizedMat,
-    );
-    rackUpperRail.castShadow = true;
-    rackGroup.add(rackUpperRail);
 
-    const rackLowerRail = new THREE.Mesh(
-      new THREE.TubeGeometry(rackRimCurve, 32, 0.009, 8, true),
-      satinAlloyMat,
-    );
-    rackLowerRail.position.y = -0.095;
-    rackLowerRail.scale.set(0.96, 1, 0.94);
-    rackGroup.add(rackLowerRail);
-
+    const bodyDarkParts: StaticBikePartSpec[] = [
+      {
+        geo: new THREE.BoxGeometry(0.028, 0.046, 0.036),
+        pos: [-0.052, 0.39, 0.51],
+        rot: [0.55, 0, 0],
+      },
+      {
+        geo: new THREE.TorusGeometry(0.382, 0.026, 8, 22, Math.PI * 1.08),
+        pos: [0, WHEEL_RADIUS_M, 0.57],
+        rot: [0, Math.PI / 2, -0.05],
+      },
+      {
+        geo: new THREE.CapsuleGeometry(0.055, 0.42, 6, 10),
+        pos: [0.088, 0.335, 0.35],
+        rot: [Math.PI / 2, 0, 0],
+      },
+      {
+        geo: new THREE.BoxGeometry(0.11, 0.055, 0.18),
+        pos: [0, rackY - 0.03, rackZ + 0.12],
+      },
+      {
+        geo: new THREE.TubeGeometry(rackRimCurve, 36, 0.011, 8, true),
+        pos: [0, rackY, rackZ],
+      },
+    ];
     for (const [sx, sz] of [
       [-0.158, -0.108],
       [0.158, -0.108],
       [-0.16, 0.105],
       [0.16, 0.105],
     ]) {
-      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.098, 8), darkAnodizedMat);
-      strut.position.set(sx, 0.048, sz);
-      rackGroup.add(strut);
+      bodyDarkParts.push({
+        geo: new THREE.CylinderGeometry(0.008, 0.008, 0.098, 8),
+        pos: [sx, rackY + 0.048, rackZ + sz],
+      });
     }
 
+    const bodyAlloyParts: StaticBikePartSpec[] = [
+      {
+        geo: new THREE.CylinderGeometry(0.02, 0.022, 0.36, 10),
+        pos: [0, 0.82, 0.355],
+        rot: [-0.24, 0, 0],
+      },
+      {
+        geo: new THREE.TubeGeometry(rackRimCurve, 32, 0.009, 8, true),
+        pos: [0, rackY - 0.095, rackZ],
+        scale: [0.96, 1, 0.94],
+      },
+    ];
     for (let i = -2; i <= 2; i++) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.008, 0.23), satinAlloyMat);
-      slat.position.set(i * 0.062, -0.002, -0.005);
-      rackGroup.add(slat);
+      bodyAlloyParts.push({
+        geo: new THREE.BoxGeometry(0.026, 0.008, 0.23),
+        pos: [i * 0.062, rackY - 0.002, rackZ - 0.005],
+      });
     }
+
+    const reflectorParts: StaticBikePartSpec[] = [];
+    const ledParts: StaticBikePartSpec[] = [];
+    const glassParts: StaticBikePartSpec[] = [];
+    for (const lx of [-0.128, 0.128]) {
+      const lampHousingGeo = new THREE.CylinderGeometry(0.021, 0.023, 0.038, 14);
+      lampHousingGeo.rotateX(Math.PI / 2);
+      bodyDarkParts.push({ geo: lampHousingGeo, pos: [lx, rackY + 0.045, rackZ - 0.136] });
+
+      reflectorParts.push({
+        geo: new THREE.CircleGeometry(0.0175, 16),
+        pos: [lx, rackY + 0.045, rackZ - 0.151],
+        rot: [0, Math.PI, 0],
+      });
+      ledParts.push(
+        {
+          geo: new THREE.TorusGeometry(0.0132, 0.0024, 8, 20),
+          pos: [lx, rackY + 0.045, rackZ - 0.154],
+        },
+        {
+          geo: new THREE.CircleGeometry(0.0055, 12),
+          pos: [lx, rackY + 0.045, rackZ - 0.153],
+          rot: [0, Math.PI, 0],
+        },
+      );
+      const lampDomeGeo = new THREE.SphereGeometry(0.019, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
+      lampDomeGeo.rotateX(-Math.PI / 2);
+      lampDomeGeo.scale(1, 1, 0.55);
+      glassParts.push({ geo: lampDomeGeo, pos: [lx, rackY + 0.045, rackZ - 0.154] });
+    }
+
+    const mergedBodyDark = new THREE.Mesh(mergeStaticBikeParts(bodyDarkParts), darkAnodizedMat);
+    mergedBodyDark.castShadow = true;
+    const mergedBodyAlloy = new THREE.Mesh(mergeStaticBikeParts(bodyAlloyParts), satinAlloyMat);
+    const mergedSaddle = new THREE.Mesh(
+      mergeStaticBikeParts([
+        {
+          geo: new THREE.SphereGeometry(0.115, 12, 10),
+          pos: [0, saddleY, saddleZ + 0.04],
+          scale: [1.05, 0.38, 0.85],
+        },
+        {
+          geo: new THREE.CapsuleGeometry(0.036, 0.14, 6, 10),
+          pos: [0, saddleY - 0.005, saddleZ - 0.055],
+          rot: [Math.PI / 2, 0, 0],
+          scale: [1.0, 0.72, 1.0],
+        },
+      ]),
+      rubberMat,
+    );
 
     const bungee1 = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.155, 0.07, 0.115),
@@ -2428,39 +2535,44 @@ export class BixiBikeRig {
       new THREE.Vector3(0, 0.028, -0.01),
       new THREE.Vector3(-0.155, 0.07, -0.12),
     ]);
-    rackGroup.add(
-      new THREE.Mesh(new THREE.TubeGeometry(bungee1, 16, 0.0075, 8, false), this.bungeeMat),
-      new THREE.Mesh(new THREE.TubeGeometry(bungee2, 16, 0.0075, 8, false), this.bungeeMat),
+    const mergedBungees = new THREE.Mesh(
+      mergeStaticBikeParts([
+        { geo: new THREE.TubeGeometry(bungee1, 16, 0.0075, 8, false), pos: [0, rackY, rackZ] },
+        { geo: new THREE.TubeGeometry(bungee2, 16, 0.0075, 8, false), pos: [0, rackY, rackZ] },
+      ]),
+      this.bungeeMat,
     );
 
-    const frontPlate = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.078, 0.016), this.badgeMat);
-    frontPlate.position.set(0, 0.048, -0.142);
-    rackGroup.add(frontPlate);
+    const mergedBadges = new THREE.Mesh(
+      mergeStaticBikeParts([
+        {
+          geo: new THREE.PlaneGeometry(0.42, 0.18),
+          pos: [-0.072, 0.52, 0.65],
+          rot: [0, -Math.PI / 2, 0],
+        },
+        {
+          geo: new THREE.PlaneGeometry(0.42, 0.18),
+          pos: [0.072, 0.52, 0.65],
+          rot: [0, Math.PI / 2, 0],
+        },
+        {
+          geo: new THREE.BoxGeometry(0.21, 0.078, 0.016),
+          pos: [0, rackY + 0.048, rackZ - 0.142],
+        },
+      ]),
+      this.badgeMat,
+    );
 
-    const lampHousingGeo = new THREE.CylinderGeometry(0.021, 0.023, 0.038, 14);
-    lampHousingGeo.rotateX(Math.PI / 2);
-    const lampReflectorGeo = new THREE.CircleGeometry(0.0175, 16);
-    const lampLedRingGeo = new THREE.TorusGeometry(0.0132, 0.0024, 8, 20);
-    const lampLedCoreGeo = new THREE.CircleGeometry(0.0055, 12);
-    const lampDomeGeo = new THREE.SphereGeometry(0.019, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
-    lampDomeGeo.rotateX(-Math.PI / 2);
-    lampDomeGeo.scale(1, 1, 0.55);
-
-    for (const lx of [-0.128, 0.128]) {
-      const housing = new THREE.Mesh(lampHousingGeo, darkAnodizedMat);
-      housing.position.set(lx, 0.045, -0.136);
-      const reflector = new THREE.Mesh(lampReflectorGeo, headlampReflectorMat);
-      reflector.position.set(lx, 0.045, -0.151);
-      reflector.rotation.y = Math.PI;
-      const ledRing = new THREE.Mesh(lampLedRingGeo, headlampLedRingMat);
-      ledRing.position.set(lx, 0.045, -0.154);
-      const ledCore = new THREE.Mesh(lampLedCoreGeo, headlampLedRingMat);
-      ledCore.position.set(lx, 0.045, -0.153);
-      ledCore.rotation.y = Math.PI;
-      const glassDome = new THREE.Mesh(lampDomeGeo, headlampGlassMat);
-      glassDome.position.set(lx, 0.045, -0.154);
-      rackGroup.add(housing, reflector, ledRing, ledCore, glassDome);
-    }
+    this.bodyLeanGroup.add(
+      mergedBodyDark,
+      mergedBodyAlloy,
+      mergedSaddle,
+      mergedBungees,
+      mergedBadges,
+      new THREE.Mesh(mergeStaticBikeParts(reflectorParts), headlampReflectorMat),
+      new THREE.Mesh(mergeStaticBikeParts(ledParts), headlampLedRingMat),
+      new THREE.Mesh(mergeStaticBikeParts(glassParts), headlampGlassMat),
+    );
 
     // 6. Front Steering Assembly & Authentic BIXI Cockpit
     this.frontAssembly.position.set(0, 0, BIXI_CYCLE_GEOM.steerPivotZ);
@@ -2470,31 +2582,59 @@ export class BixiBikeRig {
     this.frontWheel.position.set(0, WHEEL_RADIUS_M, -0.14);
     this.frontAssembly.add(this.frontWheel);
 
-    const frontCaliper = new THREE.Mesh(caliperGeo, darkAnodizedMat);
-    frontCaliper.position.set(-0.052, 0.375, -0.072);
-    frontCaliper.rotation.x = -0.35;
-    this.frontAssembly.add(frontCaliper);
-
-    const frontFender = new THREE.Mesh(
-      new THREE.TorusGeometry(0.378, 0.024, 8, 18, Math.PI * 0.72),
-      darkAnodizedMat,
+    const mergedFork = new THREE.Mesh(
+      mergeStaticBikeParts([
+        {
+          geo: new THREE.CylinderGeometry(0.016, 0.013, 0.56, 8),
+          pos: [-0.062, 0.57, -0.07],
+          rot: [0.23, 0, 0],
+        },
+        {
+          geo: new THREE.CylinderGeometry(0.016, 0.013, 0.56, 8),
+          pos: [0.062, 0.57, -0.07],
+          rot: [0.23, 0, 0],
+        },
+      ]),
+      this.frameMat,
     );
-    frontFender.rotation.y = Math.PI / 2;
-    frontFender.rotation.z = 0.25;
-    frontFender.position.set(0, WHEEL_RADIUS_M, -0.14);
-    this.frontAssembly.add(frontFender);
+    this.frontAssembly.add(mergedFork);
 
-    for (const side of [-0.062, 0.062]) {
-      const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.013, 0.56, 8), this.frameMat);
-      fork.position.set(side, 0.57, -0.07);
-      fork.rotation.x = 0.23;
-      this.frontAssembly.add(fork);
+    const frontDarkParts: StaticBikePartSpec[] = [
+      {
+        geo: new THREE.BoxGeometry(0.028, 0.046, 0.036),
+        pos: [-0.052, 0.375, -0.072],
+        rot: [-0.35, 0, 0],
+      },
+      {
+        geo: new THREE.TorusGeometry(0.378, 0.024, 8, 18, Math.PI * 0.72),
+        pos: [0, WHEEL_RADIUS_M, -0.14],
+        rot: [0, Math.PI / 2, 0.25],
+      },
+      {
+        geo: new THREE.CylinderGeometry(0.022, 0.027, 0.34, 12),
+        pos: [0, 0.96, 0.032],
+        rot: [0.22, 0, 0],
+      },
+      // Authentic left-side BIXI bell base
+      {
+        geo: new THREE.CylinderGeometry(0.025, 0.025, 0.032, 16),
+        pos: [-0.212, 1.119, 0.102],
+        rot: [0.18, 0.65, Math.PI / 2],
+      },
+    ];
+    for (const [rx, ry, rz, rotY] of [
+      [-0.245, 1.114, 0.128, -0.78],
+      [-0.344, 1.092, 0.224, -0.78],
+      [0.245, 1.114, 0.128, 0.78],
+      [0.344, 1.092, 0.224, 0.78],
+    ]) {
+      frontDarkParts.push({
+        geo: new THREE.TorusGeometry(0.0205, 0.0035, 8, 16),
+        pos: [rx, ry, rz],
+        rot: [0, rotY, 0],
+      });
     }
-
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.027, 0.34, 12), darkAnodizedMat);
-    stem.position.set(0, 0.96, 0.032);
-    stem.rotation.x = 0.22;
-    this.frontAssembly.add(stem);
+    this.frontAssembly.add(new THREE.Mesh(mergeStaticBikeParts(frontDarkParts), darkAnodizedMat));
 
     const stemClamp = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.064, 14), darkAnodizedMat);
     stemClamp.rotation.z = Math.PI / 2;
@@ -2555,29 +2695,21 @@ export class BixiBikeRig {
       new THREE.Vector3(0.348, 1.091, 0.228),
     ]);
     this.frontAssembly.add(
-      new THREE.Mesh(new THREE.TubeGeometry(leftGripCurve, 14, 0.0195, 12, false), rubberMat),
-      new THREE.Mesh(new THREE.TubeGeometry(rightGripCurve, 14, 0.0195, 12, false), rubberMat),
+      new THREE.Mesh(
+        mergeStaticBikeParts([
+          { geo: new THREE.TubeGeometry(leftGripCurve, 14, 0.0195, 12, false) },
+          { geo: new THREE.TubeGeometry(rightGripCurve, 14, 0.0195, 12, false) },
+          {
+            geo: new THREE.CylinderGeometry(0.024, 0.024, 0.038, 14),
+            pos: [0.215, 1.118, 0.104],
+            rot: [0.18, -0.65, Math.PI / 2],
+          },
+        ]),
+        rubberMat,
+      ),
     );
 
-    const ringGeo = new THREE.TorusGeometry(0.0205, 0.0035, 8, 16);
-    for (const [rx, ry, rz, rotY] of [
-      [-0.245, 1.114, 0.128, -0.78],
-      [-0.344, 1.092, 0.224, -0.78],
-      [0.245, 1.114, 0.128, 0.78],
-      [0.344, 1.092, 0.224, 0.78],
-    ]) {
-      const r = new THREE.Mesh(ringGeo, darkAnodizedMat);
-      r.position.set(rx, ry, rz);
-      r.rotation.y = rotY;
-      this.frontAssembly.add(r);
-    }
-
-    // Authentic left-side BIXI red-accented rotary twist bell
-    const bellBase = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.032, 16), darkAnodizedMat);
-    bellBase.position.set(-0.212, 1.119, 0.102);
-    bellBase.rotation.set(0.18, 0.65, Math.PI / 2);
-    this.frontAssembly.add(bellBase);
-
+    // Authentic left-side BIXI red-accented rotary twist bell ring
     this.bellRingMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.0275, 0.0275, 0.02, 18),
       this.accentMat,
@@ -2586,12 +2718,7 @@ export class BixiBikeRig {
     this.bellRingMesh.rotation.set(0.18, 0.55, Math.PI / 2);
     this.frontAssembly.add(this.bellRingMesh);
 
-    // Authentic right-side Shimano 3-speed twist shifter + gear window (`1 2 3`)
-    const shifterCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.038, 14), rubberMat);
-    shifterCollar.position.set(0.215, 1.118, 0.104);
-    shifterCollar.rotation.set(0.18, -0.65, Math.PI / 2);
-    this.frontAssembly.add(shifterCollar);
-
+    // Authentic right-side Shimano 3-speed twist shifter gear window (`1 2 3`)
     const shifterTex = createShifterWindowTexture();
     if (shifterTex) this.ownedTextures.push(shifterTex);
     const shifterWindow = new THREE.Mesh(
@@ -2638,9 +2765,14 @@ export class BixiBikeRig {
       new THREE.Vector3(0.032, 0.842, 0.018),
     ]);
     this.frontAssembly.add(
-      new THREE.Mesh(new THREE.TubeGeometry(leftBrakeCableCurve, 18, 0.0036, 6, false), cableMat),
-      new THREE.Mesh(new THREE.TubeGeometry(rightBrakeCableCurve, 18, 0.0036, 6, false), cableMat),
-      new THREE.Mesh(new THREE.TubeGeometry(shifterCableCurve, 18, 0.0032, 6, false), cableMat),
+      new THREE.Mesh(
+        mergeStaticBikeParts([
+          { geo: new THREE.TubeGeometry(leftBrakeCableCurve, 18, 0.0036, 6, false) },
+          { geo: new THREE.TubeGeometry(rightBrakeCableCurve, 18, 0.0036, 6, false) },
+          { geo: new THREE.TubeGeometry(shifterCableCurve, 18, 0.0032, 6, false) },
+        ]),
+        cableMat,
+      ),
     );
 
     // First-person sculpted hands (steer with bars) + shoulder-anchored ribbed sleeves (in bike space)
