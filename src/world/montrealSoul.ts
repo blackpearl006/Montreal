@@ -4,6 +4,7 @@ import type { TerrainSampler } from './terrain';
 import type { RoadSegmentIndex } from './chunkBuilder';
 import { sampleLachineCanalCopingY } from './lachineCanal';
 import { computeStereoPan } from './ambientZones';
+import { loadPbrMaps, type PbrMapSet } from './textures';
 import { HumanModelLibrary, type RealisticHumanRig } from './humanModels';
 import { DOG_BREEDS, type DogBreed } from './dogModels';
 import { MakeHumanCrowd, stride, type CrowdPersonSpec } from './external/MakeHumanCrowd';
@@ -140,11 +141,14 @@ const WARM_CHATTER_LINES: [string, string][] = [
   ['Bonjour! Belle journée, hein? Profite de chaque instant!', 'Bonjour! Gorgeous day out, eh? Enjoy every minute of it!'],
 ];
 
-/** Full Real Montreal chatter adding classic STM & orange cone banter (realMontreal === true). */
+/** Full Real Montreal chatter with classic STM, pothole & orange cone banter (realMontreal === true). */
 const REAL_CHATTER_LINES: [string, string][] = [
-  ...WARM_CHATTER_LINES,
-  ['40 minutes d’attente pis 3 autobus STM arrivent en même temps!', 'Wait 40 minutes and 3 STM buses arrive back-to-back!'],
   ['Les cônes orange se multiplient pendant la nuit, je te jure!', 'I swear the orange cones multiply overnight!'],
+  ['40 minutes d’attente pis 3 autobus STM arrivent en même temps!', 'Wait 40 minutes and 3 STM buses arrive back-to-back!'],
+  ['Encore un détour de construction sur Sainte-Catherine, ben voyons!', 'Another construction detour on Sainte-Catherine, come on!'],
+  ['Attention aux nids-de-poule, celui-là a son propre code postal!', 'Watch out for that pothole — it has its own postal code!'],
+  ['Les cônes orange c’est la fleur officielle de Montréal!', 'Orange cones are the official flower of Montreal!'],
+  ['Tasse-toi un peu, le trottoir est pas si large que ça!', 'Move over a bit, the sidewalk isn’t that wide!'],
 ];
 
 const SNOW_LINES: [string, string][] = [
@@ -1165,176 +1169,580 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createMuralTexture(variant: number): THREE.CanvasTexture {
-  const w = 512;
-  const h = 512;
+function isInSaintLaurentMuralCorridor(x: number, z: number): boolean {
+  // Boulevard Saint-Laurent MURAL Festival corridor: Chinatown/Quartier des Spectacles -> Plateau/Mile End
+  const ax = 280;
+  const az = -570;
+  const bx = -1380;
+  const bz = -1650;
+  const vx = bx - ax;
+  const vz = bz - az;
+  const len2 = vx * vx + vz * vz;
+  const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / len2));
+  const px = ax + t * vx;
+  const pz = az + t * vz;
+  return Math.hypot(x - px, z - pz) <= 42;
+}
+
+function createMuralTexture(variant: number): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const w = 1024;
+  const h = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Deterministic pseudo-random generator for organic brush texture & brick weathering
+  let rngState = ((variant + 1) * 2654435761) >>> 0;
+  const rand = (): number => {
+    rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0;
+    return rngState / 4294967296;
+  };
 
   if (variant === 0) {
-    // Tribute to iconic Downtown Montreal Leonard Cohen warm portrait mural
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#1e3554');
-    grad.addColorStop(0.55, '#c77a42');
-    grad.addColorStop(1, '#2a2229');
-    ctx.fillStyle = grad;
+    // Iconic Downtown & Saint-Laurent Leonard Cohen warm chiaroscuro portrait mural (1024x1024)
+    const sky = ctx.createLinearGradient(0, 0, w * 0.25, h);
+    sky.addColorStop(0.0, '#16253b');
+    sky.addColorStop(0.32, '#2d3f5e');
+    sky.addColorStop(0.62, '#a85f36');
+    sky.addColorStop(0.84, '#6b3626');
+    sky.addColorStop(1.0, '#1d1820');
+    ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
 
-    // Warm golden halo behind silhouette
-    ctx.fillStyle = '#f4b963';
-    ctx.beginPath();
-    ctx.arc(256, 210, 148, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Stylized fedora hat & shoulders silhouette
-    ctx.fillStyle = '#1d1b24';
-    ctx.beginPath();
-    ctx.ellipse(256, 152, 128, 22, -0.06, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.roundRect(184, 72, 144, 86, [34, 34, 6, 6]);
-    ctx.fill();
-    // Hat band
-    ctx.fillStyle = '#d95b43';
-    ctx.fillRect(186, 134, 140, 12);
-
-    // Stylized portrait head & coat collar
-    ctx.fillStyle = '#e7c6a5';
-    ctx.beginPath();
-    ctx.ellipse(256, 232, 66, 78, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Sunglasses / warm shadow
-    ctx.fillStyle = '#24222c';
-    ctx.fillRect(212, 212, 36, 18);
-    ctx.fillRect(264, 212, 36, 18);
-    ctx.fillRect(248, 217, 16, 4);
-    // Coat & scarf
-    ctx.fillStyle = '#1f2937';
-    ctx.beginPath();
-    ctx.moveTo(96, 512);
-    ctx.quadraticCurveTo(130, 326, 256, 322);
-    ctx.quadraticCurveTo(382, 326, 416, 512);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#d95b43';
-    ctx.fillRect(232, 322, 48, 128);
-
-    // Subtle graphic subtitle
-    ctx.fillStyle = 'rgba(255,244,224,0.88)';
-    ctx.font = '700 32px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('MONTRÉAL', 256, 480);
-  } else if (variant === 1) {
-    // Saint-Laurent MURAL Festival vivid botanical & geometric collage
-    ctx.fillStyle = '#f5ebd8';
-    ctx.fillRect(0, 0, w, h);
-
-    // Bold color blocks
-    ctx.fillStyle = '#e05a47';
-    ctx.beginPath();
-    ctx.arc(140, 150, 145, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#1d7a74';
-    ctx.beginPath();
-    ctx.moveTo(512, 0);
-    ctx.lineTo(512, 360);
-    ctx.lineTo(220, 512);
-    ctx.lineTo(140, 260);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#f2b84b';
-    ctx.beginPath();
-    ctx.arc(380, 140, 96, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Stylized botanical leaves
-    ctx.fillStyle = '#12394a';
-    for (let i = 0; i < 6; i++) {
+    // Painterly atmospheric brush washes in background
+    for (let i = 0; i < 42; i++) {
+      const bx = rand() * w;
+      const by = rand() * h * 0.72;
+      const bw = 110 + rand() * 240;
+      const bh = 18 + rand() * 44;
       ctx.save();
-      ctx.translate(260, 340);
-      ctx.rotate(-0.9 + i * 0.36);
-      ctx.beginPath();
-      ctx.ellipse(0, -110, 28, 92, 0, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.translate(bx, by);
+      ctx.rotate((rand() - 0.5) * 0.35);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(244, 184, 102, 0.06)' : 'rgba(22, 34, 58, 0.11)';
+      ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
       ctx.restore();
     }
 
-    // Crisp white graphic rings
-    ctx.strokeStyle = '#fff9f0';
-    ctx.lineWidth = 10;
+    // Luminous layered golden sunset aura behind Leonard Cohen
+    const aura = ctx.createRadialGradient(512, 420, 40, 512, 420, 355);
+    aura.addColorStop(0.0, 'rgba(255, 226, 158, 0.96)');
+    aura.addColorStop(0.45, 'rgba(242, 178, 92, 0.85)');
+    aura.addColorStop(0.78, 'rgba(206, 104, 54, 0.36)');
+    aura.addColorStop(1.0, 'rgba(206, 104, 54, 0.0)');
+    ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.arc(160, 355, 74, 0, Math.PI * 2);
-    ctx.stroke();
-  } else if (variant === 2) {
-    // Quartier des Spectacles Jazz & STM Metro poster art
-    ctx.fillStyle = '#17253a';
-    ctx.fillRect(0, 0, w, h);
+    ctx.arc(512, 420, 355, 0, Math.PI * 2);
+    ctx.fill();
 
-    const stripes = ['#00a859', '#f08122', '#ffd400', '#0095e6'];
-    stripes.forEach((col, i) => {
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 28;
+    // Subtle concentric mural stencil rings (El Mac tribute style)
+    ctx.strokeStyle = 'rgba(255, 232, 186, 0.14)';
+    ctx.lineWidth = 4;
+    for (let r = 210; r <= 345; r += 26) {
       ctx.beginPath();
-      ctx.arc(90, 440, 170 + i * 56, -Math.PI * 0.55, 0.1);
+      ctx.arc(512, 420, r, 0, Math.PI * 2);
       ctx.stroke();
-    });
+    }
 
-    // Warm sunlit moon & skyline bars
-    ctx.fillStyle = '#f8e5c2';
+    // Dark wool overcoat & tailored shoulders with warm rim lighting
+    const coatGrad = ctx.createLinearGradient(170, 620, 860, 1024);
+    coatGrad.addColorStop(0.0, '#2a3342');
+    coatGrad.addColorStop(0.45, '#191f2a');
+    coatGrad.addColorStop(1.0, '#10131a');
+    ctx.fillStyle = coatGrad;
     ctx.beginPath();
-    ctx.arc(372, 134, 72, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#e85d4a';
-    ctx.fillRect(280, 265, 44, 247);
-    ctx.fillStyle = '#f4b956';
-    ctx.fillRect(338, 220, 52, 292);
-    ctx.fillStyle = '#2ab3a6';
-    ctx.fillRect(404, 305, 46, 207);
-  } else {
-    // Mount Royal & Quebec winter graphic mural
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#2a5682');
-    grad.addColorStop(0.55, '#f29f74');
-    grad.addColorStop(1, '#f7d8b5');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-
-    ctx.fillStyle = '#fff7e8';
-    ctx.beginPath();
-    ctx.arc(256, 170, 88, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Mount Royal silhouette
-    ctx.fillStyle = '#1f4d4f';
-    ctx.beginPath();
-    ctx.moveTo(0, 512);
-    ctx.lineTo(0, 340);
-    ctx.quadraticCurveTo(180, 190, 320, 295);
-    ctx.quadraticCurveTo(430, 365, 512, 315);
-    ctx.lineTo(512, 512);
+    ctx.moveTo(132, 1024);
+    ctx.bezierCurveTo(165, 725, 290, 646, 512, 634);
+    ctx.bezierCurveTo(734, 646, 859, 725, 892, 1024);
     ctx.closePath();
     ctx.fill();
 
-    // Subtle glowing Mount Royal Cross icon
+    // Warm golden rim light along left shoulder & lapel
+    ctx.strokeStyle = 'rgba(248, 198, 122, 0.55)';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(156, 980);
+    ctx.bezierCurveTo(188, 742, 304, 668, 434, 646);
+    ctx.stroke();
+
+    // Coat lapels & crisp ivory shirt V-collar
+    ctx.fillStyle = '#ece2d0';
+    ctx.beginPath();
+    ctx.moveTo(438, 636);
+    ctx.lineTo(512, 766);
+    ctx.lineTo(586, 636);
+    ctx.closePath();
+    ctx.fill();
+
+    // Textured terracotta / burgundy draped scarf
+    const scarfGrad = ctx.createLinearGradient(450, 640, 574, 920);
+    scarfGrad.addColorStop(0.0, '#c84f3a');
+    scarfGrad.addColorStop(0.55, '#9d3629');
+    scarfGrad.addColorStop(1.0, '#6a201b');
+    ctx.fillStyle = scarfGrad;
+    ctx.beginPath();
+    ctx.moveTo(454, 650);
+    ctx.quadraticCurveTo(512, 672, 570, 650);
+    ctx.lineTo(558, 916);
+    ctx.lineTo(466, 916);
+    ctx.closePath();
+    ctx.fill();
+    // Scarf fold highlights
+    ctx.strokeStyle = 'rgba(248, 178, 122, 0.35)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(486, 668);
+    ctx.lineTo(482, 900);
+    ctx.moveTo(526, 670);
+    ctx.lineTo(532, 898);
+    ctx.stroke();
+
+    // Neck & jaw shadow
+    ctx.fillStyle = '#9c6848';
+    ctx.beginPath();
+    ctx.roundRect(454, 560, 116, 102, 26);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(34, 22, 24, 0.42)';
+    ctx.beginPath();
+    ctx.ellipse(512, 594, 64, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sculpted portrait head with split chiaroscuro light (warm amber left, cool umber right)
+    const faceGrad = ctx.createLinearGradient(368, 360, 656, 560);
+    faceGrad.addColorStop(0.0, '#f4d3aa');
+    faceGrad.addColorStop(0.45, '#e2b285');
+    faceGrad.addColorStop(0.75, '#b87c56');
+    faceGrad.addColorStop(1.0, '#6e4535');
+    ctx.fillStyle = faceGrad;
+    ctx.beginPath();
+    ctx.moveTo(384, 396);
+    ctx.bezierCurveTo(378, 520, 434, 608, 512, 614);
+    ctx.bezierCurveTo(590, 608, 646, 520, 640, 396);
+    ctx.bezierCurveTo(632, 310, 586, 292, 512, 292);
+    ctx.bezierCurveTo(438, 292, 392, 310, 384, 396);
+    ctx.closePath();
+    ctx.fill();
+
+    // Ears & silver temple hair wisps
+    ctx.fillStyle = '#c9936a';
+    ctx.beginPath();
+    ctx.ellipse(378, 456, 18, 38, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#7e523c';
+    ctx.beginPath();
+    ctx.ellipse(646, 456, 18, 38, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#cfd3d8';
+    ctx.beginPath();
+    ctx.ellipse(390, 394, 15, 36, -0.12, 0, Math.PI * 2);
+    ctx.ellipse(634, 394, 15, 36, 0.12, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cheekbone highlights, brow shadow & sculpted facial planes
+    ctx.fillStyle = 'rgba(255, 232, 198, 0.42)';
+    ctx.beginPath();
+    ctx.ellipse(448, 466, 36, 20, -0.18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(46, 28, 26, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(512, 370, 128, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Nose bridge highlight & shadow
+    ctx.strokeStyle = 'rgba(255, 234, 200, 0.55)';
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(506, 412);
+    ctx.lineTo(504, 492);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(72, 40, 32, 0.48)';
+    ctx.beginPath();
+    ctx.moveTo(514, 416);
+    ctx.lineTo(532, 496);
+    ctx.lineTo(494, 504);
+    ctx.closePath();
+    ctx.fill();
+
+    // Expressive eyes & signature brows
+    ctx.fillStyle = '#251e24';
+    ctx.beginPath();
+    ctx.roundRect(418, 408, 72, 14, 7);
+    ctx.roundRect(534, 408, 72, 14, 7);
+    ctx.fill();
+    ctx.fillStyle = '#1b171d';
+    ctx.beginPath();
+    ctx.ellipse(454, 434, 22, 11, 0, 0, Math.PI * 2);
+    ctx.ellipse(570, 434, 22, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 236, 204, 0.72)';
+    ctx.beginPath();
+    ctx.arc(448, 431, 4, 0, Math.PI * 2);
+    ctx.arc(564, 431, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Gentle knowing smile & weathered laugh lines
+    ctx.strokeStyle = 'rgba(66, 36, 30, 0.62)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(466, 536);
+    ctx.quadraticCurveTo(512, 554, 558, 534);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(84, 48, 38, 0.34)';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(446, 490);
+    ctx.quadraticCurveTo(436, 524, 456, 548);
+    ctx.moveTo(578, 490);
+    ctx.quadraticCurveTo(588, 524, 568, 548);
+    ctx.stroke();
+
+    // Iconic tilted fedora hat with creased crown, warm rim light & crimson band
+    const crownGrad = ctx.createLinearGradient(356, 136, 668, 320);
+    crownGrad.addColorStop(0.0, '#363242');
+    crownGrad.addColorStop(0.45, '#1d1b26');
+    crownGrad.addColorStop(1.0, '#100f16');
+    ctx.fillStyle = crownGrad;
+    ctx.beginPath();
+    ctx.moveTo(366, 312);
+    ctx.quadraticCurveTo(384, 152, 468, 148);
+    ctx.quadraticCurveTo(512, 174, 556, 148);
+    ctx.quadraticCurveTo(640, 154, 658, 312);
+    ctx.closePath();
+    ctx.fill();
+
+    // Hat ribbon band
+    ctx.fillStyle = '#b94432';
+    ctx.beginPath();
+    ctx.moveTo(368, 274);
+    ctx.quadraticCurveTo(512, 294, 656, 274);
+    ctx.lineTo(660, 304);
+    ctx.quadraticCurveTo(512, 324, 364, 304);
+    ctx.closePath();
+    ctx.fill();
+
+    // Tilted fedora brim with warm underside glow
+    ctx.fillStyle = '#17151f';
+    ctx.beginPath();
+    ctx.ellipse(512, 314, 258, 46, -0.055, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(248, 198, 122, 0.48)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(512, 308, 246, 38, -0.055, Math.PI * 1.05, Math.PI * 1.72);
+    ctx.stroke();
+
+    // Crisp tribute typography at lower band
+    ctx.fillStyle = 'rgba(255, 241, 214, 0.90)';
+    ctx.font = '700 44px Georgia, "Times New Roman", serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('TOWER OF SONG · MONTRÉAL', 512, 958);
+  } else if (variant === 1) {
+    // Saint-Laurent MURAL Festival vivid neo-expressionist botanical & architectural collage (1024x1024)
+    const bg = ctx.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0.0, '#f5e8cf');
+    bg.addColorStop(0.5, '#efe0c2');
+    bg.addColorStop(1.0, '#e3cea9');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Sweeping bold vermilion & cobalt color fields
+    const sunGrad = ctx.createRadialGradient(260, 270, 30, 260, 270, 310);
+    sunGrad.addColorStop(0.0, '#ef6d4c');
+    sunGrad.addColorStop(0.75, '#d44234');
+    sunGrad.addColorStop(1.0, '#b53229');
+    ctx.fillStyle = sunGrad;
+    ctx.beginPath();
+    ctx.arc(260, 270, 290, 0, Math.PI * 2);
+    ctx.fill();
+
+    const tealGrad = ctx.createLinearGradient(320, 120, 1024, 960);
+    tealGrad.addColorStop(0.0, '#177c75');
+    tealGrad.addColorStop(0.6, '#0f5b5d');
+    tealGrad.addColorStop(1.0, '#0a3a44');
+    ctx.fillStyle = tealGrad;
+    ctx.beginPath();
+    ctx.moveTo(1024, 0);
+    ctx.lineTo(1024, 730);
+    ctx.lineTo(420, 1024);
+    ctx.lineTo(260, 520);
+    ctx.closePath();
+    ctx.fill();
+
+    // Warm marigold & cobalt geometric counter-arcs
+    ctx.fillStyle = '#f2b844';
+    ctx.beginPath();
+    ctx.arc(770, 268, 186, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#204d86';
+    ctx.beginPath();
+    ctx.moveTo(0, 640);
+    ctx.quadraticCurveTo(240, 560, 440, 1024);
+    ctx.lineTo(0, 1024);
+    ctx.closePath();
+    ctx.fill();
+
+    // Layered painterly botanical fronds with leaf midribs & warm highlights
+    for (let i = 0; i < 8; i++) {
+      ctx.save();
+      ctx.translate(520, 680);
+      ctx.rotate(-1.12 + i * 0.32);
+      // Leaf shadow
+      ctx.fillStyle = 'rgba(8, 28, 38, 0.32)';
+      ctx.beginPath();
+      ctx.ellipse(12, -210, 56, 185, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Leaf body
+      const leafGrad = ctx.createLinearGradient(-45, -390, 45, -40);
+      leafGrad.addColorStop(0.0, i % 2 === 0 ? '#1b6d5a' : '#134154');
+      leafGrad.addColorStop(1.0, '#0b2734');
+      ctx.fillStyle = leafGrad;
+      ctx.beginPath();
+      ctx.ellipse(0, -215, 52, 182, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Crisp cream central vein
+      ctx.strokeStyle = 'rgba(255, 244, 220, 0.55)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, -45);
+      ctx.lineTo(0, -372);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Stylized Montreal wrought-iron spiral staircase motif on right
+    ctx.strokeStyle = '#fff5e2';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    for (let step = 0; step < 9; step++) {
+      const sy = 500 + step * 48;
+      const sx = 760 + Math.sin(step * 0.72) * 86;
+      ctx.moveTo(sx - 56, sy);
+      ctx.lineTo(sx + 56, sy);
+    }
+    ctx.stroke();
+
+    // Crisp concentric graphic rings & spray-paint flecks
+    ctx.strokeStyle = '#fff9ee';
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    ctx.arc(305, 708, 146, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#f2b844';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(305, 708, 114, 0, Math.PI * 2);
+    ctx.stroke();
+
+    for (let i = 0; i < 65; i++) {
+      ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 248, 232, 0.42)' : 'rgba(232, 92, 62, 0.35)';
+      ctx.beginPath();
+      ctx.arc(rand() * w, rand() * h, 2 + rand() * 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (variant === 2) {
+    // Quartier des Spectacles Jazz & STM Metro Art Deco poster mural (1024x1024)
+    const nightBg = ctx.createLinearGradient(0, 0, w, h);
+    nightBg.addColorStop(0.0, '#0f1b2e');
+    nightBg.addColorStop(0.55, '#192b46');
+    nightBg.addColorStop(1.0, '#0c1524');
+    ctx.fillStyle = nightBg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Sweeping illuminated STM Metro arcs (Green, Orange, Yellow, Blue)
+    const stripes = ['#00a859', '#f08122', '#ffd400', '#0095e6'];
+    stripes.forEach((col, i) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 52;
+      ctx.beginPath();
+      ctx.arc(168, 886, 336 + i * 110, -Math.PI * 0.56, 0.14);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(168, 886, 316 + i * 110, -Math.PI * 0.54, 0.12);
+      ctx.stroke();
+    });
+
+    // Golden stage spotlight beam
+    const beam = ctx.createRadialGradient(748, 256, 20, 748, 256, 340);
+    beam.addColorStop(0.0, 'rgba(255, 238, 194, 0.96)');
+    beam.addColorStop(0.35, 'rgba(248, 214, 146, 0.42)');
+    beam.addColorStop(1.0, 'rgba(248, 214, 146, 0.0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.arc(748, 256, 340, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Warm sunlit moon disk
+    ctx.fillStyle = '#fbf0d4';
+    ctx.beginPath();
+    ctx.arc(748, 256, 134, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Stylized Art Deco Montreal skyline towers with illuminated window flecks
+    const towers = [
+      { x: 528, y: 516, w: 94, h: 508, c: '#e05344' },
+      { x: 644, y: 422, w: 112, h: 602, c: '#efb24a' },
+      { x: 778, y: 586, w: 98, h: 438, c: '#23aba0' },
+      { x: 896, y: 492, w: 86, h: 532, c: '#3d74b8' },
+    ];
+    for (const tw of towers) {
+      ctx.fillStyle = tw.c;
+      ctx.fillRect(tw.x, tw.y, tw.w, tw.h);
+      ctx.fillStyle = 'rgba(255, 245, 215, 0.55)';
+      for (let wy = tw.y + 28; wy < h - 42; wy += 34) {
+        for (let wx = tw.x + 14; wx < tw.x + tw.w - 18; wx += 24) {
+          if (rand() > 0.28) ctx.fillRect(wx, wy, 12, 16);
+        }
+      }
+    }
+
+    // Painterly jazz horn silhouette arc
+    ctx.strokeStyle = '#ffd97d';
+    ctx.lineWidth = 22;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(220, 210);
+    ctx.quadraticCurveTo(300, 440, 398, 492);
+    ctx.quadraticCurveTo(465, 520, 470, 430);
+    ctx.stroke();
+    ctx.fillStyle = '#f8c85c';
+    ctx.beginPath();
+    ctx.ellipse(478, 404, 48, 22, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Mount Royal & Quebec golden sunset panorama graphic mural (1024x1024)
+    const sky = ctx.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0.0, '#1f4975');
+    sky.addColorStop(0.32, '#4f799f');
+    sky.addColorStop(0.56, '#eb8d65');
+    sky.addColorStop(0.76, '#f7cca0');
+    sky.addColorStop(1.0, '#e2b58e');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, h);
+
+    // Soft sunset cloud ribbons
+    ctx.fillStyle = 'rgba(255, 242, 224, 0.28)';
+    for (let i = 0; i < 6; i++) {
+      ctx.beginPath();
+      ctx.ellipse(180 + i * 165, 195 + (i % 3) * 58, 170, 24, -0.05, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Glowing sun halo & crisp solar disk
+    const sunHalo = ctx.createRadialGradient(512, 336, 40, 512, 336, 260);
+    sunHalo.addColorStop(0.0, 'rgba(255, 250, 232, 0.98)');
+    sunHalo.addColorStop(0.55, 'rgba(255, 222, 168, 0.45)');
+    sunHalo.addColorStop(1.0, 'rgba(255, 222, 168, 0.0)');
+    ctx.fillStyle = sunHalo;
+    ctx.beginPath();
+    ctx.arc(512, 336, 260, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff8ea';
+    ctx.beginPath();
+    ctx.arc(512, 336, 152, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Distant Mount Royal purple-teal ridge
+    ctx.fillStyle = '#2d5768';
+    ctx.beginPath();
+    ctx.moveTo(0, 1024);
+    ctx.lineTo(0, 620);
+    ctx.quadraticCurveTo(280, 410, 560, 565);
+    ctx.quadraticCurveTo(790, 665, 1024, 575);
+    ctx.lineTo(1024, 1024);
+    ctx.closePath();
+    ctx.fill();
+
+    // Main Mount Royal silhouette with autumn maple canopy glow
+    const mtnGrad = ctx.createLinearGradient(0, 480, 0, 1024);
+    mtnGrad.addColorStop(0.0, '#1e4e4f');
+    mtnGrad.addColorStop(0.65, '#13363b');
+    mtnGrad.addColorStop(1.0, '#0c242b');
+    ctx.fillStyle = mtnGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, 1024);
+    ctx.lineTo(0, 690);
+    ctx.quadraticCurveTo(356, 386, 634, 594);
+    ctx.quadraticCurveTo(852, 725, 1024, 628);
+    ctx.lineTo(1024, 1024);
+    ctx.closePath();
+    ctx.fill();
+
+    // Autumn crimson & amber maple foliage brush dabs along the slope
+    const autumnPalette = ['#d95134', '#ea8c38', '#f2bd48', '#b7372a'];
+    for (let i = 0; i < 68; i++) {
+      const fx = 40 + rand() * 944;
+      const fy = 640 + rand() * 240;
+      ctx.fillStyle = autumnPalette[i % autumnPalette.length];
+      ctx.globalAlpha = 0.42;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy, 24 + rand() * 32, 12 + rand() * 18, (rand() - 0.5) * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1.0;
+
+    // Iconic glowing Mount Royal Cross with soft starlight aura
+    const crossAura = ctx.createRadialGradient(414, 484, 6, 414, 484, 96);
+    crossAura.addColorStop(0.0, 'rgba(255, 255, 255, 0.85)');
+    crossAura.addColorStop(0.45, 'rgba(255, 240, 200, 0.28)');
+    crossAura.addColorStop(1.0, 'rgba(255, 240, 200, 0.0)');
+    ctx.fillStyle = crossAura;
+    ctx.beginPath();
+    ctx.arc(414, 484, 96, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(204, 218, 6, 46);
-    ctx.fillRect(192, 232, 30, 6);
+    ctx.fillRect(408, 428, 12, 102);
+    ctx.fillRect(382, 456, 64, 12);
+
+    // St. Lawrence River twilight reflection ribbons at base
+    ctx.fillStyle = 'rgba(247, 204, 152, 0.24)';
+    for (let i = 0; i < 6; i++) {
+      ctx.fillRect(140 + i * 32, 906 + i * 18, 740 - i * 64, 6);
+    }
   }
 
-  // Subtle brick texture overlay so mural feels painted onto real Montreal brick!
-  ctx.fillStyle = 'rgba(0,0,0,0.06)';
-  for (let y = 0; y < h; y += 10) {
+  // Running-bond Montreal brick mortar relief baked subtly into painted mural
+  const courseH = 16;
+  const brickW = 48;
+  ctx.fillStyle = 'rgba(18, 14, 12, 0.09)';
+  for (let row = 0, y = 0; y < h; row++, y += courseH) {
+    ctx.fillRect(0, y, w, 2);
+    const offset = (row % 2) * (brickW * 0.5);
+    for (let x = offset; x < w; x += brickW) {
+      ctx.fillRect(x, y, 1.5, courseH);
+    }
+  }
+  ctx.fillStyle = 'rgba(255, 248, 236, 0.035)';
+  for (let y = 2; y < h; y += courseH) {
     ctx.fillRect(0, y, w, 1.5);
   }
 
+  // Organic painterly grain / brick tooth
+  for (let i = 0; i < 380; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(12,10,14,0.045)';
+    ctx.fillRect(rand() * w, rand() * h, 4 + rand() * 14, 2 + rand() * 8);
+  }
+
+  // Weathered Montreal terracotta brick edge vignette so mural merges naturally onto brick walls
+  const edgeGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.38, w * 0.5, h * 0.5, w * 0.72);
+  edgeGrad.addColorStop(0.0, 'rgba(84, 42, 30, 0.0)');
+  edgeGrad.addColorStop(0.72, 'rgba(72, 34, 24, 0.16)');
+  edgeGrad.addColorStop(1.0, 'rgba(54, 24, 18, 0.62)');
+  ctx.fillStyle = edgeGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle chipped-paint brick border frame
+  ctx.strokeStyle = 'rgba(92, 46, 34, 0.45)';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(7, 7, w - 14, h - 14);
+
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   return tex;
 }
 
@@ -1595,6 +2003,8 @@ function defaultWalkGreen(nowMs: number, cw: CrosswalkDef): boolean {
 export class MontrealSoulManager {
   readonly root = new THREE.Group();
   readonly muralGroup = new THREE.Group();
+  readonly heroMuralGroup = new THREE.Group();
+  readonly chunkMuralGroup = new THREE.Group();
   readonly coneGroup = new THREE.Group();
   readonly pedGroup = new THREE.Group();
   readonly crosserGroup = new THREE.Group();
@@ -1613,6 +2023,7 @@ export class MontrealSoulManager {
   private readonly sidewalkGraph = new SidewalkGraph();
   private readonly shopPois: SidewalkPoint[];
   private readonly muralMats: THREE.MeshStandardMaterial[];
+  private readonly muralBrickPbr: PbrMapSet;
   private readonly squirrelAssets: SquirrelInstancedAssets;
   private readonly sharedCrowd: {
     lanyardGeo: THREE.TorusGeometry;
@@ -1688,12 +2099,33 @@ export class MontrealSoulManager {
       (i) =>
         new THREE.MeshStandardMaterial({
           map: createMuralTexture(i),
-          roughness: 0.78,
+          roughness: 0.82,
           metalness: 0.02,
           polygonOffset: true,
           polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         }),
     );
+    this.muralBrickPbr = loadPbrMaps('brick', {
+      loadDiff: false,
+      hasRough: true,
+      repeatX: 3.5,
+      repeatY: 3.5,
+      onNorLoad: (tex) => {
+        for (const m of this.muralMats) {
+          m.normalMap = tex;
+          m.normalScale.set(0.55, 0.55);
+          m.needsUpdate = true;
+        }
+      },
+      onRoughLoad: (tex) => {
+        for (const m of this.muralMats) {
+          m.roughnessMap = tex;
+          m.roughness = 0.92;
+          m.needsUpdate = true;
+        }
+      },
+    });
 
     this.humanLib = new HumanModelLibrary({ isLowQuality: this.isLowQuality });
     this.makeHumanCrowd = new MakeHumanCrowd({ maxPeople: 180 });
@@ -1850,8 +2282,14 @@ export class MontrealSoulManager {
 
     // Default Gentle Montreal: zero orange construction cones visible until toggled ON
     this.coneGroup.visible = false;
-    // Hide random wall murals visually per user request while keeping HERO_MURALS API intact
-    this.muralGroup.visible = false;
+    // Restore all 10 curated HERO_MURALS (including Leonard Cohen & Saint-Laurent gallery)
+    // and restrict dynamic chunk murals strictly to the Boulevard Saint-Laurent MURAL corridor.
+    this.heroMuralGroup.name = 'hero-montreal-murals';
+    this.chunkMuralGroup.name = 'st-laurent-chunk-murals';
+    this.heroMuralGroup.visible = true;
+    this.chunkMuralGroup.visible = true;
+    this.muralGroup.visible = true;
+    this.muralGroup.add(this.heroMuralGroup, this.chunkMuralGroup);
 
     this.root.add(
       this.muralGroup,
@@ -1982,18 +2420,34 @@ export class MontrealSoulManager {
       if (parts.length === 0) continue;
       const merged = mergeTexturedGeometries(parts);
       const mesh = new THREE.Mesh(merged, this.muralMats[matIdx]);
-      this.muralGroup.add(mesh);
+      this.heroMuralGroup.add(mesh);
     }
   }
 
   /**
-   * Mount crisp vibrant Montreal murals onto prominent street-facing brick walls in a chunk.
+   * Mount crisp vibrant Montreal murals onto prominent street-facing brick walls
+   * strictly along the Boulevard Saint-Laurent MURAL Festival corridor.
    */
   addChunkMurals(chunkKey: string, walls: MuralWallCandidate[]): void {
     if (this.chunkMuralMeshes.has(chunkKey) || walls.length === 0) return;
     const added: THREE.Mesh[] = [];
-    // Pick up to 4 well-spaced prominent walls per 600m chunk
-    const picked = walls.slice(0, 4);
+    const picked: MuralWallCandidate[] = [];
+
+    for (let i = 0; i < walls.length && picked.length < 4; i++) {
+      const w = walls[i];
+      if (!isInSaintLaurentMuralCorridor(w.x, w.z)) continue;
+      // Avoid double-layering on top of our curated HERO_MURALS
+      let nearHero = false;
+      for (let hIdx = 0; hIdx < HERO_MURALS.length; hIdx++) {
+        const hm = HERO_MURALS[hIdx];
+        if (Math.hypot(w.x - hm.x, w.z - hm.z) < 22) {
+          nearHero = true;
+          break;
+        }
+      }
+      if (nearHero) continue;
+      picked.push(w);
+    }
 
     picked.forEach((w, idx) => {
       const muralW = Math.min(w.width * 0.84, 18);
@@ -2004,43 +2458,55 @@ export class MontrealSoulManager {
       const geo = new THREE.PlaneGeometry(muralW, muralH);
       const mesh = new THREE.Mesh(geo, this.muralMats[hash]);
 
-      // Offset slightly outward from wall normal so zero z-fighting
-      mesh.position.set(w.x + w.nx * 0.16, w.y + muralH * 0.5 + 2.2, w.z + w.nz * 0.16);
+      // Offset +0.24 m outward from wall normal so zero z-fighting with brick facades
+      mesh.position.set(w.x + w.nx * 0.24, w.y + muralH * 0.5 + 2.2, w.z + w.nz * 0.24);
       mesh.rotation.y = Math.atan2(w.nx, w.nz);
-      this.muralGroup.add(mesh);
+      this.chunkMuralGroup.add(mesh);
       added.push(mesh);
     });
 
-    this.chunkMuralMeshes.set(chunkKey, added);
+    if (added.length > 0) {
+      this.chunkMuralMeshes.set(chunkKey, added);
+    }
   }
 
   removeChunkMurals(chunkKey: string): void {
     const meshes = this.chunkMuralMeshes.get(chunkKey);
     if (!meshes) return;
     for (const m of meshes) {
-      this.muralGroup.remove(m);
+      this.chunkMuralGroup.remove(m);
       m.geometry.dispose();
     }
     this.chunkMuralMeshes.delete(chunkKey);
   }
 
   /**
-   * Place iconic bright orange Montreal traffic cones at realistic street corners!
+   * Place iconic bright orange Montreal traffic cones at verified street corners & road edges,
+   * each snapped cleanly to either road asphalt (+0.08 m) or raised sidewalk (+0.20 m).
    */
   private buildOrangeConeClusters(): void {
-    const clusters = [
-      // Right ahead along Downtown McGill College & Sainte-Catherine spawn!
-      { x: -222, z: 336, count: 4 },
-      { x: -162, z: 238, count: 4 },
+    const Y_ROAD = 0.08;
+    const clusters: ReadonlyArray<{
+      x: number;
+      z: number;
+      count: number;
+      dx: number;
+      dz: number;
+      yOff: number;
+    }> = [
+      // Downtown McGill College & Sainte-Catherine corner (cleanly on +0.20 m raised sidewalk!)
+      { x: -224.2, z: 334.6, count: 4, dx: 0.75, dz: -1.08, yOff: Y_OFF_SIDEWALK },
+      // Rue Sainte-Catherine Ouest asphalt lane edge
+      { x: -162.8, z: 237.8, count: 4, dx: 0.82, dz: -1.18, yOff: Y_ROAD },
       // Boulevard Saint-Laurent MURAL corridor
-      { x: -258, z: -926, count: 4 },
-      { x: -340, z: -978, count: 3 },
-      // Old Montreal Rue Notre-Dame
-      { x: 716, z: 332, count: 3 },
-      // Plateau Avenue du Mont-Royal
-      { x: -822, z: -2558, count: 4 },
-      // Downtown Peel corner
-      { x: -305, z: 390, count: 3 },
+      { x: -258.0, z: -926.0, count: 4, dx: -1.25, dz: -0.80, yOff: Y_ROAD },
+      { x: -340.0, z: -978.0, count: 3, dx: -1.25, dz: -0.80, yOff: Y_ROAD },
+      // Old Montreal Rue Notre-Dame Ouest
+      { x: 716.0, z: 332.0, count: 3, dx: 1.10, dz: 0.65, yOff: Y_ROAD },
+      // Plateau Avenue du Mont-Royal Est (verified on road centerline/curb lane, never off-road courtyard!)
+      { x: -824.8, z: -2628.8, count: 4, dx: -0.78, dz: 1.19, yOff: Y_ROAD },
+      // Downtown Rue Mansfield / Peel corner
+      { x: -305.0, z: 390.0, count: 3, dx: 0.85, dz: -1.15, yOff: Y_ROAD },
     ];
 
     const totalCones = clusters.reduce((s, c) => s + c.count, 0);
@@ -2048,8 +2514,9 @@ export class MontrealSoulManager {
     baseGeo.translate(0, 0.04, 0);
     const coneGeo = new THREE.ConeGeometry(0.17, 0.78, 10);
     coneGeo.translate(0, 0.45, 0);
-    const stripeGeo = new THREE.CylinderGeometry(0.085, 0.12, 0.16, 10);
-    stripeGeo.translate(0, 0.54, 0);
+    // Matched radii (0.056 top, 0.088 bottom at y=0.52) so reflective collar hugs coneGeo seamlessly
+    const stripeGeo = new THREE.CylinderGeometry(0.056, 0.088, 0.16, 10);
+    stripeGeo.translate(0, 0.52, 0);
 
     const baseMat = new THREE.MeshStandardMaterial({ color: 0x1e2024, roughness: 0.9 });
     const orangeMat = new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.4 });
@@ -2057,6 +2524,8 @@ export class MontrealSoulManager {
       color: 0xffffff,
       roughness: 0.3,
       emissive: 0x333333,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
     });
 
     const bases = new THREE.InstancedMesh(baseGeo, baseMat, totalCones);
@@ -2071,10 +2540,15 @@ export class MontrealSoulManager {
     let idx = 0;
     for (const cl of clusters) {
       this.conePositions.push({ x: cl.x, z: cl.z });
+      const stepLen = Math.max(1e-4, Math.hypot(cl.dx, cl.dz));
+      const nx = -cl.dz / stepLen;
+      const nz = cl.dx / stepLen;
       for (let i = 0; i < cl.count; i++) {
-        const cx = cl.x + (i - 1) * 1.45;
-        const cz = cl.z + (i % 2) * 0.9;
-        const cy = this.terrain.getHeight(cx, cz) + 0.08;
+        const t = i - (cl.count - 1) * 0.5;
+        const stagger = i % 2 === 0 ? -0.18 : 0.18;
+        const cx = cl.x + cl.dx * t + nx * stagger;
+        const cz = cl.z + cl.dz * t + nz * stagger;
+        const cy = this.terrain.getHeight(cx, cz) + cl.yOff;
         dummy.position.set(cx, cy, cz);
         dummy.rotation.set(0, i * 0.6, 0);
         dummy.updateMatrix();
@@ -4425,11 +4899,13 @@ export class MontrealSoulManager {
   }
 
   dispose(): void {
-    // Dispose merged hero mural geometries + chunk mural plane geometries
-    for (const child of [...this.muralGroup.children]) {
-      this.muralGroup.remove(child);
-      if (child instanceof THREE.Mesh) {
-        child.geometry.dispose();
+    // Dispose merged hero mural geometries + Saint-Laurent chunk mural plane geometries
+    for (const grp of [this.heroMuralGroup, this.chunkMuralGroup]) {
+      for (const child of [...grp.children]) {
+        grp.remove(child);
+        if (child instanceof THREE.Mesh) {
+          child.geometry.dispose();
+        }
       }
     }
     this.chunkMuralMeshes.clear();
@@ -4438,6 +4914,7 @@ export class MontrealSoulManager {
       m.map?.dispose();
       m.dispose();
     }
+    this.muralBrickPbr.dispose();
 
     // Dispose realistic humans, crowd bridge, procedural dogs, steering, benches & crossers
     this.makeHumanCrowd.dispose();
