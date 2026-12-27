@@ -297,7 +297,7 @@ describe('TourController — Wayfinder shortest-angle & arrival', () => {
 });
 
 describe('AdaptiveQuality — EWMA hysteresis', () => {
-  it('steps down only after EWMA > 24ms is sustained for >= 1800ms', () => {
+  it('steps down only after EWMA > 24ms for >= 1800ms and enforces >= 5000ms cooldown before next tier change', () => {
     const aq = new AdaptiveQuality({ initialTier: 'high', warmupFrames: 2 });
     expect(aq.getTier()).toBe('high');
 
@@ -331,21 +331,25 @@ describe('AdaptiveQuality — EWMA hysteresis', () => {
     expect(downgradedAt).not.toBeNull();
     expect(downgradedAt! - highCrossedAt!).toBeGreaterThanOrEqual(1800);
 
-    // Continue heavy 35ms frames to step down medium -> low
+    // Continue heavy 35ms frames: must respect >= 5000ms cooldown before stepping medium -> low
     let secondDowngradeTier: string | null = null;
-    for (let i = 0; i < 100; i++) {
+    let secondDowngradedAt: number | null = null;
+    for (let i = 0; i < 220; i++) {
       t += 35;
       const transition = aq.recordFrame(35, t);
       if (transition) {
         secondDowngradeTier = transition.tier;
+        secondDowngradedAt = t;
         break;
       }
     }
     expect(secondDowngradeTier).toBe('low');
+    expect(secondDowngradedAt).not.toBeNull();
+    expect(secondDowngradedAt! - downgradedAt!).toBeGreaterThanOrEqual(5000);
     expect(aq.getBudget().shadowsEnabled).toBe(false);
   });
 
-  it('holds hysteresis band between 15.5ms and 24ms and steps up only after EWMA < 15.5ms for >= 4500ms', () => {
+  it('holds deadband at 20ms, recovers across 60 Hz vsync (16.67ms) after >= 3000ms hold, and enforces >= 5000ms cooldown', () => {
     const aq = new AdaptiveQuality({ initialTier: 'low' });
 
     // Drive EWMA into the deadband (~20ms): should stay 'low' indefinitely
@@ -355,29 +359,92 @@ describe('AdaptiveQuality — EWMA hysteresis', () => {
       expect(aq.recordFrame(20, t)).toBeNull();
     }
     expect(aq.getTier()).toBe('low');
-    expect(aq.getEwmaMs()).toBeGreaterThan(15.5);
+    expect(aq.getEwmaMs()).toBeGreaterThan(19.2);
     expect(aq.getEwmaMs()).toBeLessThan(24);
 
-    // Now feed fast 10ms frames and verify it waits >= 4500ms below 15.5ms before upgrading
-    let belowLowAt: number | null = null;
-    let upgradedAt: number | null = null;
+    // Feed 60 Hz vsync frames (16.67ms): should upgrade low -> medium after >= 3000ms below 19.2ms
+    let belowUpgradeAt: number | null = null;
+    let firstUpgradedAt: number | null = null;
 
-    for (let i = 0; i < 600; i++) {
-      t += 10;
-      const transition = aq.recordFrame(10, t);
-      if (belowLowAt === null && aq.getEwmaMs() < 15.5) {
-        belowLowAt = t;
+    for (let i = 0; i < 300; i++) {
+      t += 16.67;
+      const transition = aq.recordFrame(16.67, t);
+      if (belowUpgradeAt === null && aq.getEwmaMs() < 19.2) {
+        belowUpgradeAt = t;
       }
       if (transition) {
-        upgradedAt = t;
+        firstUpgradedAt = t;
         expect(transition.tier).toBe('medium');
+        expect(transition.shadowsEnabled).toBe(true);
         break;
       }
     }
 
-    expect(belowLowAt).not.toBeNull();
-    expect(upgradedAt).not.toBeNull();
-    expect(upgradedAt! - belowLowAt!).toBeGreaterThanOrEqual(4500);
+    expect(belowUpgradeAt).not.toBeNull();
+    expect(firstUpgradedAt).not.toBeNull();
+    expect(firstUpgradedAt! - belowUpgradeAt!).toBeGreaterThanOrEqual(3000);
+
+    // Continuing 60 Hz frames must wait >= 5000ms cooldown before upgrading medium -> high
+    let secondUpgradedAt: number | null = null;
+    for (let i = 0; i < 450; i++) {
+      t += 16.67;
+      const transition = aq.recordFrame(16.67, t);
+      if (transition) {
+        secondUpgradedAt = t;
+        expect(transition.tier).toBe('high');
+        expect(transition.postProcessing).toBe(true);
+        expect(transition.aoEnabled).toBe(true);
+        break;
+      }
+    }
+
+    expect(secondUpgradedAt).not.toBeNull();
+    expect(secondUpgradedAt! - firstUpgradedAt!).toBeGreaterThanOrEqual(5000);
+
+    // Immediate heavy frames right after upgrading cannot bounce back down before >= 5000ms cooldown
+    let bouncedAt: number | null = null;
+    for (let i = 0; i < 240; i++) {
+      t += 35;
+      const transition = aq.recordFrame(35, t);
+      if (transition) {
+        bouncedAt = t;
+        expect(transition.tier).toBe('medium');
+        break;
+      }
+    }
+    expect(bouncedAt).not.toBeNull();
+    expect(bouncedAt! - secondUpgradedAt!).toBeGreaterThanOrEqual(5000);
+  });
+
+  it('ignores readings during chunk-streaming spikes so upgrades and downgrades do not thrash', () => {
+    const aq = new AdaptiveQuality({ initialTier: 'high' });
+    let t = 1000;
+
+    // Sustained heavy frames flagged as chunk-streaming must be completely ignored
+    for (let i = 0; i < 120; i++) {
+      t += 60;
+      expect(aq.recordFrame(60, t, { streaming: true })).toBeNull();
+    }
+    expect(aq.getTier()).toBe('high');
+    expect(aq.getEwmaMs()).toBeCloseTo(16.67, 5);
+
+    // Post-attachment spike suppression skips the next N GPU-upload frames without poisoning EWMA
+    aq.noteStreamingSpike(3);
+    for (let i = 0; i < 3; i++) {
+      t += 90;
+      expect(aq.recordFrame(90, t)).toBeNull();
+    }
+    expect(aq.getTier()).toBe('high');
+    expect(aq.getEwmaMs()).toBeCloseTo(16.67, 5);
+
+    // Streaming frames also never trigger premature upgrades when recovering from low
+    const aqLow = new AdaptiveQuality({ initialTier: 'low' });
+    let t2 = 0;
+    for (let i = 0; i < 300; i++) {
+      t2 += 16.67;
+      expect(aqLow.recordFrame(16.67, t2, { streaming: true })).toBeNull();
+    }
+    expect(aqLow.getTier()).toBe('low');
   });
 });
 
