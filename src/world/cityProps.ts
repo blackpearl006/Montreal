@@ -18,6 +18,11 @@ import {
   type VehicleInstance,
   type VehicleKind,
 } from './traffic/VehicleModels';
+import {
+  canLoadBakedCars,
+  getCachedBakedCar,
+  type BakedCarId,
+} from './traffic/BakedCarLoader';
 import type { SignalQuery } from './traffic/TrafficSignals';
 import type { BusStopEntry, BusStopIndex } from './streetFurniture';
 import { Y_OFF_ROAD } from './workers/chunkBuffers';
@@ -88,6 +93,200 @@ const BUS_STOP_DWELL_MAX_SEC = 20;
 const BUS_STOP_COOLDOWN_SEC = 40;
 const BUS_STOP_HAZARD_HZ = 1.6;
 const BUS_STOP_DECEL_MS2 = 1.4;
+const PARKED_CAR_CULL_DIST_M = 180;
+const PARKED_BAKED_IDS: readonly BakedCarId[] = [
+  'car_grand',
+  'car_saloon',
+  'car_small',
+  'car_suv',
+  'car_electric',
+  'car_hatch',
+];
+
+interface ParkedMergeItem {
+  geo: THREE.BufferGeometry;
+  worldMat: THREE.Matrix4;
+}
+
+interface ParkedMergeBucket {
+  material: THREE.Material;
+  hasColor: boolean;
+  hasUv: boolean;
+  hasGap: boolean;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  renderOrder: number;
+  items: ParkedMergeItem[];
+}
+
+const _parkedPos = new THREE.Vector3();
+const _parkedNorm = new THREE.Vector3();
+const _parkedNormMat = new THREE.Matrix3();
+
+function isAncestorChainVisible(obj: THREE.Object3D, stopAt: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    if (cur === stopAt) return true;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+/**
+ * Merge static parked-car submeshes by shared material & vertex-attribute layout into a compact
+ * set of indexed meshes (~450 -> ~16-20 draw calls total) while preserving `aGap` panel seams,
+ * vertex colors, UVs, and shadow/renderOrder flags. Never disposes shared library resources.
+ */
+function mergeParkedCarGroups(groups: readonly THREE.Group[]): {
+  group: THREE.Group;
+  disposables: THREE.BufferGeometry[];
+} {
+  const mergedRoot = new THREE.Group();
+  mergedRoot.name = 'parked-cars-merged';
+  const disposables: THREE.BufferGeometry[] = [];
+  if (groups.length === 0) return { group: mergedRoot, disposables };
+
+  const matIds = new Map<THREE.Material, number>();
+  let nextMatId = 1;
+  const buckets = new Map<string, ParkedMergeBucket>();
+
+  for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+    const carGroup = groups[gIdx];
+    carGroup.updateMatrixWorld(true);
+    carGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (!isAncestorChainVisible(obj, carGroup)) return;
+      if (Array.isArray(obj.material)) return;
+      const geo = obj.geometry;
+      if (!geo || !geo.attributes.position) return;
+
+      let mid = matIds.get(obj.material);
+      if (mid === undefined) {
+        mid = nextMatId++;
+        matIds.set(obj.material, mid);
+      }
+      const hasColor = Boolean(geo.attributes.color);
+      const hasUv = Boolean(geo.attributes.uv);
+      const hasGap = Boolean(geo.attributes.aGap);
+      const key = `${mid}|${hasColor ? 1 : 0}${hasUv ? 1 : 0}${hasGap ? 1 : 0}|${obj.castShadow ? 1 : 0}${obj.receiveShadow ? 1 : 0}|${obj.renderOrder}`;
+
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = {
+          material: obj.material,
+          hasColor,
+          hasUv,
+          hasGap,
+          castShadow: obj.castShadow,
+          receiveShadow: obj.receiveShadow,
+          renderOrder: obj.renderOrder,
+          items: [],
+        };
+        buckets.set(key, bucket);
+      }
+      bucket.items.push({ geo, worldMat: obj.matrixWorld.clone() });
+    });
+  }
+
+  for (const bucket of buckets.values()) {
+    let totalVerts = 0;
+    let totalIndices = 0;
+    for (let i = 0; i < bucket.items.length; i++) {
+      const g = bucket.items[i].geo;
+      const vCount = g.attributes.position.count;
+      totalVerts += vCount;
+      totalIndices += g.index ? g.index.count : vCount;
+    }
+    if (totalVerts === 0 || totalIndices === 0) continue;
+
+    const positions = new Float32Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
+    const colors = bucket.hasColor ? new Float32Array(totalVerts * 3) : null;
+    const uvs = bucket.hasUv ? new Float32Array(totalVerts * 2) : null;
+    const gaps = bucket.hasGap ? new Int8Array(totalVerts * 2) : null;
+    const indices =
+      totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+    let vOffset = 0;
+    let iOffset = 0;
+
+    for (let k = 0; k < bucket.items.length; k++) {
+      const { geo, worldMat } = bucket.items[k];
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      const normAttr = geo.attributes.normal as THREE.BufferAttribute | undefined;
+      const colAttr = colors ? (geo.attributes.color as THREE.BufferAttribute) : null;
+      const uvAttr = uvs ? (geo.attributes.uv as THREE.BufferAttribute) : null;
+      const gapAttr = gaps ? (geo.attributes.aGap as THREE.BufferAttribute) : null;
+      const vCount = posAttr.count;
+      _parkedNormMat.getNormalMatrix(worldMat);
+
+      for (let i = 0; i < vCount; i++) {
+        const dst3 = (vOffset + i) * 3;
+        _parkedPos.fromBufferAttribute(posAttr, i).applyMatrix4(worldMat);
+        positions[dst3] = _parkedPos.x;
+        positions[dst3 + 1] = _parkedPos.y;
+        positions[dst3 + 2] = _parkedPos.z;
+
+        if (normAttr) {
+          _parkedNorm.fromBufferAttribute(normAttr, i).applyMatrix3(_parkedNormMat).normalize();
+        } else {
+          _parkedNorm.set(0, 1, 0);
+        }
+        normals[dst3] = _parkedNorm.x;
+        normals[dst3 + 1] = _parkedNorm.y;
+        normals[dst3 + 2] = _parkedNorm.z;
+
+        if (colors && colAttr) {
+          colors[dst3] = colAttr.getX(i);
+          colors[dst3 + 1] = colAttr.getY(i);
+          colors[dst3 + 2] = colAttr.getZ(i);
+        }
+        if (uvs && uvAttr) {
+          const dst2 = (vOffset + i) * 2;
+          uvs[dst2] = uvAttr.getX(i);
+          uvs[dst2 + 1] = uvAttr.getY(i);
+        }
+        if (gaps && gapAttr) {
+          const dst2 = (vOffset + i) * 2;
+          const srcArr = gapAttr.array;
+          gaps[dst2] = srcArr[i * 2];
+          gaps[dst2 + 1] = srcArr[i * 2 + 1];
+        }
+      }
+
+      if (geo.index) {
+        const idxAttr = geo.index;
+        for (let i = 0; i < idxAttr.count; i++) {
+          indices[iOffset++] = idxAttr.getX(i) + vOffset;
+        }
+      } else {
+        for (let i = 0; i < vCount; i++) {
+          indices[iOffset++] = vOffset + i;
+        }
+      }
+      vOffset += vCount;
+    }
+
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    if (colors) mergedGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (uvs) mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    if (gaps) mergedGeo.setAttribute('aGap', new THREE.BufferAttribute(gaps, 2, true));
+    mergedGeo.setIndex(new THREE.BufferAttribute(indices, 1));
+    mergedGeo.computeBoundingSphere();
+    disposables.push(mergedGeo);
+
+    const mesh = new THREE.Mesh(mergedGeo, bucket.material);
+    mesh.castShadow = bucket.castShadow;
+    mesh.receiveShadow = bucket.receiveShadow;
+    mesh.renderOrder = bucket.renderOrder;
+    mergedRoot.add(mesh);
+  }
+
+  return { group: mergedRoot, disposables };
+}
 
 /**
  * Pure helper to locate the nearest active right-hand STM bus stop 0–30 m ahead of a bus's nose
@@ -197,6 +396,9 @@ export class CityPropsManager {
   private metroDisposables: { dispose: () => void }[] = [];
   private trafficAgents: TrafficAgent[] = [];
   private parkedCars: THREE.Group[] = [];
+  private parkedDisposables: THREE.BufferGeometry[] = [];
+  private parkedAnchor = { x: 1e9, z: 1e9, radius: 0 };
+  private parkedBuiltWithBaked = false;
   private lastParkedSyncPos = { x: 1e9, z: 1e9 };
   private nextAgentId = 1;
   private variantCounter = 0;
@@ -972,25 +1174,52 @@ export class CityPropsManager {
       this.trafficGroup.remove(this.parkedCars[i]);
     }
     this.parkedCars = [];
+    for (let i = 0; i < this.parkedDisposables.length; i++) {
+      this.parkedDisposables[i].dispose();
+    }
+    this.parkedDisposables = [];
+    this.parkedAnchor = { x: 1e9, z: 1e9, radius: 0 };
   }
 
   /**
-   * Populate neatly road-tangent-aligned curb-parked cars along wide streets near the rider.
+   * Distance-cull parked car batches beyond 180 m from camera focus (zero allocations).
+   */
+  updateVisibility(camX: number, camZ: number): void {
+    if (this.parkedCars.length === 0) return;
+    const dist = Math.hypot(camX - this.parkedAnchor.x, camZ - this.parkedAnchor.z);
+    const visible = dist <= PARKED_CAR_CULL_DIST_M + this.parkedAnchor.radius;
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      this.parkedCars[i].visible = visible;
+    }
+  }
+
+  /**
+   * Populate neatly road-tangent-aligned curb-parked cars along wide streets within 180 m of the rider,
+   * then merge all static submeshes by shared material (~450 -> ~16-20 draw calls total).
    * Skips intersections, narrow bike paths, and rider spawn clearance to prevent crooked clips.
    */
   private syncParkedCars(allRoads: RoadSegmentIndex[], riderX: number, riderZ: number): void {
-    if (Math.hypot(riderX - this.lastParkedSyncPos.x, riderZ - this.lastParkedSyncPos.z) < 75) {
+    const bakedReady =
+      canLoadBakedCars() && PARKED_BAKED_IDS.every((id) => Boolean(getCachedBakedCar(id)));
+    const needsBakedUpgrade = canLoadBakedCars() && !this.parkedBuiltWithBaked && bakedReady;
+    if (
+      !needsBakedUpgrade &&
+      Math.hypot(riderX - this.lastParkedSyncPos.x, riderZ - this.lastParkedSyncPos.z) < 75
+    ) {
       return;
     }
     this.lastParkedSyncPos = { x: riderX, z: riderZ };
+    this.parkedBuiltWithBaked = bakedReady;
     this.clearParkedCars();
 
     const maxParked = 36;
     const placed: Array<[number, number]> = [];
+    const tempCarGroups: THREE.Group[] = [];
+    let maxPlacedDist = 0;
     let seed = 0;
     let carModelSeq = 0;
 
-    for (let r = 0; r < allRoads.length && this.parkedCars.length < maxParked; r++) {
+    for (let r = 0; r < allRoads.length && tempCarGroups.length < maxParked; r++) {
       const road = allRoads[r];
       // Only park along regular city streets >= 8.2m wide (never on alleys or bike paths)
       if (road.kind >= 3 || road.widthM < 8.2) continue;
@@ -1004,7 +1233,7 @@ export class CityPropsManager {
       const mx = (ax + bx) * 0.5;
       const mz = (az + bz) * 0.5;
       const dist = Math.hypot(mx - riderX, mz - riderZ);
-      if (dist > 280 || dist < 14) continue;
+      if (dist > PARKED_CAR_CULL_DIST_M || dist < 14) continue;
 
       const tx = (bx - ax) / segLen;
       const tz = (bz - az) / segLen;
@@ -1015,9 +1244,11 @@ export class CityPropsManager {
 
       const slots = segLen > 56 ? [0.32, 0.68] : [0.5];
       for (const u of slots) {
-        if (this.parkedCars.length >= maxParked) break;
+        if (tempCarGroups.length >= maxParked) break;
         const px = ax + (bx - ax) * u + nx * laneOff * side;
         const pz = az + (bz - az) * u + nz * laneOff * side;
+        const carDist = Math.hypot(px - riderX, pz - riderZ);
+        if (carDist > PARKED_CAR_CULL_DIST_M) continue;
         // Ensure cars don't overlap each other or active traffic
         let blocked = false;
         for (let j = 0; j < placed.length; j++) {
@@ -1028,6 +1259,7 @@ export class CityPropsManager {
         }
         if (blocked) continue;
         placed.push([px, pz]);
+        if (carDist > maxPlacedDist) maxPlacedDist = carDist;
 
         const isTaxi = seed > 0 && seed % 9 === 0;
         const v = this.vehicleLibrary.createVehicle(isTaxi ? 'taxi' : 'car', isTaxi ? seed : carModelSeq++);
@@ -1041,10 +1273,17 @@ export class CityPropsManager {
         const yaw = Math.atan2(-fwdX, -fwdZ);
         v.group.position.set(px, py, pz);
         v.group.rotation.set(pitch, yaw, 0);
-        this.trafficGroup.add(v.group);
-        this.parkedCars.push(v.group);
+        tempCarGroups.push(v.group);
         seed++;
       }
+    }
+
+    if (tempCarGroups.length > 0) {
+      const merged = mergeParkedCarGroups(tempCarGroups);
+      this.parkedDisposables = merged.disposables;
+      this.parkedAnchor = { x: riderX, z: riderZ, radius: maxPlacedDist + 4 };
+      this.trafficGroup.add(merged.group);
+      this.parkedCars.push(merged.group);
     }
   }
 

@@ -813,102 +813,6 @@ function createCanvas(w: number, h: number): HTMLCanvasElement | null {
   return c;
 }
 
-function createFasciaSignTexture(nameFr: string, trimHex: string, awningHex: string): THREE.CanvasTexture | null {
-  const canvas = createCanvas(512, 96);
-  if (!canvas) return null;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  ctx.fillStyle = trimHex;
-  ctx.fillRect(0, 0, 512, 96);
-  // Subtle brass pinstripe border
-  ctx.strokeStyle = '#d9b56a';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(8, 8, 496, 80);
-  // Thin accent stripe at bottom
-  ctx.fillStyle = awningHex;
-  ctx.fillRect(10, 74, 492, 12);
-
-  ctx.fillStyle = '#fdf4e2';
-  ctx.font = '700 32px Georgia, "Times New Roman", serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(nameFr, 256, 44, 470);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-function createBladeSignTexture(nameFr: string, awningHex: string): THREE.CanvasTexture | null {
-  const canvas = createCanvas(256, 128);
-  if (!canvas) return null;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  ctx.fillStyle = awningHex;
-  ctx.fillRect(0, 0, 256, 128);
-  ctx.strokeStyle = '#e7c982';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(8, 8, 240, 112);
-
-  ctx.fillStyle = '#fff7e8';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const words = nameFr.split(' ');
-  const line1 = words.slice(0, Math.min(2, words.length)).join(' ');
-  const line2 = words.slice(2).join(' ');
-  ctx.font = '700 28px Georgia, serif';
-  if (line2) {
-    ctx.fillText(line1, 128, 48, 224);
-    ctx.font = '600 23px Georgia, serif';
-    ctx.fillText(line2, 128, 84, 224);
-  } else {
-    ctx.fillText(line1, 128, 64, 224);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createChalkboardTexture(line1: string, line2: string): THREE.CanvasTexture | null {
-  const canvas = createCanvas(256, 320);
-  if (!canvas) return null;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  // Wood A-frame rim + matte slate chalkboard
-  ctx.fillStyle = '#5c3c24';
-  ctx.fillRect(0, 0, 256, 320);
-  ctx.fillStyle = '#1f2624';
-  ctx.fillRect(16, 16, 224, 288);
-
-  ctx.fillStyle = '#f5ecd7';
-  ctx.textAlign = 'center';
-  ctx.font = 'italic 600 26px Georgia, serif';
-  ctx.fillText('OUVERT · BONJOUR', 128, 68, 204);
-  ctx.strokeStyle = 'rgba(245,236,215,0.45)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(36, 90);
-  ctx.lineTo(220, 90);
-  ctx.stroke();
-
-  ctx.fillStyle = '#ffe29c';
-  ctx.font = '700 26px system-ui, sans-serif';
-  wrapText(ctx, line1, 128, 148, 198, 34);
-
-  ctx.fillStyle = 'rgba(245,236,215,0.78)';
-  ctx.font = '500 20px system-ui, sans-serif';
-  wrapText(ctx, line2, 128, 236, 198, 28);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 function createStripedAwningTexture(hex: string): THREE.CanvasTexture | null {
   const canvas = createCanvas(256, 128);
   if (!canvas) return null;
@@ -1011,15 +915,308 @@ function wrapText(
   if (line) ctx.fillText(line, x, cy, maxWidth);
 }
 
+function createShopSignAtlasTexture(
+  nameFr: string,
+  trimHex: string,
+  awningHex: string,
+  chalkFr: string,
+  chalkEn: string,
+): THREE.CanvasTexture | null {
+  const canvas = createCanvas(512, 448);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = trimHex;
+  ctx.fillRect(0, 0, 512, 448);
+
+  // 1. Top strip (0, 0, 512, 96): Crisp French Loi 101 fascia signboard
+  ctx.fillStyle = trimHex;
+  ctx.fillRect(0, 0, 512, 96);
+  ctx.strokeStyle = '#d9b56a';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(8, 8, 496, 80);
+  ctx.fillStyle = awningHex;
+  ctx.fillRect(10, 74, 492, 12);
+  ctx.fillStyle = '#fdf4e2';
+  ctx.font = '700 32px Georgia, "Times New Roman", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(nameFr, 256, 44, 470);
+
+  // 2. Mid-left (4, 112, 248, 128): Perpendicular hanging blade sign
+  ctx.save();
+  ctx.translate(4, 112);
+  ctx.fillStyle = awningHex;
+  ctx.fillRect(0, 0, 248, 128);
+  ctx.strokeStyle = '#e7c982';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, 232, 112);
+  ctx.fillStyle = '#fff7e8';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const words = nameFr.split(' ');
+  const line1 = words.slice(0, Math.min(2, words.length)).join(' ');
+  const line2 = words.slice(2).join(' ');
+  ctx.font = '700 28px Georgia, serif';
+  if (line2) {
+    ctx.fillText(line1, 124, 48, 216);
+    ctx.font = '600 23px Georgia, serif';
+    ctx.fillText(line2, 124, 84, 216);
+  } else {
+    ctx.fillText(line1, 124, 64, 216);
+  }
+  ctx.restore();
+
+  // 3. Bottom-right (260, 112, 248, 320): Sidewalk wood-framed A-frame chalkboard
+  ctx.save();
+  ctx.translate(260, 112);
+  ctx.fillStyle = '#5c3c24';
+  ctx.fillRect(0, 0, 248, 320);
+  ctx.fillStyle = '#1f2624';
+  ctx.fillRect(16, 16, 216, 288);
+  ctx.fillStyle = '#f5ecd7';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = 'italic 600 25px Georgia, serif';
+  ctx.fillText('OUVERT · BONJOUR', 124, 68, 196);
+  ctx.strokeStyle = 'rgba(245,236,215,0.45)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(36, 90);
+  ctx.lineTo(212, 90);
+  ctx.stroke();
+  ctx.fillStyle = '#ffe29c';
+  ctx.font = '700 25px system-ui, sans-serif';
+  wrapText(ctx, chalkFr, 124, 148, 192, 34);
+  ctx.fillStyle = 'rgba(245,236,215,0.78)';
+  ctx.font = '500 19px system-ui, sans-serif';
+  wrapText(ctx, chalkEn, 124, 236, 192, 28);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+interface StaticGeoPart {
+  geo: THREE.BufferGeometry;
+  matrix: THREE.Matrix4;
+  uvRect?: readonly [uMin: number, vMin: number, uMax: number, vMax: number];
+}
+
+interface ColoredGeoPart {
+  geo: THREE.BufferGeometry;
+  matrix: THREE.Matrix4;
+  color: number;
+}
+
+const _tmpVec = new THREE.Vector3();
+const _tmpNorm = new THREE.Vector3();
+const _tmpNormMat = new THREE.Matrix3();
+const _tmpColor = new THREE.Color();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpEuler = new THREE.Euler();
+const _tmpPos = new THREE.Vector3();
+const _tmpScale = new THREE.Vector3();
+
+function makePartMatrix(
+  px: number,
+  py: number,
+  pz: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+  sx = 1,
+  sy = 1,
+  sz = 1,
+): THREE.Matrix4 {
+  _tmpPos.set(px, py, pz);
+  _tmpEuler.set(rx, ry, rz, 'XYZ');
+  _tmpQuat.setFromEuler(_tmpEuler);
+  _tmpScale.set(sx, sy, sz);
+  return new THREE.Matrix4().compose(_tmpPos, _tmpQuat, _tmpScale);
+}
+
+function mergeStaticTexturedGeos(parts: readonly StaticGeoPart[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  let hasUv = false;
+  for (let i = 0; i < parts.length; i++) {
+    const g = parts[i].geo;
+    const vCount = g.attributes.position.count;
+    totalVerts += vCount;
+    totalIndices += g.index ? g.index.count : vCount;
+    if (g.attributes.uv) hasUv = true;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = hasUv ? new Float32Array(totalVerts * 2) : null;
+  const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+  for (let p = 0; p < parts.length; p++) {
+    const { geo, matrix, uvRect } = parts[p];
+    const posAttr = geo.attributes.position as THREE.BufferAttribute;
+    const normAttr = geo.attributes.normal as THREE.BufferAttribute | undefined;
+    const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
+    const vCount = posAttr.count;
+    _tmpNormMat.getNormalMatrix(matrix);
+
+    const uMin = uvRect ? uvRect[0] : 0;
+    const vMin = uvRect ? uvRect[1] : 0;
+    const uSpan = uvRect ? uvRect[2] - uvRect[0] : 1;
+    const vSpan = uvRect ? uvRect[3] - uvRect[1] : 1;
+
+    for (let i = 0; i < vCount; i++) {
+      _tmpVec.fromBufferAttribute(posAttr, i).applyMatrix4(matrix);
+      const dst3 = (vOffset + i) * 3;
+      positions[dst3] = _tmpVec.x;
+      positions[dst3 + 1] = _tmpVec.y;
+      positions[dst3 + 2] = _tmpVec.z;
+
+      if (normAttr) {
+        _tmpNorm.fromBufferAttribute(normAttr, i).applyMatrix3(_tmpNormMat).normalize();
+      } else {
+        _tmpNorm.set(0, 1, 0);
+      }
+      normals[dst3] = _tmpNorm.x;
+      normals[dst3 + 1] = _tmpNorm.y;
+      normals[dst3 + 2] = _tmpNorm.z;
+
+      if (uvs) {
+        const dst2 = (vOffset + i) * 2;
+        const u = uvAttr ? uvAttr.getX(i) : 0;
+        const v = uvAttr ? uvAttr.getY(i) : 0;
+        uvs[dst2] = uMin + u * uSpan;
+        uvs[dst2 + 1] = vMin + v * vSpan;
+      }
+    }
+
+    if (geo.index) {
+      const idxAttr = geo.index;
+      for (let i = 0; i < idxAttr.count; i++) {
+        indices[iOffset++] = idxAttr.getX(i) + vOffset;
+      }
+    } else {
+      for (let i = 0; i < vCount; i++) {
+        indices[iOffset++] = vOffset + i;
+      }
+    }
+    vOffset += vCount;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  if (uvs) merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function mergeStaticColoredGeos(parts: readonly ColoredGeoPart[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const g = parts[i].geo;
+    const vCount = g.attributes.position.count;
+    totalVerts += vCount;
+    totalIndices += g.index ? g.index.count : vCount;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+  for (let p = 0; p < parts.length; p++) {
+    const { geo, matrix, color } = parts[p];
+    const posAttr = geo.attributes.position as THREE.BufferAttribute;
+    const normAttr = geo.attributes.normal as THREE.BufferAttribute | undefined;
+    const vCount = posAttr.count;
+    _tmpNormMat.getNormalMatrix(matrix);
+    _tmpColor.setHex(color);
+
+    for (let i = 0; i < vCount; i++) {
+      _tmpVec.fromBufferAttribute(posAttr, i).applyMatrix4(matrix);
+      const dst3 = (vOffset + i) * 3;
+      positions[dst3] = _tmpVec.x;
+      positions[dst3 + 1] = _tmpVec.y;
+      positions[dst3 + 2] = _tmpVec.z;
+
+      if (normAttr) {
+        _tmpNorm.fromBufferAttribute(normAttr, i).applyMatrix3(_tmpNormMat).normalize();
+      } else {
+        _tmpNorm.set(0, 1, 0);
+      }
+      normals[dst3] = _tmpNorm.x;
+      normals[dst3 + 1] = _tmpNorm.y;
+      normals[dst3 + 2] = _tmpNorm.z;
+
+      colors[dst3] = _tmpColor.r;
+      colors[dst3 + 1] = _tmpColor.g;
+      colors[dst3 + 2] = _tmpColor.b;
+    }
+
+    if (geo.index) {
+      const idxAttr = geo.index;
+      for (let i = 0; i < idxAttr.count; i++) {
+        indices[iOffset++] = idxAttr.getX(i) + vOffset;
+      }
+    } else {
+      for (let i = 0; i < vCount; i++) {
+        indices[iOffset++] = vOffset + i;
+      }
+    }
+    vOffset += vCount;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function parseHexColor(hex: string): number {
+  return parseInt(hex.replace('#', ''), 16) || 0x2b241d;
+}
+
+const SHOP_CULL_DIST_M = 220;
+const SHOP_INTERIOR_CULL_DIST_M = 120;
+const SHOP_CULL_DIST_SQ = SHOP_CULL_DIST_M * SHOP_CULL_DIST_M;
+const SHOP_INTERIOR_CULL_DIST_SQ = SHOP_INTERIOR_CULL_DIST_M * SHOP_INTERIOR_CULL_DIST_M;
+
+// Atlas UV rects for 512x448 sign atlas (flipY=true => v = 1 - y/448)
+const SIGN_UV_FASCIA = [0 / 512, 1 - 96 / 448, 512 / 512, 1 - 0 / 448] as const;
+const SIGN_UV_BLADE = [4 / 512, 1 - 240 / 448, 252 / 512, 1 - 112 / 448] as const;
+const SIGN_UV_CHALK = [260 / 512, 1 - 432 / 448, 508 / 512, 1 - 112 / 448] as const;
+
+interface ShopCullEntry {
+  root: THREE.Group;
+  detail: THREE.Group;
+  x: number;
+  z: number;
+}
+
 /**
- * Manages 16 true 3D recessed "Look-Inside" French Montreal shops & bakeries:
- * visible warm interiors behind transparent reflective glass, pastry counters stacked with
- * baguettes & croissants, glowing pendant lamps, espresso machines, hanging blade signs,
- * awnings, flower boxes, and sidewalk A-frame chalkboards.
+ * Manages 47 true 3D recessed "Look-Inside" French Montreal shops & bakeries:
+ * static parts are merged by shared material (~57 -> 6-8 meshes/shop) with per-shop
+ * Loi 101 signage atlases, transparent reflective glass, night-glow pendant lamps,
+ * and distance culling (`220 m` full shop, `120 m` interior micro-details).
  */
 export class MontrealShopsManager {
   readonly group = new THREE.Group();
   private readonly disposables: Array<{ dispose: () => void }> = [];
+  private readonly shopEntries: ShopCullEntry[] = [];
   private readonly lampMat: THREE.MeshStandardMaterial;
   private readonly interiorWallMat: THREE.MeshStandardMaterial;
   private readonly glassMat: THREE.MeshPhysicalMaterial;
@@ -1027,7 +1224,7 @@ export class MontrealShopsManager {
   constructor(sampleGroundY: (x: number, z: number) => number) {
     this.group.name = 'montreal-look-inside-shops';
 
-    // Shared materials (low draw calls, high visual richness)
+    // Shared materials (merged static buckets -> ~6-8 draw calls/shop, high visual richness)
     const floorTex = createCheckFloorTexture();
     if (floorTex) this.disposables.push(floorTex);
 
@@ -1045,26 +1242,17 @@ export class MontrealShopsManager {
       emissive: 0xffc87a,
       emissiveIntensity: 0.34,
     });
-    const oakWoodMat = new THREE.MeshStandardMaterial({
-      color: 0x7c502e,
-      roughness: 0.58,
-      metalness: 0.04,
+    const shellSolidMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.78,
+      metalness: 0.1,
     });
-    const pastryMat = new THREE.MeshStandardMaterial({
-      color: 0xd99438,
-      roughness: 0.62,
-      emissive: 0x5c360c,
-      emissiveIntensity: 0.18,
-    });
-    const darkMetalMat = new THREE.MeshStandardMaterial({
-      color: 0x20242b,
-      roughness: 0.38,
-      metalness: 0.72,
-    });
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: 0xd9a84e,
-      roughness: 0.25,
-      metalness: 0.88,
+    const interiorPropsMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.56,
+      metalness: 0.22,
+      emissive: 0x261708,
+      emissiveIntensity: 0.12,
     });
     this.lampMat = new THREE.MeshStandardMaterial({
       color: 0xfff3c8,
@@ -1084,25 +1272,6 @@ export class MontrealShopsManager {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const flowerBoxMat = new THREE.MeshStandardMaterial({ color: 0x3b2a1e, roughness: 0.85 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x2e6b32, roughness: 0.8 });
-    const geraniumMat = new THREE.MeshStandardMaterial({ color: 0xd93b55, roughness: 0.7 });
-    const menuBackMat = new THREE.MeshStandardMaterial({ color: 0x1b2421, roughness: 0.85 });
-    const patronCoatMat = new THREE.MeshStandardMaterial({ color: 0x3c4b66, roughness: 0.8 });
-    const patronHeadMat = new THREE.MeshStandardMaterial({ color: 0xd6ad8d, roughness: 0.7 });
-    const cupMat = new THREE.MeshStandardMaterial({ color: 0xf7f2e8, roughness: 0.4 });
-    const bookMatA = new THREE.MeshStandardMaterial({ color: 0x8f2d2d, roughness: 0.8 });
-    const bookMatB = new THREE.MeshStandardMaterial({ color: 0x2a5470, roughness: 0.8 });
-    const exteriorMasonryMat = new THREE.MeshStandardMaterial({
-      color: 0x7a5c4c,
-      roughness: 0.88,
-      metalness: 0.04,
-    });
-    const exteriorStoneMat = new THREE.MeshStandardMaterial({
-      color: 0x4b4a46,
-      roughness: 0.86,
-      metalness: 0.06,
-    });
     const greystoneTex = createGreystoneTexture();
     if (greystoneTex) this.disposables.push(greystoneTex);
     const oldMontrealGreystoneMat = new THREE.MeshStandardMaterial({
@@ -1111,43 +1280,18 @@ export class MontrealShopsManager {
       roughness: 0.9,
       metalness: 0.04,
     });
-    const carvedLintelMat = new THREE.MeshStandardMaterial({
-      color: 0x9b998f,
-      roughness: 0.82,
-      metalness: 0.03,
-    });
-    const darkWoodFrameMat = new THREE.MeshStandardMaterial({
-      color: 0x261f1a,
-      roughness: 0.56,
-      metalness: 0.08,
-    });
 
     this.disposables.push(
       floorMat,
       this.interiorWallMat,
-      oakWoodMat,
-      pastryMat,
-      darkMetalMat,
-      brassMat,
+      shellSolidMat,
+      interiorPropsMat,
       this.lampMat,
       this.glassMat,
-      flowerBoxMat,
-      leafMat,
-      geraniumMat,
-      menuBackMat,
-      patronCoatMat,
-      patronHeadMat,
-      cupMat,
-      bookMatA,
-      bookMatB,
-      exteriorMasonryMat,
-      exteriorStoneMat,
       oldMontrealGreystoneMat,
-      carvedLintelMat,
-      darkWoodFrameMat,
     );
 
-    // Shared reusable geometries
+    // Template primitive geometries (merged per shop, disposed after construction loop)
     const interiorW = 5.6;
     const interiorH = 3.5;
     const interiorD = 3.2;
@@ -1196,8 +1340,267 @@ export class MontrealShopsManager {
     const brassStripGeo = new THREE.BoxGeometry(interiorW + 0.16, 0.055, 0.24);
     const brassKickRailGeo = new THREE.BoxGeometry(interiorW + 0.12, 0.06, 0.06);
 
+    // Reusable merged interior room shell (shared across all 47 shops -> 1 GPU buffer!)
+    const sharedInteriorRoomGeo = mergeStaticTexturedGeos([
+      { geo: backWallGeo, matrix: makePartMatrix(0, interiorH * 0.5, -interiorD) },
+      { geo: sideWallGeo, matrix: makePartMatrix(-interiorW * 0.5, interiorH * 0.5, -interiorD * 0.5) },
+      { geo: sideWallGeo, matrix: makePartMatrix(interiorW * 0.5, interiorH * 0.5, -interiorD * 0.5) },
+      { geo: ceilGeo, matrix: makePartMatrix(0, interiorH, -interiorD * 0.5) },
+    ]);
+    const sharedLampBulbsGeo = mergeStaticTexturedGeos([
+      { geo: lampBulbGeo, matrix: makePartMatrix(-1.45, 2.34, -1.2) },
+      { geo: lampBulbGeo, matrix: makePartMatrix(0.0, 2.34, -1.2) },
+      { geo: lampBulbGeo, matrix: makePartMatrix(1.45, 2.34, -1.2) },
+    ]);
+    const sharedGlassBasicGeo = mergeStaticTexturedGeos([
+      { geo: glassPaneGeo, matrix: makePartMatrix(0, 0.62 + (interiorH - 0.7) * 0.5, 0.0) },
+    ]);
+    const sharedGlassBakeryGeo = mergeStaticTexturedGeos([
+      { geo: glassPaneGeo, matrix: makePartMatrix(0, 0.62 + (interiorH - 0.7) * 0.5, 0.0) },
+      { geo: sneezeGlassGeo, matrix: makePartMatrix(-0.55, 1.22, -1.65) },
+    ]);
+    const sharedOldMtlGreystoneGeo = mergeStaticTexturedGeos([
+      { geo: extBackGeo, matrix: makePartMatrix(0, interiorH * 0.5 + 0.08, -interiorD - 0.15) },
+      { geo: extSideGeo, matrix: makePartMatrix(-interiorW * 0.5 - 0.14, interiorH * 0.5 + 0.08, -interiorD * 0.5 - 0.04) },
+      { geo: extSideGeo, matrix: makePartMatrix(interiorW * 0.5 + 0.14, interiorH * 0.5 + 0.08, -interiorD * 0.5 - 0.04) },
+      { geo: extPlinthGeo, matrix: makePartMatrix(0, -0.6, -interiorD * 0.5 - 0.04) },
+      { geo: stonePierGeo, matrix: makePartMatrix(-interiorW * 0.5 - 0.24, interiorH * 0.5 + 0.34, 0.06) },
+      { geo: stonePierGeo, matrix: makePartMatrix(interiorW * 0.5 + 0.24, interiorH * 0.5 + 0.34, 0.06) },
+    ]);
+    const sharedSignsGeo = mergeStaticTexturedGeos([
+      { geo: fasciaGeo, matrix: makePartMatrix(0, interiorH + 0.34, 0.12), uvRect: SIGN_UV_FASCIA },
+      { geo: bladeSignGeo, matrix: makePartMatrix(-interiorW * 0.5 + 0.2, interiorH - 0.18, 0.72), uvRect: SIGN_UV_BLADE },
+      { geo: aFrameGeo, matrix: makePartMatrix(2.15, 0.41, 0.88, -0.18, -0.3, 0), uvRect: SIGN_UV_CHALK },
+    ]);
+
+    const buildInteriorMicroGeo = (variant: 'bakery' | 'florist' | 'bookshop'): THREE.BufferGeometry => {
+      const parts: ColoredGeoPart[] = [];
+      // Counter
+      parts.push({ geo: counterGeo, matrix: makePartMatrix(-0.55, 0.54, -1.65), color: 0x7c502e });
+
+      if (variant === 'bakery') {
+        for (let i = 0; i < 4; i++) {
+          parts.push({
+            geo: baguetteGeo,
+            matrix: makePartMatrix(-1.65 + i * 0.65, 1.09, -1.56, 0, i % 2 === 0 ? 0.25 : -0.2, 0),
+            color: 0xd99438,
+          });
+          parts.push({
+            geo: croissantGeo,
+            matrix: makePartMatrix(-1.7 + i * 0.34, 1.06, -1.78, Math.PI * 0.45, 0, 0),
+            color: 0xd99438,
+          });
+        }
+        parts.push({ geo: loafGeo, matrix: makePartMatrix(0.42, 1.11, -1.58), color: 0xd99438 });
+        parts.push({ geo: espressoGeo, matrix: makePartMatrix(0.65, 1.26, -1.85), color: 0xd9a84e });
+      } else {
+        for (let row = 0; row < 2; row++) {
+          for (let i = 0; i < 6; i++) {
+            const col = (i + row) % 2 === 0 ? 0x8f2d2d : variant === 'florist' ? 0xd93b55 : 0x2a5470;
+            parts.push({
+              geo: shelfBookGeo,
+              matrix: makePartMatrix(-1.8 + i * 0.56, 1.18 + row * 0.52, -2.85),
+              color: col,
+            });
+          }
+        }
+      }
+
+      // Interior wall chalkboard menu
+      parts.push({ geo: menuWallGeo, matrix: makePartMatrix(-0.2, 2.28, -interiorD + 0.14), color: 0x1b2421 });
+
+      // Pendant lamp cords & shades
+      for (const lx of [-1.45, 0.0, 1.45]) {
+        parts.push({ geo: lampCordGeo, matrix: makePartMatrix(lx, 2.95, -1.2), color: 0x20242b });
+        parts.push({ geo: lampShadeGeo, matrix: makePartMatrix(lx, 2.48, -1.2), color: 0x20242b });
+      }
+
+      // Bistro table, cup & seated patron silhouette
+      parts.push({ geo: bistroLegGeo, matrix: makePartMatrix(1.75, 0.42, -0.95), color: 0x20242b });
+      parts.push({ geo: bistroTopGeo, matrix: makePartMatrix(1.75, 0.78, -0.95), color: 0x7c502e });
+      parts.push({ geo: cupGeo, matrix: makePartMatrix(1.72, 0.85, -0.92), color: 0xf7f2e8 });
+      parts.push({ geo: patronTorsoGeo, matrix: makePartMatrix(2.22, 0.78, -0.95), color: 0x3c4b66 });
+      parts.push({ geo: patronHeadGeo, matrix: makePartMatrix(2.22, 1.24, -0.95), color: 0xd6ad8d });
+
+      return mergeStaticColoredGeos(parts);
+    };
+
+    const sharedBakeryInteriorGeo = buildInteriorMicroGeo('bakery');
+    const sharedFloristInteriorGeo = buildInteriorMicroGeo('florist');
+    const sharedBookInteriorGeo = buildInteriorMicroGeo('bookshop');
+
     this.disposables.push(
       floorGeo,
+      awningGeo,
+      sharedInteriorRoomGeo,
+      sharedLampBulbsGeo,
+      sharedGlassBasicGeo,
+      sharedGlassBakeryGeo,
+      sharedOldMtlGreystoneGeo,
+      sharedSignsGeo,
+      sharedBakeryInteriorGeo,
+      sharedFloristInteriorGeo,
+      sharedBookInteriorGeo,
+    );
+
+    const awningMatCache = new Map<string, THREE.MeshStandardMaterial>();
+    const shellGeoCache = new Map<string, THREE.BufferGeometry>();
+
+    const getShellSolidGeo = (isOldMontreal: boolean, trimHex: string): THREE.BufferGeometry => {
+      const cacheKey = isOldMontreal ? 'old-mtl' : trimHex;
+      const existing = shellGeoCache.get(cacheKey);
+      if (existing) return existing;
+
+      const trimCol = isOldMontreal ? 0x261f1a : parseHexColor(trimHex);
+      const parts: ColoredGeoPart[] = [];
+
+      if (isOldMontreal) {
+        parts.push(
+          { geo: extRoofGeo, matrix: makePartMatrix(0, interiorH + 0.62, -interiorD * 0.5 - 0.02), color: 0x9b998f },
+          { geo: carvedLintelGeo, matrix: makePartMatrix(0, interiorH + 0.72, 0.08), color: 0x9b998f },
+          { geo: keystoneGeo, matrix: makePartMatrix(0, interiorH + 0.76, 0.12), color: 0x9b998f },
+          { geo: stoneCorniceGeo, matrix: makePartMatrix(0, interiorH + 1.02, 0.16), color: 0x9b998f },
+          { geo: brassStripGeo, matrix: makePartMatrix(0, interiorH - 0.22, 0.12), color: 0xd9a84e },
+          { geo: brassKickRailGeo, matrix: makePartMatrix(0, 0.66, 0.14), color: 0xd9a84e },
+        );
+      } else {
+        parts.push(
+          { geo: extBackGeo, matrix: makePartMatrix(0, interiorH * 0.5 + 0.08, -interiorD - 0.15), color: 0x7a5c4c },
+          { geo: extSideGeo, matrix: makePartMatrix(-interiorW * 0.5 - 0.14, interiorH * 0.5 + 0.08, -interiorD * 0.5 - 0.04), color: 0x7a5c4c },
+          { geo: extSideGeo, matrix: makePartMatrix(interiorW * 0.5 + 0.14, interiorH * 0.5 + 0.08, -interiorD * 0.5 - 0.04), color: 0x7a5c4c },
+          { geo: extRoofGeo, matrix: makePartMatrix(0, interiorH + 0.62, -interiorD * 0.5 - 0.02), color: 0x4b4a46 },
+          { geo: extPlinthGeo, matrix: makePartMatrix(0, -0.6, -interiorD * 0.5 - 0.04), color: 0x4b4a46 },
+        );
+      }
+
+      // Storefront timber frame & blade bracket
+      parts.push(
+        { geo: kickplateGeo, matrix: makePartMatrix(0, 0.31, 0.02), color: trimCol },
+        { geo: mullionHGeo, matrix: makePartMatrix(0, interiorH - 0.1, 0.02), color: trimCol },
+        { geo: mullionVGeo, matrix: makePartMatrix(-interiorW * 0.5, interiorH * 0.5, 0.02), color: trimCol },
+        { geo: mullionVGeo, matrix: makePartMatrix(interiorW * 0.5, interiorH * 0.5, 0.02), color: trimCol },
+        { geo: mullionVGeo, matrix: makePartMatrix(1.05, interiorH * 0.5, 0.02, 0, 0, 0, 0.65, 1, 0.65), color: trimCol },
+        { geo: bladeBracketGeo, matrix: makePartMatrix(-interiorW * 0.5 + 0.2, interiorH + 0.1, 0.65), color: 0x20242b },
+      );
+
+      // Montreal window flower box & red geraniums under sill
+      parts.push({ geo: flowerPlanterGeo, matrix: makePartMatrix(-1.35, 0.72, 0.22), color: 0x3b2a1e });
+      for (let g = 0; g < 5; g++) {
+        parts.push({
+          geo: geraniumGeo,
+          matrix: makePartMatrix(-1.85 + g * 0.26, 0.9, 0.22 + (g % 2) * 0.04),
+          color: g % 2 === 0 ? 0xd93b55 : 0x2e6b32,
+        });
+      }
+
+      const geo = mergeStaticColoredGeos(parts);
+      shellGeoCache.set(cacheKey, geo);
+      this.disposables.push(geo);
+      return geo;
+    };
+
+    for (const shop of HERO_MONTREAL_SHOPS) {
+      const isOldMontreal =
+        shop.neighborhoodEn === 'Old Montreal' || shop.neighborhoodEn === 'Place Jacques-Cartier';
+      const isBakeryLike =
+        shop.category === 'bakery' || shop.category === 'cafe' || shop.category === 'epicerie';
+      const gy = sampleGroundY(shop.x, shop.z);
+
+      const shopObj = new THREE.Group();
+      shopObj.name = shop.id;
+      shopObj.position.set(shop.x, gy, shop.z);
+      shopObj.rotation.y = shop.rotY;
+
+      let awningMat = awningMatCache.get(shop.awningHex);
+      if (!awningMat) {
+        const awTex = createStripedAwningTexture(shop.awningHex);
+        if (awTex) this.disposables.push(awTex);
+        awningMat = new THREE.MeshStandardMaterial({
+          map: awTex,
+          color: 0xffffff,
+          roughness: 0.88,
+        });
+        awningMatCache.set(shop.awningHex, awningMat);
+        this.disposables.push(awningMat);
+      }
+
+      // 1. Merged solid exterior shell + storefront frame + flower box (1 mesh; +1 greystone in Old Montreal)
+      const shellMesh = new THREE.Mesh(getShellSolidGeo(isOldMontreal, shop.trimHex), shellSolidMat);
+      shopObj.add(shellMesh);
+      if (isOldMontreal) {
+        const greyMesh = new THREE.Mesh(sharedOldMtlGreystoneGeo, oldMontrealGreystoneMat);
+        shopObj.add(greyMesh);
+      }
+
+      // 2. Merged warm-glowing recessed interior walls + ceiling (1 mesh)
+      const interiorRoomMesh = new THREE.Mesh(sharedInteriorRoomGeo, this.interiorWallMat);
+      shopObj.add(interiorRoomMesh);
+
+      // 3. Merged glowing pendant lamp bulbs (1 mesh, stays visible for night ambience up to 220 m)
+      const lampBulbsMesh = new THREE.Mesh(sharedLampBulbsGeo, this.lampMat);
+      shopObj.add(lampBulbsMesh);
+
+      // 4. Striped sloped awning (1 mesh)
+      const awning = new THREE.Mesh(awningGeo, awningMat);
+      awning.position.set(0, interiorH - 0.18, 0.68);
+      awning.rotation.x = 0.28;
+      awning.castShadow = true;
+      shopObj.add(awning);
+
+      // 5. Merged transparent reflective storefront glass (+ bakery sneeze glass) (1 mesh)
+      const glassMesh = new THREE.Mesh(
+        isBakeryLike ? sharedGlassBakeryGeo : sharedGlassBasicGeo,
+        this.glassMat,
+      );
+      shopObj.add(glassMesh);
+
+      // 6. Merged per-shop French Loi 101 signage atlas: fascia + blade + sidewalk chalkboard (1 mesh)
+      const signAtlasTex = createShopSignAtlasTexture(
+        shop.nameFr,
+        shop.trimHex,
+        shop.awningHex,
+        shop.chalkboardFr,
+        shop.chalkboardEn,
+      );
+      if (signAtlasTex) {
+        this.disposables.push(signAtlasTex);
+        const signMat = new THREE.MeshStandardMaterial({
+          map: signAtlasTex,
+          roughness: 0.5,
+          emissive: 0xffe4b3,
+          emissiveMap: signAtlasTex,
+          emissiveIntensity: 0.16,
+        });
+        this.disposables.push(signMat);
+        const signsMesh = new THREE.Mesh(sharedSignsGeo, signMat);
+        shopObj.add(signsMesh);
+      }
+
+      // 7. Interior micro-details subgroup (culled beyond 120 m: checkerboard floor + merged furnishings)
+      const detailGroup = new THREE.Group();
+      detailGroup.name = `${shop.id}-interior`;
+      const floor = new THREE.Mesh(floorGeo, floorMat);
+      floor.position.set(0, 0.06, -interiorD * 0.5);
+      const microGeo = isBakeryLike
+        ? sharedBakeryInteriorGeo
+        : shop.category === 'florist'
+          ? sharedFloristInteriorGeo
+          : sharedBookInteriorGeo;
+      const microMesh = new THREE.Mesh(microGeo, interiorPropsMat);
+      detailGroup.add(floor, microMesh);
+      shopObj.add(detailGroup);
+
+      this.group.add(shopObj);
+      this.shopEntries.push({
+        root: shopObj,
+        detail: detailGroup,
+        x: shop.x,
+        z: shop.z,
+      });
+    }
+
+    // Dispose transient template geometries that were baked into merged buffers
+    for (const tmpGeo of [
       backWallGeo,
       sideWallGeo,
       ceilGeo,
@@ -1215,7 +1618,6 @@ export class MontrealShopsManager {
       mullionHGeo,
       kickplateGeo,
       glassPaneGeo,
-      awningGeo,
       fasciaGeo,
       bladeBracketGeo,
       bladeSignGeo,
@@ -1238,265 +1640,26 @@ export class MontrealShopsManager {
       stoneCorniceGeo,
       brassStripGeo,
       brassKickRailGeo,
-    );
+    ]) {
+      tmpGeo.dispose();
+    }
+  }
 
-    const awningMatCache = new Map<string, THREE.MeshStandardMaterial>();
-    const trimMatCache = new Map<string, THREE.MeshStandardMaterial>();
-
-    for (const shop of HERO_MONTREAL_SHOPS) {
-      const isOldMontreal =
-        shop.neighborhoodEn === 'Old Montreal' || shop.neighborhoodEn === 'Place Jacques-Cartier';
-      const gy = sampleGroundY(shop.x, shop.z);
-      const shopObj = new THREE.Group();
-      shopObj.name = shop.id;
-      shopObj.position.set(shop.x, gy, shop.z);
-      shopObj.rotation.y = shop.rotY;
-
-      let trimMat: THREE.MeshStandardMaterial;
-      if (isOldMontreal) {
-        trimMat = darkWoodFrameMat;
-      } else {
-        let cached = trimMatCache.get(shop.trimHex);
-        if (!cached) {
-          cached = new THREE.MeshStandardMaterial({
-            color: shop.trimHex,
-            roughness: 0.62,
-            metalness: 0.12,
-          });
-          trimMatCache.set(shop.trimHex, cached);
-          this.disposables.push(cached);
-        }
-        trimMat = cached;
+  /**
+   * Distance-cull each shop beyond 220 m and interior micro-details beyond 120 m (zero allocations).
+   */
+  updateVisibility(camX: number, camZ: number): void {
+    const entries = this.shopEntries;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const dx = e.x - camX;
+      const dz = e.z - camZ;
+      const distSq = dx * dx + dz * dz;
+      const showShop = distSq <= SHOP_CULL_DIST_SQ;
+      e.root.visible = showShop;
+      if (showShop) {
+        e.detail.visible = distSq <= SHOP_INTERIOR_CULL_DIST_SQ;
       }
-
-      let awningMat = awningMatCache.get(shop.awningHex);
-      if (!awningMat) {
-        const awTex = createStripedAwningTexture(shop.awningHex);
-        if (awTex) this.disposables.push(awTex);
-        awningMat = new THREE.MeshStandardMaterial({
-          map: awTex,
-          color: 0xffffff,
-          roughness: 0.88,
-        });
-        awningMatCache.set(shop.awningHex, awningMat);
-        this.disposables.push(awningMat);
-      }
-
-      // 1. Recessed 3D interior room (extends into local -Z behind glass at z = 0)
-      const floor = new THREE.Mesh(floorGeo, floorMat);
-      floor.position.set(0, 0.06, -interiorD * 0.5);
-      shopObj.add(floor);
-
-      const backWall = new THREE.Mesh(backWallGeo, this.interiorWallMat);
-      backWall.position.set(0, interiorH * 0.5, -interiorD);
-      shopObj.add(backWall);
-
-      const leftWall = new THREE.Mesh(sideWallGeo, this.interiorWallMat);
-      leftWall.position.set(-interiorW * 0.5, interiorH * 0.5, -interiorD * 0.5);
-      shopObj.add(leftWall);
-
-      const rightWall = new THREE.Mesh(sideWallGeo, this.interiorWallMat);
-      rightWall.position.set(interiorW * 0.5, interiorH * 0.5, -interiorD * 0.5);
-      shopObj.add(rightWall);
-
-      const ceil = new THREE.Mesh(ceilGeo, this.interiorWallMat);
-      ceil.position.set(0, interiorH, -interiorD * 0.5);
-      shopObj.add(ceil);
-
-      // Solid exterior masonry enclosure (back/sides/roof parapet/hillside plinth)
-      // Old Montreal uses authentic rough-dressed Montreal greystone with carved lintels & piers
-      const wallExtMat = isOldMontreal ? oldMontrealGreystoneMat : exteriorMasonryMat;
-      const roofExtMat = isOldMontreal ? carvedLintelMat : exteriorStoneMat;
-      const extBack = new THREE.Mesh(extBackGeo, wallExtMat);
-      extBack.position.set(0, interiorH * 0.5 + 0.08, -interiorD - 0.15);
-      const extLeft = new THREE.Mesh(extSideGeo, wallExtMat);
-      extLeft.position.set(-interiorW * 0.5 - 0.14, interiorH * 0.5 + 0.08, -interiorD * 0.5 - 0.04);
-      const extRight = new THREE.Mesh(extSideGeo, wallExtMat);
-      extRight.position.set(interiorW * 0.5 + 0.14, interiorH * 0.5 + 0.08, -interiorD * 0.5 - 0.04);
-      const extRoof = new THREE.Mesh(extRoofGeo, roofExtMat);
-      extRoof.position.set(0, interiorH + 0.62, -interiorD * 0.5 - 0.02);
-      const extPlinth = new THREE.Mesh(extPlinthGeo, isOldMontreal ? oldMontrealGreystoneMat : exteriorStoneMat);
-      extPlinth.position.set(0, -0.6, -interiorD * 0.5 - 0.04);
-      shopObj.add(extBack, extLeft, extRight, extRoof, extPlinth);
-
-      if (isOldMontreal) {
-        const pierL = new THREE.Mesh(stonePierGeo, oldMontrealGreystoneMat);
-        pierL.position.set(-interiorW * 0.5 - 0.24, interiorH * 0.5 + 0.34, 0.06);
-        const pierR = new THREE.Mesh(stonePierGeo, oldMontrealGreystoneMat);
-        pierR.position.set(interiorW * 0.5 + 0.24, interiorH * 0.5 + 0.34, 0.06);
-        const lintel = new THREE.Mesh(carvedLintelGeo, carvedLintelMat);
-        lintel.position.set(0, interiorH + 0.72, 0.08);
-        const keystone = new THREE.Mesh(keystoneGeo, carvedLintelMat);
-        keystone.position.set(0, interiorH + 0.76, 0.12);
-        const cornice = new THREE.Mesh(stoneCorniceGeo, carvedLintelMat);
-        cornice.position.set(0, interiorH + 1.02, 0.16);
-        const brassTop = new THREE.Mesh(brassStripGeo, brassMat);
-        brassTop.position.set(0, interiorH - 0.22, 0.12);
-        const brassSill = new THREE.Mesh(brassKickRailGeo, brassMat);
-        brassSill.position.set(0, 0.66, 0.14);
-        shopObj.add(pierL, pierR, lintel, keystone, cornice, brassTop, brassSill);
-      }
-
-      // 2. Interior furnishings visible clearly through the glass front!
-      const counter = new THREE.Mesh(counterGeo, oakWoodMat);
-      counter.position.set(-0.55, 0.54, -1.65);
-      shopObj.add(counter);
-
-      if (shop.category === 'bakery' || shop.category === 'cafe' || shop.category === 'epicerie') {
-        const sneeze = new THREE.Mesh(sneezeGlassGeo, this.glassMat);
-        sneeze.position.set(-0.55, 1.22, -1.65);
-        shopObj.add(sneeze);
-
-        // Golden baguettes, croissants & round sourdough loaves inside display case
-        for (let i = 0; i < 4; i++) {
-          const bag = new THREE.Mesh(baguetteGeo, pastryMat);
-          bag.position.set(-1.65 + i * 0.65, 1.09, -1.56);
-          bag.rotation.y = (i % 2 === 0 ? 0.25 : -0.2);
-          shopObj.add(bag);
-
-          const cr = new THREE.Mesh(croissantGeo, pastryMat);
-          cr.position.set(-1.7 + i * 0.34, 1.06, -1.78);
-          cr.rotation.x = Math.PI * 0.45;
-          shopObj.add(cr);
-        }
-        const loaf = new THREE.Mesh(loafGeo, pastryMat);
-        loaf.position.set(0.42, 1.11, -1.58);
-        shopObj.add(loaf);
-
-        // Brass espresso machine on right end of counter
-        const esp = new THREE.Mesh(espressoGeo, brassMat);
-        esp.position.set(0.65, 1.26, -1.85);
-        shopObj.add(esp);
-      } else {
-        // Bookshop / records / florist display shelves along back wall
-        for (let row = 0; row < 2; row++) {
-          for (let i = 0; i < 6; i++) {
-            const item = new THREE.Mesh(
-              shelfBookGeo,
-              (i + row) % 2 === 0 ? bookMatA : shop.category === 'florist' ? geraniumMat : bookMatB,
-            );
-            item.position.set(-1.8 + i * 0.56, 1.18 + row * 0.52, -2.85);
-            shopObj.add(item);
-          }
-        }
-      }
-
-      // Chalkboard menu on back interior wall
-      const menuBoard = new THREE.Mesh(menuWallGeo, menuBackMat);
-      menuBoard.position.set(-0.2, 2.28, -interiorD + 0.14);
-      shopObj.add(menuBoard);
-
-      // Warm glowing pendant lamps hanging inside (visible down the whole block at dusk/night!)
-      for (const lx of [-1.45, 0.0, 1.45]) {
-        const cord = new THREE.Mesh(lampCordGeo, darkMetalMat);
-        cord.position.set(lx, 2.95, -1.2);
-        const shade = new THREE.Mesh(lampShadeGeo, darkMetalMat);
-        shade.position.set(lx, 2.48, -1.2);
-        const bulb = new THREE.Mesh(lampBulbGeo, this.lampMat);
-        bulb.position.set(lx, 2.34, -1.2);
-        shopObj.add(cord, shade, bulb);
-      }
-
-      // Interior bistro table & seated patron silhouette on right side
-      const bLeg = new THREE.Mesh(bistroLegGeo, darkMetalMat);
-      bLeg.position.set(1.75, 0.42, -0.95);
-      const bTop = new THREE.Mesh(bistroTopGeo, oakWoodMat);
-      bTop.position.set(1.75, 0.78, -0.95);
-      const cup = new THREE.Mesh(cupGeo, cupMat);
-      cup.position.set(1.72, 0.85, -0.92);
-      const pTorso = new THREE.Mesh(patronTorsoGeo, patronCoatMat);
-      pTorso.position.set(2.22, 0.78, -0.95);
-      const pHead = new THREE.Mesh(patronHeadGeo, patronHeadMat);
-      pHead.position.set(2.22, 1.24, -0.95);
-      shopObj.add(bLeg, bTop, cup, pTorso, pHead);
-
-      // 3. Exterior timber storefront frame & real transparent reflective glass pane
-      const kick = new THREE.Mesh(kickplateGeo, trimMat);
-      kick.position.set(0, 0.31, 0.02);
-      const topBar = new THREE.Mesh(mullionHGeo, trimMat);
-      topBar.position.set(0, interiorH - 0.1, 0.02);
-      const postL = new THREE.Mesh(mullionVGeo, trimMat);
-      postL.position.set(-interiorW * 0.5, interiorH * 0.5, 0.02);
-      const postR = new THREE.Mesh(mullionVGeo, trimMat);
-      postR.position.set(interiorW * 0.5, interiorH * 0.5, 0.02);
-      const postMid = new THREE.Mesh(mullionVGeo, trimMat);
-      postMid.scale.set(0.65, 1, 0.65);
-      postMid.position.set(1.05, interiorH * 0.5, 0.02);
-      const glass = new THREE.Mesh(glassPaneGeo, this.glassMat);
-      glass.position.set(0, 0.62 + (interiorH - 0.7) * 0.5, 0.0);
-      shopObj.add(kick, topBar, postL, postR, postMid, glass);
-
-      // 4. Striped sloped awning
-      const awning = new THREE.Mesh(awningGeo, awningMat);
-      awning.position.set(0, interiorH - 0.18, 0.68);
-      awning.rotation.x = 0.28;
-      awning.castShadow = true;
-      shopObj.add(awning);
-
-      // 5. Crisp French Loi 101 fascia signboard
-      const fasciaTex = createFasciaSignTexture(shop.nameFr, shop.trimHex, shop.awningHex);
-      let fasciaMat: THREE.MeshStandardMaterial;
-      if (fasciaTex) {
-        this.disposables.push(fasciaTex);
-        fasciaMat = new THREE.MeshStandardMaterial({
-          map: fasciaTex,
-          roughness: 0.45,
-          emissive: 0xffe4b3,
-          emissiveMap: fasciaTex,
-          emissiveIntensity: 0.16,
-        });
-      } else {
-        fasciaMat = trimMat;
-      }
-      if (fasciaMat !== trimMat) this.disposables.push(fasciaMat);
-      const fascia = new THREE.Mesh(fasciaGeo, fasciaMat);
-      fascia.position.set(0, interiorH + 0.34, 0.12);
-      shopObj.add(fascia);
-
-      // 6. Perpendicular wrought-iron hanging blade sign projecting over sidewalk
-      const bracket = new THREE.Mesh(bladeBracketGeo, darkMetalMat);
-      bracket.position.set(-interiorW * 0.5 + 0.2, interiorH + 0.1, 0.65);
-      const bladeTex = createBladeSignTexture(shop.nameFr, shop.awningHex);
-      if (bladeTex) {
-        this.disposables.push(bladeTex);
-        const bladeMat = new THREE.MeshStandardMaterial({
-          map: bladeTex,
-          roughness: 0.5,
-          emissive: 0xffe0a3,
-          emissiveMap: bladeTex,
-          emissiveIntensity: 0.15,
-        });
-        this.disposables.push(bladeMat);
-        const blade = new THREE.Mesh(bladeSignGeo, bladeMat);
-        blade.position.set(-interiorW * 0.5 + 0.2, interiorH - 0.18, 0.72);
-        shopObj.add(bracket, blade);
-      }
-
-      // 7. Sidewalk A-frame chalkboard menu
-      const chalkTex = createChalkboardTexture(shop.chalkboardFr, shop.chalkboardEn);
-      if (chalkTex) {
-        this.disposables.push(chalkTex);
-        const chalkMat = new THREE.MeshStandardMaterial({ map: chalkTex, roughness: 0.85 });
-        this.disposables.push(chalkMat);
-        const aFront = new THREE.Mesh(aFrameGeo, chalkMat);
-        aFront.position.set(2.15, 0.41, 0.88);
-        aFront.rotation.x = -0.18;
-        aFront.rotation.y = -0.3;
-        aFront.castShadow = true;
-        shopObj.add(aFront);
-      }
-
-      // 8. Montreal window flower box with red geraniums under upper sill
-      const planter = new THREE.Mesh(flowerPlanterGeo, flowerBoxMat);
-      planter.position.set(-1.35, 0.72, 0.22);
-      shopObj.add(planter);
-      for (let g = 0; g < 5; g++) {
-        const fl = new THREE.Mesh(geraniumGeo, g % 2 === 0 ? geraniumMat : leafMat);
-        fl.position.set(-1.85 + g * 0.26, 0.90, 0.22 + (g % 2) * 0.04);
-        shopObj.add(fl);
-      }
-
-      this.group.add(shopObj);
     }
   }
 
@@ -1510,5 +1673,7 @@ export class MontrealShopsManager {
   dispose(): void {
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
+    this.shopEntries.length = 0;
+    this.group.clear();
   }
 }
