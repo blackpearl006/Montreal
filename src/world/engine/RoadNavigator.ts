@@ -11,6 +11,7 @@ import {
 /** Minimal terrain sampler interface (keeps RoadNavigator 100% Node-testable). */
 export interface RoadNavigatorTerrain {
   getHeight(x: number, z: number): number;
+  isWater?: (x: number, z: number) => boolean;
 }
 
 /** Bike kinematic state needed by RoadNavigator. */
@@ -19,6 +20,21 @@ export interface RoadNavigatorBikeState {
   z: number;
   headingRad: number;
   speedMs: number;
+  /** Optional wall-lock state from RidePhysics (alternative to step options). */
+  wallLocked?: boolean;
+}
+
+/** Optional per-step overrides & collision signals for RoadNavigator.step(...). */
+export interface RoadNavigatorStepOptions {
+  /** True while RidePhysics reports active wall-contact lock. */
+  wallLocked?: boolean;
+}
+
+/** Optional planning configuration for RoadNavigator.planRoute / Auto-Ride tour methods. */
+export interface RoadRoutePlanOptions {
+  keepTourState?: boolean;
+  /** Optional water predicate guarding approach teleports away from river/canal water. */
+  isWater?: (x: number, z: number) => boolean;
 }
 
 /** Returns true when a traffic signal or crosswalk pedestrian requires stopping. */
@@ -86,6 +102,10 @@ export const HERO_TOUR_SPOT_IDS: readonly string[] = [
 const UNREACHABLE = 1e9;
 const MAX_LOCAL_ROUTE_DIST_M = 900;
 const APPROACH_OFFSET_M = 260;
+const WALL_RECOVER_SEC = 0.75;
+const STUCK_RECOVER_THRESHOLD_SEC = 1.5;
+const ARRIVAL_STOP_SPEED_MS = 0.3;
+const MAX_CONSECUTIVE_TOUR_APPROACHES = 3;
 export const RIBBON_Y_OFFSET_M = Y_OFF_ROAD + 0.03;
 const RIBBON_HALF_WIDTH_M = 0.56;
 const SAMPLE_SPACING_M = 2.0;
@@ -198,6 +218,7 @@ export class RoadNavigator {
   private edgeOrigKind: number[] = [];
   private cachedRoads: readonly RoadSegmentLike[] = [];
   private cachedTerrain: RoadNavigatorTerrain | null = null;
+  private cachedIsWater: ((x: number, z: number) => boolean) | null = null;
 
   private routePoints: RoutePoint[] | null = null;
   private routeIdx = 0;
@@ -214,6 +235,11 @@ export class RoadNavigator {
   private stuckSec = 0;
   private lastAnchor: [number, number] | null = null;
   private ghostSec = 0;
+  private arrivingBrake = false;
+  private recoverSec = 0;
+  private recoverSteer = 1;
+  private recoverAttempts = 0;
+  private lastRecoveryPos: [number, number] | null = null;
 
   // Hero Zone auto-tour state
   private tourMode = false;
@@ -221,6 +247,7 @@ export class RoadNavigator {
   private tourVisited = new Set<string>();
   private currentTourSpotId: string | null = null;
   private pendingApproachSpot: NeighborhoodSpot | null = null;
+  private consecutiveApproachPlans = 0;
 
   // 3D glowing cyan-blue route ribbon + target ring
   private ribbonMesh: THREE.Mesh | null = null;
@@ -428,6 +455,54 @@ export class RoadNavigator {
     return best;
   }
 
+  private findNearestReachableEdge(
+    x: number,
+    z: number,
+    T: DistanceField,
+    maxDistM: number,
+  ): NearestEdgeHit | null {
+    const edges = this.graph.edges;
+    let best: NearestEdgeHit | null = null;
+    let bestScore = Infinity;
+    const maxSq = maxDistM * maxDistM;
+
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      const reachable =
+        e.id === T.edge.id ||
+        T.D[e.startNode] < UNREACHABLE * 0.5 ||
+        T.D[e.endNode] < UNREACHABLE * 0.5;
+      if (!reachable) continue;
+
+      const vx = e.x2 - e.x1;
+      const vz = e.z2 - e.z1;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-4) continue;
+
+      const t = clamp(((x - e.x1) * vx + (z - e.z1) * vz) / lenSq, 0, 1);
+      const px = e.x1 + vx * t;
+      const pz = e.z1 + vz * t;
+      const dSq = (x - px) * (x - px) + (z - pz) * (z - pz);
+      if (dSq > maxSq) continue;
+
+      const dist = Math.sqrt(dSq);
+      const origKind = this.edgeOrigKind[i] ?? e.kind;
+      const bias = origKind === 5 ? 6 : origKind === 4 ? -1.5 : 0;
+      const score = dist + bias;
+      if (score < bestScore) {
+        bestScore = score;
+        best = {
+          edge: e,
+          s: t * e.length,
+          x: px,
+          z: pz,
+          dist,
+        };
+      }
+    }
+    return best;
+  }
+
   /**
    * Build smoothed right-hand cycling-lane polyline from `(fromX, fromZ)` to target field `T`.
    * Exact port of `guide.js`: 2 m uniform resampling + 3x 5-point moving-average corner smoothing.
@@ -438,7 +513,9 @@ export class RoadNavigator {
     fromZ: number,
     fromHeadingRad: number,
   ): RoutePoint[] | null {
-    const startHit = this.findNearestEdge(fromX, fromZ, 200, false);
+    const startHit =
+      this.findNearestReachableEdge(fromX, fromZ, T, 200) ??
+      this.findNearestEdge(fromX, fromZ, 200, false);
     if (!startHit) return null;
 
     const e0 = startHit.edge;
@@ -599,15 +676,45 @@ export class RoadNavigator {
     targetX: number,
     targetZ: number,
     label: string,
+    isWater?: ((x: number, z: number) => boolean) | null,
   ): RoadRoutePlanResult {
     const dx = fromX - targetX;
     const dz = fromZ - targetZ;
     const d = Math.hypot(dx, dz);
     const ux = d > 1 ? dx / d : 0;
     const uz = d > 1 ? dz / d : 1;
+    const baseAngle = Math.atan2(uz, ux);
     const offset = Math.min(APPROACH_OFFSET_M, Math.max(80, d * 0.45));
-    const approachX = targetX + ux * offset;
-    const approachZ = targetZ + uz * offset;
+    let approachX = targetX + ux * offset;
+    let approachZ = targetZ + uz * offset;
+
+    if (isWater && isWater(approachX, approachZ)) {
+      let foundDry = false;
+      const radii = [offset, Math.max(60, offset * 0.65), 110, 60, 28];
+      const angleOffsetsDeg = [
+        0, 25, -25, 50, -50, 75, -75, 100, -100, 125, -125, 150, -150, 180,
+      ];
+      for (let rIdx = 0; rIdx < radii.length && !foundDry; rIdx++) {
+        const rad = radii[rIdx];
+        for (let aIdx = 0; aIdx < angleOffsetsDeg.length; aIdx++) {
+          if (rIdx === 0 && aIdx === 0) continue;
+          const ang = baseAngle + (angleOffsetsDeg[aIdx] * Math.PI) / 180;
+          const cx = targetX + Math.cos(ang) * rad;
+          const cz = targetZ + Math.sin(ang) * rad;
+          if (!isWater(cx, cz)) {
+            approachX = cx;
+            approachZ = cz;
+            foundDry = true;
+            break;
+          }
+        }
+      }
+      if (!foundDry) {
+        approachX = targetX;
+        approachZ = targetZ;
+      }
+    }
+
     const headingRad = Math.atan2(targetX - approachX, -(targetZ - approachZ));
     return {
       status: 'approach-needed',
@@ -634,42 +741,87 @@ export class RoadNavigator {
     targetZ: number,
     label: string,
     terrain: RoadNavigatorTerrain,
-    options?: { keepTourState?: boolean },
+    options?: RoadRoutePlanOptions,
+  ): RoadRoutePlanResult {
+    return this.planRouteInternal(
+      roads,
+      fromX,
+      fromZ,
+      fromHeadingRad,
+      targetX,
+      targetZ,
+      label,
+      terrain,
+      options,
+      false,
+    );
+  }
+
+  private planRouteInternal(
+    roads: readonly RoadSegmentLike[],
+    fromX: number,
+    fromZ: number,
+    fromHeadingRad: number,
+    targetX: number,
+    targetZ: number,
+    label: string,
+    terrain: RoadNavigatorTerrain,
+    options: RoadRoutePlanOptions | undefined,
+    isInternalReplan: boolean,
   ): RoadRoutePlanResult {
     this.cachedTerrain = terrain;
     this.targetX = targetX;
     this.targetZ = targetZ;
     this.activeLabel = label;
 
+    const waterFn =
+      options?.isWater ??
+      (terrain.isWater ? (x: number, z: number) => terrain.isWater!(x, z) : null) ??
+      this.cachedIsWater;
+    if (options?.isWater) {
+      this.cachedIsWater = options.isWater;
+    } else if (terrain.isWater) {
+      this.cachedIsWater = (x: number, z: number) => terrain.isWater!(x, z);
+    }
+
     if (!options?.keepTourState) {
       this.tourMode = false;
       this.currentTourSpotId = null;
       this.pendingApproachSpot = null;
+      this.consecutiveApproachPlans = 0;
     }
+
+    const emitApproach = (): RoadRoutePlanResult => {
+      if (this.tourMode && !isInternalReplan) {
+        this.consecutiveApproachPlans++;
+      }
+      return this.makeApproachResult(fromX, fromZ, targetX, targetZ, label, waterFn);
+    };
 
     const straightDist = Math.hypot(targetX - fromX, targetZ - fromZ);
     if (straightDist > MAX_LOCAL_ROUTE_DIST_M || roads.length === 0) {
-      return this.makeApproachResult(fromX, fromZ, targetX, targetZ, label);
+      return emitApproach();
     }
 
     this.ensureGraph(roads);
     if (this.graph.edges.length === 0) {
-      return this.makeApproachResult(fromX, fromZ, targetX, targetZ, label);
+      return emitApproach();
     }
 
     const field = this.buildField(targetX, targetZ);
     if (!field) {
-      return this.makeApproachResult(fromX, fromZ, targetX, targetZ, label);
+      return emitApproach();
     }
 
     const points = this.buildPolyline(field, fromX, fromZ, fromHeadingRad);
     if (!points || points.length < 2) {
-      return this.makeApproachResult(fromX, fromZ, targetX, targetZ, label);
+      return emitApproach();
     }
 
     this.routePoints = points;
     this.routeIdx = 0;
     this.active = true;
+    this.consecutiveApproachPlans = 0;
     this.resetTripState();
     this.rebuildRibbon(terrain);
 
@@ -688,6 +840,7 @@ export class RoadNavigator {
     fromZ: number,
     fromHeadingRad: number,
     terrain: RoadNavigatorTerrain,
+    options?: Pick<RoadRoutePlanOptions, 'isWater'>,
   ): RoadRoutePlanResult | null {
     const heroSpots = HERO_TOUR_SPOT_IDS.map((id) => spots.find((s) => s.id === id)).filter(
       (s): s is NeighborhoodSpot => s !== undefined,
@@ -698,7 +851,8 @@ export class RoadNavigator {
     this.tourMode = true;
     this.tourQueue = pool;
     this.tourVisited.clear();
-    return this.planNextTourStop(roads, fromX, fromZ, fromHeadingRad, terrain);
+    this.consecutiveApproachPlans = 0;
+    return this.planNextTourStop(roads, fromX, fromZ, fromHeadingRad, terrain, options);
   }
 
   /**
@@ -710,12 +864,18 @@ export class RoadNavigator {
     fromZ: number,
     fromHeadingRad: number,
     terrain: RoadNavigatorTerrain,
+    options?: Pick<RoadRoutePlanOptions, 'isWater'>,
   ): RoadRoutePlanResult | null {
     if (!this.tourMode || this.tourQueue.length === 0) return null;
+    if (this.consecutiveApproachPlans >= MAX_CONSECUTIVE_TOUR_APPROACHES) {
+      this.tourMode = false;
+      this.pendingApproachSpot = null;
+      return null;
+    }
     if (this.currentTourSpotId) {
       this.tourVisited.add(this.currentTourSpotId);
     }
-    return this.planNextTourStop(roads, fromX, fromZ, fromHeadingRad, terrain);
+    return this.planNextTourStop(roads, fromX, fromZ, fromHeadingRad, terrain, options);
   }
 
   private planNextTourStop(
@@ -724,9 +884,15 @@ export class RoadNavigator {
     fromZ: number,
     fromHeadingRad: number,
     terrain: RoadNavigatorTerrain,
+    options?: Pick<RoadRoutePlanOptions, 'isWater'>,
   ): RoadRoutePlanResult | null {
     let remaining = this.tourQueue.filter((s) => !this.tourVisited.has(s.id));
     if (remaining.length === 0) {
+      if (this.consecutiveApproachPlans > 0) {
+        this.tourMode = false;
+        this.pendingApproachSpot = null;
+        return null;
+      }
       this.tourVisited.clear();
       remaining = [...this.tourQueue];
     }
@@ -755,7 +921,7 @@ export class RoadNavigator {
       bestSpot.z,
       bestSpot.shortEn,
       terrain,
-      { keepTourState: true },
+      { keepTourState: true, isWater: options?.isWater },
     );
   }
 
@@ -768,6 +934,7 @@ export class RoadNavigator {
     this.tourMode = false;
     this.currentTourSpotId = null;
     this.pendingApproachSpot = null;
+    this.consecutiveApproachPlans = 0;
     this.routePoints = null;
     this.routeIdx = 0;
     this.activeLabel = '';
@@ -783,6 +950,80 @@ export class RoadNavigator {
     this.stuckSec = 0;
     this.lastAnchor = null;
     this.ghostSec = 0;
+    this.arrivingBrake = false;
+    this.recoverSec = 0;
+    this.recoverSteer = 1;
+    this.recoverAttempts = 0;
+    this.lastRecoveryPos = null;
+  }
+
+  private tryReplanInPlace(x: number, z: number, headingRad: number): boolean {
+    if (!this.cachedTerrain || this.cachedRoads.length === 0) return false;
+    const prevAttempts = this.recoverAttempts;
+    const prevSteer = this.recoverSteer;
+    const prevPos = this.lastRecoveryPos;
+    const res = this.planRouteInternal(
+      this.cachedRoads,
+      x,
+      z,
+      headingRad,
+      this.targetX,
+      this.targetZ,
+      this.activeLabel,
+      this.cachedTerrain,
+      {
+        keepTourState: true,
+        isWater: this.cachedIsWater ?? undefined,
+      },
+      true,
+    );
+    if (res.status === 'ready') {
+      this.recoverAttempts = prevAttempts;
+      this.recoverSteer = prevSteer;
+      this.lastRecoveryPos = prevPos;
+      this.ghostSec = 2.0;
+      this.lastAnchor = [x, z];
+      return true;
+    }
+    return false;
+  }
+
+  private beginCornerRecovery(
+    x: number,
+    z: number,
+    headingRad: number,
+    dtElapsed: number,
+    routeIdx: number,
+  ): RoadNavigatorStepResult {
+    const P = this.routePoints;
+    if (this.recoverAttempts === 0 && P && P.length >= 2) {
+      const targetPt = P[Math.min(P.length - 1, routeIdx + 3)];
+      const err = angleTo(headingRad, Math.atan2(targetPt.x - x, -(targetPt.z - z)));
+      this.recoverSteer = err < -0.15 ? -1 : 1;
+    } else {
+      this.recoverSteer = this.recoverSteer >= 0 ? -1 : 1;
+    }
+    this.recoverAttempts++;
+    this.lastRecoveryPos = [x, z];
+    this.recoverSec = Math.max(0, WALL_RECOVER_SEC - dtElapsed);
+    this.stuckSec = 0;
+    this.lastAnchor = [x, z];
+    this.waitSec = 0;
+    this.passSide = 0;
+    this.pullOffset = 0;
+    this.ghostSec = 2.4;
+
+    const steerCmd = this.recoverSteer;
+    if (this.recoverSec <= 0) {
+      this.tryReplanInPlace(x, z, headingRad);
+    }
+    return {
+      steer: steerCmd,
+      accel: false,
+      brake: true,
+      arrived: false,
+      info: this.getActiveInfo(),
+    };
   }
 
   private computeNextTurn(): { side: -1 | 0 | 1; m: number } {
@@ -818,14 +1059,17 @@ export class RoadNavigator {
     state: RoadNavigatorBikeState,
     vehicles: readonly VehicleCollider[],
     signalQuery?: RoadSignalQueryFn | null,
+    options?: RoadNavigatorStepOptions,
   ): RoadNavigatorStepResult {
     const P = this.routePoints;
     if (!this.active || !P || P.length < 2) {
       return { steer: 0, accel: false, brake: false, arrived: false, info: null };
     }
 
+    const safeDt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
     const { x, z, headingRad } = state;
     const v = Math.max(0, state.speedMs);
+    const wallLocked = Boolean(options?.wallLocked || state.wallLocked);
 
     // 1. Track closest point ahead along the smoothed route
     let b = this.routeIdx;
@@ -842,9 +1086,20 @@ export class RoadNavigator {
     this.routeIdx = b;
 
     const remM = this.remainingM;
-    if (remM < 7 && bestDist < 22) {
+    if (this.arrivingBrake || (remM < 7 && bestDist < 22)) {
+      this.arrivingBrake = true;
+      if (v >= ARRIVAL_STOP_SPEED_MS) {
+        return {
+          steer: 0,
+          accel: false,
+          brake: true,
+          arrived: false,
+          info: this.getActiveInfo(),
+        };
+      }
       const finalInfo = this.getActiveInfo();
       const wasTour = this.tourMode;
+      this.arrivingBrake = false;
       this.active = false;
       this.routePoints = null;
       this.clearRibbon();
@@ -852,12 +1107,32 @@ export class RoadNavigator {
       return { steer: 0, accel: false, brake: true, arrived: true, info: finalInfo };
     }
 
+    // 1b. Brief reverse-steer maneuver + replan on wall-lock or corner stall
+    if (this.recoverSec > 0) {
+      this.recoverSec = Math.max(0, this.recoverSec - safeDt);
+      const steerCmd = this.recoverSteer;
+      if (this.recoverSec <= 0) {
+        this.tryReplanInPlace(x, z, headingRad);
+      }
+      return {
+        steer: steerCmd,
+        accel: false,
+        brake: true,
+        arrived: false,
+        info: this.getActiveInfo(),
+      };
+    }
+
+    if (wallLocked) {
+      return this.beginCornerRecovery(x, z, headingRad, safeDt, b);
+    }
+
     // 2. Off-route auto-replan
     if (bestDist > 16) {
-      this.offRouteSec += dt;
+      this.offRouteSec += safeDt;
       if (this.offRouteSec > 1.2 && this.cachedTerrain && this.cachedRoads.length > 0) {
         this.offRouteSec = 0;
-        const replan = this.planRoute(
+        const replan = this.planRouteInternal(
           this.cachedRoads,
           x,
           z,
@@ -866,7 +1141,8 @@ export class RoadNavigator {
           this.targetZ,
           this.activeLabel,
           this.cachedTerrain,
-          { keepTourState: true },
+          { keepTourState: true, isWater: this.cachedIsWater ?? undefined },
+          true,
         );
         if (replan.status !== 'ready') {
           return { steer: 0, accel: false, brake: true, arrived: false, info: null };
@@ -957,6 +1233,13 @@ export class RoadNavigator {
     if (pass) want = Math.max(want, 2.4);
 
     // 7. Ground-measured stuck recovery (never triggers while paused cleanly at a red light)
+    if (
+      this.lastRecoveryPos &&
+      Math.hypot(x - this.lastRecoveryPos[0], z - this.lastRecoveryPos[1]) > 8.0
+    ) {
+      this.recoverAttempts = 0;
+      this.lastRecoveryPos = null;
+    }
     if (waitingAtSignal) {
       this.stuckSec = 0;
       this.lastAnchor = [x, z];
@@ -964,19 +1247,15 @@ export class RoadNavigator {
       this.lastAnchor = [x, z];
       this.stuckSec = 0;
     } else {
-      this.stuckSec += dt;
+      this.stuckSec += safeDt;
     }
-    if (this.stuckSec > 3.2) {
-      this.lastAnchor = null;
-      this.waitSec = 0;
-      this.passSide = 0;
-      this.ghostSec = 2.6;
-      this.stuckSec = 0;
+    if (!waitingAtSignal && this.stuckSec > STUCK_RECOVER_THRESHOLD_SEC) {
+      return this.beginCornerRecovery(x, z, headingRad, 0, b);
     }
-    this.ghostSec = Math.max(0, this.ghostSec - dt);
+    this.ghostSec = Math.max(0, this.ghostSec - safeDt);
     if (this.ghostSec > 0 && !waitingAtSignal) {
       want = 3.0;
-      this.pullOffset *= 1 - Math.min(1, dt * 3);
+      this.pullOffset *= 1 - Math.min(1, safeDt * 3);
     }
 
     return {
@@ -1100,5 +1379,6 @@ export class RoadNavigator {
     this.cancel();
     this.cachedRoads = [];
     this.cachedTerrain = null;
+    this.cachedIsWater = null;
   }
 }

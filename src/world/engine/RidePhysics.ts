@@ -109,6 +109,8 @@ export interface RideStepResult {
   blockNx: number;
   /** Outward contact normal Z while wall-locked, else 0. */
   blockNz: number;
+  /** True on the single step frame immediately following a triggered bunny-hop. */
+  justHopped?: boolean;
 }
 
 export interface RidePhysicsInit {
@@ -122,6 +124,7 @@ export interface RidePhysicsInit {
 const RIDER_RADIUS_M = 0.72;
 const DEFAULT_BOUNDS_MARGIN_M = 120;
 const MAX_STEP_DT_SEC = 0.1;
+const HOP_COOLDOWN_SEC = 0.25;
 
 // Cruise + steering grace window & gentle progressive touch steering
 const CRUISE_MANUAL_COOLDOWN_SEC = 1.25; // Hold manually steered heading before autopilot resumes
@@ -161,6 +164,8 @@ export class RidePhysics {
   private steerAngle = 0;
   private hopY = 0;
   private hopVel = 0;
+  private hopCooldownSec = 0;
+  private pendingHopEvent = false;
   private isEbike: boolean;
   private isCruising: boolean;
   private potholeJolt = 0;
@@ -273,11 +278,13 @@ export class RidePhysics {
   }
 
   /**
-   * Triggers a BIXI bunny-hop when grounded. Returns false if already airborne.
+   * Triggers a BIXI bunny-hop when grounded and off cooldown.
+   * Returns false if already airborne or within the 0.25 s post-landing cooldown.
    */
   triggerHop(): boolean {
-    if (this.hopY > 0.01) return false;
+    if (this.hopY > 0.01 || this.hopVel > 0 || this.hopCooldownSec > 0) return false;
     this.hopVel = 3.2;
+    this.pendingHopEvent = true;
     return true;
   }
 
@@ -315,6 +322,8 @@ export class RidePhysics {
     this.grazeTurnSign = 1;
     this.reverseWalkActive = false;
     this.reverseSpeedMs = 0;
+    this.hopCooldownSec = 0;
+    this.pendingHopEvent = false;
   }
 
   private applyClampedPosition(
@@ -340,6 +349,8 @@ export class RidePhysics {
       ? Math.max(0, Math.min(MAX_STEP_DT_SEC, params.dt))
       : 0;
     const grade = Number.isFinite(params.grade) ? params.grade : 0;
+    const justHopped = this.pendingHopEvent;
+    this.pendingHopEvent = false;
     const accelPressed = Boolean(params.accel) || this.touchInput.pedal;
     const brakePressed = Boolean(params.brake) || this.touchInput.brake;
     const sprintPressed = Boolean(params.sprint);
@@ -523,12 +534,14 @@ export class RidePhysics {
       const maxSteer = 0.48 / (1 + this.speedMs * 0.075);
 
       if (this.isCruising) {
-        const cruiseTarget = onF1Track ? 10.5 : this.isEbike ? 6.6 : 5.2;
+        const baseCruiseTarget = onF1Track ? 10.5 : this.isEbike ? 6.6 : 5.2;
+        const gradeScale = Math.max(0.55, Math.min(1.35, 1 - grade * 2.2));
+        const cruiseTarget = baseCruiseTarget * gradeScale;
         if (accelPressed) {
           // Allow W / Pedal to boost above Cruise target without cancelling Cruise
           const pedalPower = onF1Track ? 11.5 : this.isEbike ? 8.0 : sprintPressed ? 6.8 : 5.2;
-          const gravityAccel = -grade * 8.0;
-          const drag = 0.24 * this.speedMs + 0.014 * this.speedMs * this.speedMs;
+          const gravityAccel = -grade * 14.0;
+          const drag = 0.15 * this.speedMs + 0.014 * this.speedMs * this.speedMs;
           this.speedMs += (pedalPower + gravityAccel - drag * 0.5) * dt;
           const downhillBonus = Math.max(0, -grade * 4.5);
           this.speedMs = Math.max(0, Math.min(maxSpeed + downhillBonus, this.speedMs));
@@ -562,8 +575,8 @@ export class RidePhysics {
         this.steerAngle += (steerTarget - this.steerAngle) * Math.min(1, dt * steerSlew);
       } else {
         const pedalPower = onF1Track ? 11.5 : this.isEbike ? 8.0 : sprintPressed ? 6.8 : 5.2;
-        const gravityAccel = -grade * 8.0;
-        const drag = 0.24 * this.speedMs + 0.014 * this.speedMs * this.speedMs;
+        const gravityAccel = -grade * 14.0;
+        const drag = 0.15 * this.speedMs + 0.014 * this.speedMs * this.speedMs;
 
         if (accelPressed) {
           this.speedMs += (pedalPower + gravityAccel - drag * 0.5) * dt;
@@ -662,12 +675,17 @@ export class RidePhysics {
       }
     }
 
-    if (this.hopY > 0 || this.hopVel > 0) {
-      this.hopY += this.hopVel * dt;
-      this.hopVel -= 14.5 * dt;
-      if (this.hopY < 0) {
-        this.hopY = 0;
-        this.hopVel = 0;
+    if (dt > 0) {
+      if (this.hopY > 0 || this.hopVel > 0) {
+        this.hopY += this.hopVel * dt;
+        this.hopVel -= 14.5 * dt;
+        if (this.hopY <= 0) {
+          this.hopY = 0;
+          this.hopVel = 0;
+          this.hopCooldownSec = HOP_COOLDOWN_SEC;
+        }
+      } else if (this.hopCooldownSec > 0) {
+        this.hopCooldownSec = Math.max(0, this.hopCooldownSec - dt);
       }
     }
 
@@ -712,6 +730,7 @@ export class RidePhysics {
       wallLocked,
       blockNx: wallLocked ? this.blockNx : 0,
       blockNz: wallLocked ? this.blockNz : 0,
+      justHopped,
     };
   }
 

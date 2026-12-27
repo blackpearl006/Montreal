@@ -3,7 +3,11 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CityPropsManager, findUpcomingBusStop, type BusStopEntry } from '../cityProps';
 import type { RoadSegmentIndex } from '../chunkBuilder';
+import type { BuildingCollider } from '../collision';
+import { RidePhysics } from '../engine/RidePhysics';
+import { RoadNavigator } from '../engine/RoadNavigator';
 import type { TerrainSampler } from '../terrain';
+import type { NeighborhoodSpot } from '../types';
 import {
   computeLaneOffset,
   computeTurnSetback,
@@ -545,6 +549,292 @@ describe('RoadGraph', () => {
       }
       expect(dwellObservedSec).toBeGreaterThanOrEqual(7.9);
       mgr.dispose();
+    });
+  });
+
+  describe('RoadNavigator Auto-Ride recovery, arrival braking & water-safe approach', () => {
+    const flatNavTerrain = { getHeight: () => 12 };
+    const cornerRoads: RoadSegmentLike[] = [
+      { x1: 0, z1: 0, x2: 120, z2: 0, name: 'Rue Sainte-Catherine', kind: 2, widthM: 10 },
+      { x1: 120, z1: 0, x2: 120, z2: 120, name: 'Rue Peel', kind: 2, widthM: 10 },
+    ];
+
+    it('triggers a brief reverse-steer maneuver and replans on wallLocked or stuck > 1.5s', () => {
+      const nav = new RoadNavigator();
+      const plan = nav.planRoute(
+        cornerRoads,
+        10,
+        2,
+        Math.PI / 2,
+        118,
+        105,
+        'Square Dorchester',
+        flatNavTerrain,
+      );
+      expect(plan.status).toBe('ready');
+
+      // 1) wallLocked passed via step options triggers immediate reverse-steer maneuver (brake:true + non-zero steer)
+      const firstRec = nav.step(
+        0.05,
+        { x: 115, z: 3, headingRad: Math.PI / 2, speedMs: 0 },
+        [],
+        null,
+        { wallLocked: true },
+      );
+      expect(firstRec.brake).toBe(true);
+      expect(firstRec.accel).toBe(false);
+      expect(Math.abs(firstRec.steer)).toBeGreaterThan(0.5);
+      expect(firstRec.arrived).toBe(false);
+
+      // Holds reverse-steer maneuver through ~0.75s, then replans and resumes forward driving
+      for (let i = 0; i < 14; i++) {
+        const r = nav.step(
+          0.05,
+          { x: 113 - i * 0.05, z: 2.5, headingRad: Math.PI / 2 + 0.15, speedMs: 0 },
+          [],
+          null,
+        );
+        expect(r.brake).toBe(true);
+        expect(r.accel).toBe(false);
+      }
+
+      // After recovery completes + replans, navigator resumes accelerating along the replanned route
+      const afterReplan = nav.step(
+        0.05,
+        { x: 112, z: 2.5, headingRad: Math.PI / 2, speedMs: 0.5 },
+        [],
+        null,
+      );
+      expect(afterReplan.accel).toBe(true);
+      expect(afterReplan.brake).toBe(false);
+      expect(nav.isActive).toBe(true);
+
+      // 2) Integrated RidePhysics + RoadNavigator wall-lock test: backs clear of corner wall & resumes moving
+      const cornerWall: BuildingCollider = {
+        minX: 110,
+        maxX: 120,
+        minZ: 5,
+        maxZ: 15,
+        flat: [110, 5, 120, 5, 120, 15, 110, 15],
+      };
+      const ride = new RidePhysics({ x: 114, z: 2.8, headingDeg: 180 });
+      // Drive head-on into cornerWall north face at z = 5 until wallLocked
+      let locked = false;
+      for (let i = 0; i < 40; i++) {
+        const s = ride.step({ dt: 0.05, grade: 0, accel: true, buildings: [cornerWall] });
+        if (s.wallLocked) {
+          locked = true;
+          break;
+        }
+      }
+      expect(locked).toBe(true);
+      const lockedZ = ride.getState().z;
+
+      // Let RoadNavigator + RidePhysics run recovery together (passing wallLocked via state)
+      let prevWallLocked = true;
+      for (let i = 0; i < 20; i++) {
+        const st = ride.getState();
+        const navCmd = nav.step(
+          0.05,
+          { ...st, wallLocked: prevWallLocked },
+          [],
+          null,
+          { wallLocked: prevWallLocked },
+        );
+        const stepRes = ride.step({
+          dt: 0.05,
+          grade: 0,
+          accel: navCmd.accel,
+          brake: navCmd.brake,
+          manualSteer: -navCmd.steer,
+          buildings: [cornerWall],
+        });
+        prevWallLocked = stepRes.wallLocked;
+      }
+      // Rider backed north (-Z) away from the wall at z=5 and is no longer wall-locked
+      expect(ride.getState().z).toBeLessThan(lockedZ - 0.3);
+      expect(prevWallLocked).toBe(false);
+
+      // 3) Stationary stall > 1.5s (without wallLocked, not at red light) also triggers reverse-steer recovery
+      const stuckNav = new RoadNavigator();
+      stuckNav.planRoute(cornerRoads, 10, 2, Math.PI / 2, 118, 105, 'Stuck Test', flatNavTerrain);
+      let triggeredRecovery = false;
+      for (let i = 0; i < 36; i++) {
+        const r = stuckNav.step(0.05, { x: 40, z: 2, headingRad: Math.PI / 2, speedMs: 0 }, []);
+        if (r.brake && !r.accel && Math.abs(r.steer) > 0.5) {
+          triggeredRecovery = true;
+          break;
+        }
+      }
+      expect(triggeredRecovery).toBe(true);
+
+      // Red-light pause never falsely triggers stuck reverse-steer recovery
+      const sigNav = new RoadNavigator();
+      sigNav.planRoute(cornerRoads, 10, 2, Math.PI / 2, 118, 105, 'Signal Test', flatNavTerrain);
+      for (let i = 0; i < 50; i++) {
+        const r = sigNav.step(
+          0.05,
+          { x: 40, z: 2, headingRad: Math.PI / 2, speedMs: 0 },
+          [],
+          () => true,
+        );
+        expect(r.accel).toBe(false);
+        expect(r.brake).toBe(false);
+      }
+
+      nav.dispose();
+      stuckNav.dispose();
+      sigNav.dispose();
+    });
+
+    it('holds brake:true on arrival until speedMs drops below 0.3 m/s', () => {
+      const nav = new RoadNavigator();
+      const roads: RoadSegmentLike[] = [
+        { x1: 0, z1: 0, x2: 100, z2: 0, name: 'Rue Saint-Paul', kind: 2, widthM: 10 },
+      ];
+      const plan = nav.planRoute(roads, 0, 2, Math.PI / 2, 95, 2, 'Old Montreal', flatNavTerrain);
+      expect(plan.status).toBe('ready');
+
+      // Advance close to destination while moving at 4.2 m/s -> holds brake, stays active, not yet arrived
+      const ride = new RidePhysics({ x: 92, z: 2, headingDeg: 90, isCruising: true });
+      // Prime routeIdx near destination first
+      for (let x = 20; x <= 90; x += 10) {
+        nav.step(0.05, { x, z: 2, headingRad: Math.PI / 2, speedMs: 4.5 }, []);
+      }
+
+      let brakingFrames = 0;
+      let arrivedFrame = -1;
+      for (let i = 0; i < 40; i++) {
+        const st = ride.getState();
+        const cmd = nav.step(0.05, st, []);
+        if (cmd.brake && !cmd.arrived) {
+          brakingFrames++;
+          expect(cmd.accel).toBe(false);
+          expect(nav.isActive).toBe(true);
+          expect(st.speedMs).toBeGreaterThanOrEqual(0.3);
+        }
+        ride.step({
+          dt: 0.05,
+          grade: 0,
+          accel: cmd.accel,
+          brake: cmd.brake,
+          manualSteer: -cmd.steer,
+        });
+        if (cmd.arrived) {
+          arrivedFrame = i;
+          expect(cmd.brake).toBe(true);
+          expect(st.speedMs).toBeLessThan(0.3);
+          expect(nav.isActive).toBe(false);
+          break;
+        }
+      }
+
+      expect(brakingFrames).toBeGreaterThanOrEqual(5);
+      expect(arrivedFrame).toBeGreaterThan(0);
+      expect(ride.getState().speedMs).toBeLessThan(0.3);
+      nav.dispose();
+    });
+
+    it('guards approach teleports away from water and stops repeated approach-needed tour skip loops', () => {
+      const nav = new RoadNavigator();
+      // Target at (0, 0) on dry land; rider coming from East (1500, 0) across St. Lawrence water (x > 30)
+      const riverWater = (x: number, _z: number) => x > 30;
+      const plan = nav.planRoute(
+        [],
+        1500,
+        0,
+        -Math.PI / 2,
+        0,
+        0,
+        'Old Port',
+        { getHeight: () => 12, isWater: riverWater },
+      );
+      expect(plan.status).toBe('approach-needed');
+      if (plan.status === 'approach-needed') {
+        expect(riverWater(plan.approachX, plan.approachZ)).toBe(false);
+        expect(Number.isFinite(plan.approachHeadingDeg)).toBe(true);
+      }
+
+      // Explicit isWater option overrides and guards Lachine Canal strip (|z| < 40)
+      const canalWater = (_x: number, z: number) => Math.abs(z) < 40;
+      const planCanal = nav.planRoute(
+        [],
+        1200,
+        0,
+        -Math.PI / 2,
+        0,
+        0,
+        'Lachine Canal',
+        flatNavTerrain,
+        { isWater: canalWater },
+      );
+      expect(planCanal.status).toBe('approach-needed');
+      if (planCanal.status === 'approach-needed') {
+        expect(canalWater(planCanal.approachX, planCanal.approachZ)).toBe(false);
+      }
+
+      // Auto-Ride tour stops cleanly instead of looping infinitely when every stop returns approach-needed
+      const fakeSpots: NeighborhoodSpot[] = [
+        {
+          id: 'mount-royal',
+          nameEn: 'Mount Royal',
+          nameFr: 'Mont-Royal',
+          shortEn: 'Mount Royal',
+          shortFr: 'Mont-Royal',
+          x: -1200,
+          z: -200,
+          headingDeg: 0,
+        },
+        {
+          id: 'desjardins',
+          nameEn: 'Desjardins',
+          nameFr: 'Desjardins',
+          shortEn: 'Desjardins',
+          shortFr: 'Desjardins',
+          x: 400,
+          z: -200,
+          headingDeg: 0,
+        },
+        {
+          id: 'mcgill',
+          nameEn: 'McGill',
+          nameFr: 'McGill',
+          shortEn: 'McGill',
+          shortFr: 'McGill',
+          x: -600,
+          z: 100,
+          headingDeg: 0,
+        },
+        {
+          id: 'plateau',
+          nameEn: 'Plateau',
+          nameFr: 'Plateau',
+          shortEn: 'Plateau',
+          shortFr: 'Plateau',
+          x: 200,
+          z: -2200,
+          headingDeg: 0,
+        },
+      ];
+
+      const startRes = nav.startAutoTour(fakeSpots, [], 0, 0, 0, flatNavTerrain);
+      expect(startRes?.status).toBe('approach-needed');
+
+      let approachCount = 1;
+      let terminated = false;
+      for (let i = 0; i < 10; i++) {
+        const next = nav.advanceTour([], 0, 0, 0, flatNavTerrain);
+        if (next === null) {
+          terminated = true;
+          break;
+        }
+        if (next.status === 'approach-needed') approachCount++;
+      }
+
+      expect(terminated).toBe(true);
+      expect(approachCount).toBeLessThanOrEqual(3);
+      expect(nav.isTourActive).toBe(false);
+      nav.dispose();
     });
   });
 });
