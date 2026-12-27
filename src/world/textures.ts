@@ -1,4 +1,22 @@
 import * as THREE from 'three';
+import {
+  CHUNK_WALL_STYLES,
+  FACADE_UNIFORMS,
+  applyMontrealFacadeShader,
+  createLod2FacadeMaterial,
+  createMontrealFacadeMaterial,
+  updateFacadeMood,
+  type FacadeMoodInput,
+} from './facades';
+
+export {
+  FACADE_UNIFORMS,
+  applyMontrealFacadeShader,
+  createLod2FacadeMaterial,
+  createMontrealFacadeMaterial,
+  updateFacadeMood,
+  type FacadeMoodInput,
+};
 
 export const ROOF_PALETTE = [0x9e8c82, 0xb8b3aa, 0x8ea0b2, 0xc7c1b8, 0x86746b, 0x67727e] as const;
 
@@ -241,258 +259,6 @@ export interface ArchitecturalMaterialSet {
   dispose: () => void;
 }
 
-function createFacadeTexture(
-  kind: 'brick' | 'greystone' | 'glass' | 'stucco' | 'brownstone' | 'charcoal',
-  nightGlow: boolean,
-): THREE.CanvasTexture {
-  const size = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-
-  let seed =
-    kind === 'brick' ? 11 : kind === 'greystone' ? 23 : kind === 'glass' ? 37 : kind === 'stucco' ? 53 : kind === 'brownstone' ? 71 : 89;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-
-  if (kind === 'brick' || kind === 'brownstone') {
-    const baseR = kind === 'brick' ? 186 : 148;
-    const baseG = kind === 'brick' ? 112 : 96;
-    const baseB = kind === 'brick' ? 88 : 82;
-    ctx.fillStyle = `rgb(${baseR},${baseG},${baseB})`;
-    ctx.fillRect(0, 0, size, size);
-
-    for (let y = 0; y < size; y += 12) {
-      for (let x = (y % 24 === 0 ? 0 : -14); x < size; x += 28) {
-        const d = Math.floor((rand() - 0.5) * 20);
-        ctx.fillStyle = `rgb(${baseR + d},${baseG + Math.floor(d * 0.65)},${baseB + Math.floor(d * 0.55)})`;
-        ctx.fillRect(x + 1, y + 1, 26, 10);
-      }
-      ctx.fillStyle = 'rgba(235, 224, 210, 0.22)';
-      ctx.fillRect(0, y, size, 1.5);
-    }
-
-    const cols = 4;
-    const rows = 3;
-    const cw = size / cols;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      ctx.fillStyle = '#ddd4c6';
-      ctx.fillRect(0, r * rh + 6, size, 7);
-      ctx.fillStyle = 'rgba(0,0,0,0.16)';
-      ctx.fillRect(0, r * rh + 13, size, 4);
-      for (let c = 0; c < cols; c++) {
-        const wx = c * cw + 28;
-        const wy = r * rh + 32;
-        const ww = cw - 56;
-        const wh = rh - 62;
-        ctx.fillStyle = '#e5ded1';
-        ctx.fillRect(wx - 6, wy - 7, ww + 12, 7);
-        ctx.fillRect(wx - 6, wy + wh, ww + 12, 6);
-        ctx.fillStyle = '#f2efe9';
-        ctx.fillRect(wx - 4, wy - 2, ww + 8, wh + 4);
-
-        const lit = nightGlow && rand() > 0.44;
-        ctx.fillStyle = lit ? '#ffd98a' : '#2b3c4f';
-        ctx.fillRect(wx, wy, ww, wh);
-        if (!lit) {
-          const g = ctx.createLinearGradient(wx, wy, wx, wy + wh);
-          g.addColorStop(0, 'rgba(185, 218, 245, 0.28)');
-          g.addColorStop(1, 'rgba(18, 28, 40, 0.22)');
-          ctx.fillStyle = g;
-          ctx.fillRect(wx, wy, ww, wh);
-        }
-        ctx.fillStyle = '#ece9e2';
-        ctx.fillRect(wx, wy + wh * 0.48, ww, 3.5);
-        ctx.fillRect(wx + ww * 0.5 - 1.5, wy, 3, wh);
-
-        // Iconic Montreal wrought-iron balcony railing
-        if ((c + r) % 2 === 0) {
-          const by = wy + wh - 22;
-          ctx.fillStyle = '#1d2228';
-          ctx.fillRect(wx - 12, by, ww + 24, 3);
-          ctx.fillRect(wx - 12, by + 24, ww + 24, 4);
-          for (let bx = wx - 10; bx <= wx + ww + 10; bx += 9) {
-            ctx.fillRect(bx, by, 2, 26);
-          }
-        }
-      }
-    }
-  } else if (kind === 'greystone') {
-    ctx.fillStyle = '#cdc7bd';
-    ctx.fillRect(0, 0, size, size);
-    for (let y = 0; y < size; y += 28) {
-      for (let x = (y % 56 === 0 ? 0 : -24); x < size; x += 56) {
-        const d = Math.floor((rand() - 0.5) * 16);
-        ctx.fillStyle = `rgb(${205 + d},${200 + d},${190 + d})`;
-        ctx.fillRect(x + 1.5, y + 1.5, 53, 25);
-      }
-    }
-    const cols = 4;
-    const rows = 3;
-    const cw = size / cols;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      ctx.fillStyle = '#e6e1d7';
-      ctx.fillRect(0, r * rh + 5, size, 7);
-      ctx.fillStyle = 'rgba(0,0,0,0.12)';
-      ctx.fillRect(0, r * rh + 12, size, 3);
-      for (let c = 0; c < cols; c++) {
-        const wx = c * cw + 28;
-        const wy = r * rh + 30;
-        const ww = cw - 56;
-        const wh = rh - 52;
-        ctx.fillStyle = '#e2ddd3';
-        ctx.fillRect(wx - 6, wy - 6, ww + 12, wh + 12);
-        const lit = nightGlow && rand() > 0.48;
-        ctx.fillStyle = lit ? '#ffe09b' : '#263544';
-        ctx.fillRect(wx, wy, ww, wh);
-        if (!lit) {
-          const g = ctx.createLinearGradient(wx, wy, wx + ww, wy + wh);
-          g.addColorStop(0, 'rgba(190, 222, 248, 0.28)');
-          g.addColorStop(1, 'rgba(20, 30, 42, 0.16)');
-          ctx.fillStyle = g;
-          ctx.fillRect(wx, wy, ww, wh);
-        }
-        ctx.fillStyle = 'rgba(225, 220, 212, 0.75)';
-        ctx.fillRect(wx + ww * 0.5 - 1.5, wy, 3, wh);
-        ctx.fillRect(wx, wy + wh * 0.46, ww, 3);
-      }
-    }
-  } else if (kind === 'glass' || kind === 'charcoal') {
-    const isDarkTower = kind === 'charcoal';
-    ctx.fillStyle = isDarkTower ? '#3c4654' : '#6485a3';
-    ctx.fillRect(0, 0, size, size);
-    const cols = 6;
-    const rows = 4;
-    const cw = size / cols;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      ctx.fillStyle = isDarkTower ? '#2b323d' : '#40566b';
-      ctx.fillRect(0, r * rh, size, 22);
-      ctx.fillStyle = 'rgba(225, 238, 250, 0.32)';
-      ctx.fillRect(0, r * rh + 22, size, 2.5);
-      for (let c = 0; c < cols; c++) {
-        const wx = c * cw + 4;
-        const wy = r * rh + 25;
-        const ww = cw - 8;
-        const wh = rh - 29;
-        const lit = nightGlow && rand() > 0.4;
-        if (lit) {
-          ctx.fillStyle = rand() > 0.35 ? '#ffe3a6' : '#d2ecff';
-          ctx.fillRect(wx, wy, ww, wh);
-        } else {
-          const shade = isDarkTower ? Math.floor(66 + rand() * 28) : Math.floor(118 + rand() * 40);
-          const g = ctx.createLinearGradient(wx, wy, wx, wy + wh);
-          g.addColorStop(0, `rgb(${shade + 10},${shade + 26},${shade + 46})`);
-          g.addColorStop(1, `rgb(${shade - 20},${shade - 4},${shade + 16})`);
-          ctx.fillStyle = g;
-          ctx.fillRect(wx, wy, ww, wh);
-        }
-      }
-    }
-    ctx.fillStyle = isDarkTower ? 'rgba(180,192,208,0.42)' : 'rgba(232,240,248,0.58)';
-    for (let c = 0; c <= cols; c++) {
-      ctx.fillRect(c * cw - 1.5, 0, 3, size);
-    }
-  } else {
-    ctx.fillStyle = '#e2ddd4';
-    ctx.fillRect(0, 0, size, size);
-    const cols = 4;
-    const rows = 3;
-    const cw = size / cols;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      ctx.fillStyle = 'rgba(120, 114, 104, 0.16)';
-      ctx.fillRect(0, r * rh, size, 6);
-      for (let c = 0; c < cols; c++) {
-        const wx = c * cw + 22;
-        const wy = r * rh + 32;
-        const ww = cw - 44;
-        const wh = rh - 56;
-        const lit = nightGlow && rand() > 0.5;
-        ctx.fillStyle = lit ? '#ffdf9a' : '#3d5164';
-        ctx.fillRect(wx, wy, ww, wh);
-        ctx.fillStyle = 'rgba(245, 243, 238, 0.5)';
-        ctx.fillRect(wx - 4, wy + wh - 14, ww + 8, 3);
-      }
-    }
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-/**
- * Ground-floor Montreal retail storefront texture (warm display windows, entry doors, transom glass & lintels!)
- */
-function createStorefrontTexture(nightGlow: boolean): THREE.CanvasTexture {
-  const w = 512;
-  const h = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-
-  // Dark stone/painted wood storefront surround
-  ctx.fillStyle = '#333840';
-  ctx.fillRect(0, 0, w, h);
-
-  // Upper signboard fascia band
-  ctx.fillStyle = '#252a32';
-  ctx.fillRect(0, 0, w, 46);
-  ctx.fillStyle = 'rgba(232, 224, 210, 0.42)';
-  ctx.fillRect(0, 46, w, 5);
-
-  // Two cozy retail shop bays per repeat (12m wide)
-  const bays = [
-    { x: 14, width: 228, interior: nightGlow ? '#ffcf7d' : '#d6c6a8', awning: '#8c2d2d' },
-    { x: 270, width: 228, interior: nightGlow ? '#ffe2a8' : '#c8d2d9', awning: '#265c4b' },
-  ];
-
-  for (const b of bays) {
-    // Storefront glass window
-    const g = ctx.createLinearGradient(b.x, 58, b.x, 224);
-    g.addColorStop(0, nightGlow ? '#ffd88a' : '#7ea2be');
-    g.addColorStop(0.35, b.interior);
-    g.addColorStop(1, nightGlow ? '#d48a42' : '#4a5562');
-    ctx.fillStyle = g;
-    ctx.fillRect(b.x, 58, b.width - 62, 162);
-
-    // Subtle interior warm glow / display silhouette
-    ctx.fillStyle = nightGlow ? 'rgba(255,244,210,0.45)' : 'rgba(255,248,232,0.22)';
-    ctx.fillRect(b.x + 12, 86, b.width - 86, 80);
-
-    // Shop wooden entrance door
-    ctx.fillStyle = '#2c2520';
-    ctx.fillRect(b.x + b.width - 54, 64, 52, 192);
-    ctx.fillStyle = nightGlow ? '#ffe4a8' : '#7b9ab2';
-    ctx.fillRect(b.x + b.width - 44, 76, 32, 114);
-
-    // Crisp slim awning shadow bar right above window
-    ctx.fillStyle = b.awning;
-    ctx.fillRect(b.x - 4, 48, b.width + 8, 16);
-
-    // Low stone kickplate under window
-    ctx.fillStyle = '#484d54';
-    ctx.fillRect(b.x, 220, b.width - 62, 36);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
 function drawAsphaltCanvas(
   ctx: CanvasRenderingContext2D,
   diffImg?: CanvasImageSource,
@@ -625,133 +391,86 @@ function createParkPathTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createRevBikeTexture(): THREE.CanvasTexture {
+function drawRevBikeCanvas(
+  ctx: CanvasRenderingContext2D,
+  diffImg?: CanvasImageSource,
+): void {
+  // Authentic weathered dark Montreal asphalt (#363b41) — replaces glaring mint-green (#339878)
+  ctx.fillStyle = '#363b41';
+  ctx.fillRect(0, 0, 512, 256);
+
+  if (diffImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.76;
+    ctx.drawImage(diffImg, 0, 0, 256, 256);
+    ctx.drawImage(diffImg, 256, 0, 256, 256);
+    ctx.globalAlpha = 0.30;
+    ctx.fillStyle = '#363b41';
+    ctx.fillRect(0, 0, 512, 256);
+    ctx.restore();
+  } else {
+    // Deterministic weathered asphalt aggregate grain across both bands
+    let s = 27182;
+    const rnd = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    for (let i = 0; i < 6400; i++) {
+      const x = Math.floor(rnd() * 512);
+      const y = Math.floor(rnd() * 256);
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.030)' : 'rgba(0,0,0,0.048)';
+      ctx.fillRect(x, y, 1.5, 1.5);
+    }
+  }
+
+  // Left band (px 0..240, U in [0.0, 0.46875]): Weathered dark asphalt with subtle muted REV pine wash
+  // Right band (px 272..512, U in [0.53125, 1.0]): Clean dark weathered asphalt for path caps/bevels
+  ctx.fillStyle = 'rgba(38, 78, 63, 0.22)';
+  ctx.fillRect(14, 0, 212, 256);
+
+  // Subtle cyclist tire-tread darkening in each lane
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
+  ctx.fillRect(50, 0, 26, 256);
+  ctx.fillRect(164, 0, 26, 256);
+
+  // Crisp weathered off-white outer edge lines
+  ctx.fillStyle = 'rgba(242, 245, 248, 0.80)';
+  ctx.fillRect(7, 0, 4.5, 256);
+  ctx.fillRect(228.5, 0, 4.5, 256);
+
+  // Symmetric periodic yellow/off-white bidirectional centre dashes (84px dash, 44px gap)
+  ctx.fillStyle = 'rgba(245, 206, 86, 0.78)';
+  ctx.fillRect(118, 16, 4, 84);
+  ctx.fillRect(118, 144, 4, 84);
+}
+
+function createRevBikeTexture(): { tex: THREE.CanvasTexture; ctx: CanvasRenderingContext2D } {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#339878';
-  ctx.fillRect(0, 0, 512, 256);
-
-  // Subtle aggregate grain across both marked and unmarked teal bands
-  let s = 27182;
-  const rnd = () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-  for (let i = 0; i < 4200; i++) {
-    const x = Math.floor(rnd() * 512);
-    const y = Math.floor(rnd() * 256);
-    ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.032)';
-    ctx.fillRect(x, y, 1.5, 1.5);
-  }
-
-  // Left band (px 0..240, U in [0.0, 0.46875]): Marked emerald-teal REV bikeway
-  // Right band (px 272..512, U in [0.53125, 1.0]): Clean unmarked teal for bikeway caps/bevels
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-  ctx.fillRect(7, 0, 5, 256);
-  ctx.fillRect(228, 0, 5, 256);
-
-  // Symmetric periodic white center dashes (84px dash, 44px gap; exact 128px half-period)
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-  ctx.fillRect(118, 16, 4, 84);
-  ctx.fillRect(118, 144, 4, 84);
+  drawRevBikeCanvas(ctx);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  return tex;
+  return { tex, ctx };
 }
 
 export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
-  const kinds = ['brick', 'greystone', 'glass', 'stucco', 'brownstone', 'charcoal'] as const;
-  const dayTextures = kinds.map((k) => createFacadeTexture(k, false));
-  let nightTextures: THREE.CanvasTexture[] | null = null;
-  const storeDayTex = createStorefrontTexture(false);
-  let storeNightTex: THREE.CanvasTexture | null = null;
   const { tex: roadTex, ctx: roadCtx } = createAsphaltTexture();
   const parkPathTex = createParkPathTexture();
-  const revTex = createRevBikeTexture();
+  const { tex: revTex, ctx: revCtx } = createRevBikeTexture();
 
-  const ensureNightTextures = () => {
-    if (!nightTextures) nightTextures = kinds.map((k) => createFacadeTexture(k, true));
-    return nightTextures;
-  };
-  const ensureStoreNightTex = () => {
-    if (!storeNightTex) storeNightTex = createStorefrontTexture(true);
-    return storeNightTex;
-  };
+  // 6 authentic Montreal procedural + 2K CC0 PBR interior-mapping facade materials
+  const wallMaterials = CHUNK_WALL_STYLES.map((style) =>
+    createMontrealFacadeMaterial(style.id, { vertexColors: true }),
+  );
 
-  // Note: Three.js r176 applies `scene.environmentIntensity` directly whenever `scene.environment`
-  // is set (and `material.envMap === null`), so specular vs matte separation relies on calibrated
-  // `roughness` and `metalness`: crisp reflective curtain-wall glass (2) & F1/office charcoal (5)
-  // vs warm matte brick/greystone/stucco/brownstone masonry (0, 1, 3, 4).
-  // Lightweight world-space parallax interior room-depth shader on building walls
-  const facadeInteriorUniforms = {
-    uInteriorGlow: { value: 0.0 },
-  };
-  const wallMaterials = dayTextures.map((tex, idx) => {
-    const m = new THREE.MeshStandardMaterial({
-      map: tex,
-      vertexColors: true, // Enables real Overture facade_color & per-building architectural tinting!
-      roughness: idx === 2 ? 0.10 : idx === 5 ? 0.16 : 0.90,
-      metalness: idx === 2 ? 0.34 : idx === 5 ? 0.24 : 0.0,
-      envMapIntensity: idx === 2 || idx === 5 ? 1.55 : 0.52,
-    });
-    m.customProgramCacheKey = () => `mtl-facade-interior-v3-${idx}`;
-    m.onBeforeCompile = (shader) => {
-      shader.uniforms.uInteriorGlow = facadeInteriorUniforms.uInteriorGlow;
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vFacWorld;\nvarying vec3 vFacNorm;')
-        .replace(
-          '#include <worldpos_vertex>',
-          '#include <worldpos_vertex>\nvFacWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFacNorm = normalize(mat3(modelMatrix) * normal);',
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-uniform float uInteriorGlow;
-varying vec3 vFacWorld;
-varying vec3 vFacNorm;
-float facHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`,
-        )
-        .replace(
-          '#include <emissivemap_fragment>',
-          `#include <emissivemap_fragment>
-if (abs(vFacNorm.y) < 0.35 && uInteriorGlow > 0.01) {
-  vec2 horiz = abs(vFacNorm.x) > abs(vFacNorm.z) ? vFacWorld.zy : vFacWorld.xy;
-  // Subtle room-by-room depth parallax shift using view vector
-  vec3 viewDirW = normalize(cameraPosition - vFacWorld);
-  vec2 cell = floor(horiz * vec2(0.28, 0.27));
-  vec2 f = fract(horiz * vec2(0.28, 0.27));
-  float roomSeed = facHash(cell);
-  // Window opening mask with recessed lintel/blinds shading
-  float inWin = step(0.18, f.x) * step(f.x, 0.82) * step(0.22, f.y) * step(f.y, 0.84);
-  float blind = step(roomSeed * 0.65 + 0.25, f.y);
-  float parallaxShift = clamp((viewDirW.y * 0.28 + 0.12), -0.35, 0.35);
-  float ceiling = smoothstep(0.68 + parallaxShift * 0.25, 0.84, f.y);
-  // Warm amber apartments/offices vs cool monitor/blue office rooms
-  float isLit = step(0.42, roomSeed);
-  vec3 warmRoom = mix(vec3(0.95, 0.66, 0.34), vec3(1.0, 0.84, 0.56), ceiling);
-  vec3 coolOffice = vec3(0.62, 0.78, 0.96);
-  vec3 roomCol = roomSeed > 0.82 ? coolOffice : warmRoom;
-  roomCol *= (0.55 + 0.45 * (1.0 - blind * 0.45));
-  totalEmissiveRadiance += roomCol * inWin * isLit * uInteriorGlow * 0.52;
-}`,
-        );
-    };
-    return m;
-  });
-
-  const storefrontMat = new THREE.MeshStandardMaterial({
-    map: storeDayTex,
-    roughness: 0.30,
-    metalness: 0.10,
-    envMapIntensity: 0.95,
-  });
+  // Ground-floor Montreal retail storefronts with 3D raycasted interiors & recessed doorways
+  const storefrontMat = createMontrealFacadeMaterial('storefront', { vertexColors: false });
 
   const roofMaterials = ROOF_PALETTE.map(
     (hex) =>
@@ -954,17 +673,17 @@ if (uRainWet > 0.01) {
     color: 0xfff5d6,
   });
 
-  // Reusable scratch colors & shader-recompile state guards
+  // Reusable scratch colors & disposal guard
   const tmpBase = new THREE.Color();
   const tmpBlend = new THREE.Color();
-  let prevWallNight: boolean | null = null;
-  let prevStoreLit: boolean | null = null;
   let isDisposed = false;
   let latestMood: MoodUpdateOptions = {
     isNight: false,
     isGolden: false,
+    isBlueHour: false,
     snowFactor: 0,
     isRain: false,
+    season: 'summer',
   };
 
   // Track progressive PBR textures & loaders so dispose() frees every loaded GPU texture cleanly
@@ -978,7 +697,7 @@ if (uRainWet > 0.01) {
     const rainActive = Boolean(latestMood.isRain);
     const snowClamped = Math.max(0, Math.min(1, latestMood.snowFactor));
 
-    // Road asphalt: wet rain gleams realistically via roughnessMap * calibrated scalar
+    // Road & REV bikeway asphalt: wet rain gleams realistically via roughnessMap * calibrated scalar
     roadMat.roughness = roadRoughLoaded
       ? rainActive
         ? 0.34
@@ -990,6 +709,18 @@ if (uRainWet > 0.01) {
     if (roadMat.normalMap) {
       const ns = 0.65 * (1 - snowClamped * 0.55);
       roadMat.normalScale.set(ns, ns);
+    }
+    revBikeMat.roughness = roadRoughLoaded
+      ? rainActive
+        ? 0.36
+        : 1.0 - snowClamped * 0.12
+      : rainActive
+        ? 0.30
+        : 0.88 - snowClamped * 0.10;
+    revBikeMat.envMapIntensity = rainActive ? 0.88 : 0.44;
+    if (revBikeMat.normalMap) {
+      const rns = 0.55 * (1 - snowClamped * 0.55);
+      revBikeMat.normalScale.set(rns, rns);
     }
 
     // Crushed-limestone park paths (Mount Royal poussière de roche)
@@ -1036,7 +767,7 @@ if (uRainWet > 0.01) {
 
   // --- Non-blocking progressive real scanned Poly Haven PBR upgrades (0ms procedural fallbacks active on frame 1) ---
 
-  // 1. Road Asphalt: composite real scanned asphalt_diff underneath razor-sharp road markings + nor/rough
+  // 1. Road & REV Bikeway Asphalt: composite real scanned asphalt_diff underneath markings + nor/rough
   pbrDisposables.push(
     loadPbrMaps('asphalt', {
       repeatX: 4,
@@ -1045,20 +776,27 @@ if (uRainWet > 0.01) {
         if (isDisposed || !tex.image) return;
         drawAsphaltCanvas(roadCtx, tex.image as CanvasImageSource);
         roadTex.needsUpdate = true;
+        drawRevBikeCanvas(revCtx, tex.image as CanvasImageSource);
+        revTex.needsUpdate = true;
       },
       onNorLoad: (tex) => {
         if (isDisposed) return;
         roadMat.normalMap = tex;
         roadMat.normalScale.set(0.65, 0.65);
+        revBikeMat.normalMap = tex;
+        revBikeMat.normalScale.set(0.55, 0.55);
         applyPbrWeatherCalibration();
         roadMat.needsUpdate = true;
+        revBikeMat.needsUpdate = true;
       },
       onRoughLoad: (tex) => {
         if (isDisposed) return;
         roadRoughLoaded = true;
         roadMat.roughnessMap = tex;
+        revBikeMat.roughnessMap = tex;
         applyPbrWeatherCalibration();
         roadMat.needsUpdate = true;
+        revBikeMat.needsUpdate = true;
       },
     }),
   );
@@ -1188,61 +926,7 @@ if (uRainWet > 0.01) {
     }),
   );
 
-  // 5. Procedural Building Masonry & Roofs: subtle scanned normal + roughness preserving window facades & snow shaders
-  pbrDisposables.push(
-    loadPbrMaps('brick', {
-      loadDiff: false,
-      repeatX: 3,
-      repeatY: 3,
-      onNorLoad: (tex) => {
-        if (isDisposed) return;
-        // 0: Red Brick, 4: Plateau Brownstone
-        wallMaterials[0].normalMap = tex;
-        wallMaterials[0].normalScale.set(0.38, 0.38);
-        wallMaterials[0].needsUpdate = true;
-        wallMaterials[4].normalMap = tex;
-        wallMaterials[4].normalScale.set(0.36, 0.36);
-        wallMaterials[4].needsUpdate = true;
-      },
-      onRoughLoad: (tex) => {
-        if (isDisposed) return;
-        wallMaterials[0].roughnessMap = tex;
-        wallMaterials[0].roughness = 0.96;
-        wallMaterials[0].needsUpdate = true;
-        wallMaterials[4].roughnessMap = tex;
-        wallMaterials[4].roughness = 0.96;
-        wallMaterials[4].needsUpdate = true;
-      },
-    }),
-  );
-
-  pbrDisposables.push(
-    loadPbrMaps('stone', {
-      loadDiff: false,
-      repeatX: 3,
-      repeatY: 3,
-      onNorLoad: (tex) => {
-        if (isDisposed) return;
-        // 1: Old Montreal Greystone, 3: Warm Cream Limestone
-        wallMaterials[1].normalMap = tex;
-        wallMaterials[1].normalScale.set(0.42, 0.42);
-        wallMaterials[1].needsUpdate = true;
-        wallMaterials[3].normalMap = tex;
-        wallMaterials[3].normalScale.set(0.20, 0.20);
-        wallMaterials[3].needsUpdate = true;
-      },
-      onRoughLoad: (tex) => {
-        if (isDisposed) return;
-        wallMaterials[1].roughnessMap = tex;
-        wallMaterials[1].roughness = 1.0;
-        wallMaterials[1].needsUpdate = true;
-        wallMaterials[3].roughnessMap = tex;
-        wallMaterials[3].roughness = 1.0;
-        wallMaterials[3].needsUpdate = true;
-      },
-    }),
-  );
-
+  // 5. Roofs: 2K CC0 scanned slate normal + roughness (building wall 2K PBR maps are managed in src/world/facades)
   pbrDisposables.push(
     loadPbrMaps('roof_slate', {
       loadDiff: false,
@@ -1296,44 +980,29 @@ if (uRainWet > 0.01) {
     }),
   );
 
-  const updateMood = ({ isNight, isGolden, snowFactor, isRain = false }: MoodUpdateOptions) => {
-    latestMood = { isNight, isGolden, snowFactor, isRain };
+  const updateMood = ({
+    isNight,
+    isGolden,
+    isBlueHour = false,
+    snowFactor,
+    isRain = false,
+    season = 'summer',
+  }: MoodUpdateOptions) => {
+    latestMood = { isNight, isGolden, isBlueHour, snowFactor, isRain, season };
     const rainActive = Boolean(isRain);
     const snowClamped = Math.max(0, Math.min(1, snowFactor));
 
-    const wallNightChanged = prevWallNight !== isNight;
-    prevWallNight = isNight;
-    const nightTexList = isNight ? ensureNightTextures() : null;
-    for (let i = 0; i < wallMaterials.length; i++) {
-      const m = wallMaterials[i];
-      if (wallNightChanged) {
-        m.map = nightTexList ? nightTexList[i] : dayTextures[i];
-        if (nightTexList) {
-          m.emissive.setHex(0x2d261d);
-          m.emissiveMap = nightTexList[i];
-          m.emissiveIntensity = 0.78;
-        } else {
-          m.emissive.setHex(0x000000);
-          m.emissiveMap = null;
-          m.emissiveIntensity = 0;
-        }
-        m.needsUpdate = true;
-      }
-    }
+    // Zero-recompile live uniform update for all Montreal wall, storefront, and LOD2 facade shaders
+    updateFacadeMood({
+      isNight,
+      isGolden,
+      isBlueHour,
+      snowFactor: snowClamped,
+      isRain: rainActive,
+      season,
+    });
 
-    const storeLit = isNight || isGolden || rainActive;
-    const storeLitChanged = prevStoreLit !== storeLit;
-    prevStoreLit = storeLit;
-    const activeStoreTex = storeLit ? ensureStoreNightTex() : storeDayTex;
-    storefrontMat.map = activeStoreTex;
-    storefrontMat.emissive.setHex(isNight ? 0x6b4e24 : isGolden ? 0x3b2a14 : rainActive ? 0x2d2215 : 0x000000);
-    storefrontMat.emissiveMap = storeLit ? activeStoreTex : null;
-    storefrontMat.emissiveIntensity = isNight ? 0.95 : isGolden ? 0.45 : rainActive ? 0.28 : 0;
-    if (storeLitChanged) {
-      storefrontMat.needsUpdate = true;
-    }
-
-    lampBulbMat.color.setHex(isNight || isGolden || rainActive ? 0xffe4a0 : 0xe2e8f0);
+    lampBulbMat.color.setHex(isNight || isGolden || isBlueHour || rainActive ? 0xffe4a0 : 0xe2e8f0);
 
     // Roofs: legacy 6-material array + merged vertex-colored roof material
     tmpBlend.setHex(isNight ? 0x6c7c8f : 0xf0f4f8);
@@ -1349,15 +1018,6 @@ if (uRainWet > 0.01) {
 
     // Road asphalt: wet Montreal rain glints realistically via crisp low roughness + puddles under scene.environment
     roadPuddleUniforms.uRainWet.value = rainActive ? 1.0 : 0.0;
-    facadeInteriorUniforms.uInteriorGlow.value = isNight
-      ? 1.0
-      : latestMood.isBlueHour
-        ? 0.92
-        : isGolden
-          ? 0.48
-          : rainActive
-            ? 0.22
-            : 0.0;
     tmpBase.setHex(isNight ? 0x586274 : rainActive ? 0x7c8694 : isGolden ? 0xffe6cf : 0xffffff);
     tmpBlend.setHex(isNight ? 0x6b7a8c : 0xcfd9e3);
     tmpBase.lerp(tmpBlend, snowClamped * 0.85);
@@ -1369,13 +1029,11 @@ if (uRainWet > 0.01) {
     tmpBase.lerp(tmpBlend, snowClamped * 0.85);
     parkPathMat.color.copy(tmpBase);
 
-    // REV bike lanes
-    tmpBase.setHex(isNight ? 0x698a7e : rainActive ? 0xa8c2b8 : isGolden ? 0xf5eadc : 0xffffff);
-    tmpBlend.setHex(isNight ? 0x7a968e : 0xd2e4df);
+    // REV & Lachine Canal bike lanes (dark weathered asphalt + subtle muted REV green tint)
+    tmpBase.setHex(isNight ? 0x586270 : rainActive ? 0x7c8590 : isGolden ? 0xf6e6d4 : 0xffffff);
+    tmpBlend.setHex(isNight ? 0x6b7a8c : 0xd2dce6);
     tmpBase.lerp(tmpBlend, snowClamped * 0.82);
     revBikeMat.color.copy(tmpBase);
-    revBikeMat.roughness = rainActive ? 0.34 : 0.84;
-    revBikeMat.envMapIntensity = rainActive ? 0.78 : 0.5;
 
     // Sidewalks
     tmpBase.setHex(isNight ? 0x353c47 : rainActive ? 0x969ba1 : isGolden ? 0xdbd1c3 : 0xd0cdc5);
@@ -1395,7 +1053,6 @@ if (uRainWet > 0.01) {
     crosswalkMat.envMapIntensity = rainActive ? 0.85 : 0.55;
 
     // Parks, Mount Royal Woods & Foliage (season-aware!)
-    const season = latestMood.season ?? 'summer';
     const parkBaseHex = isNight
       ? season === 'autumn'
         ? 0x2c2419
@@ -1455,15 +1112,7 @@ if (uRainWet > 0.01) {
       d.dispose();
     }
     pbrDisposables.length = 0;
-    for (const t of [
-      ...dayTextures,
-      ...(nightTextures ?? []),
-      storeDayTex,
-      ...(storeNightTex ? [storeNightTex] : []),
-      roadTex,
-      parkPathTex,
-      revTex,
-    ]) {
+    for (const t of [roadTex, parkPathTex, revTex]) {
       t.dispose();
     }
     for (const m of [
