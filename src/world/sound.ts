@@ -75,14 +75,23 @@ export interface SpeakGreetingOptions {
 }
 
 export const VOICE_PHRASE_BANK: Readonly<Record<VoiceCueKind, readonly string[]>> = {
-  greeting: ['Bonjour!', 'Allô!', 'Bonne balade!', 'Salut!'],
+  greeting: ['Bonjour!', 'Belle journée!', 'Salut!', 'Allô!', 'Bonne balade!'],
   welcome: ['Bienvenue à Montréal!', 'Bonjour Montréal!'],
   cafe: ['Un espresso en terrasse?', 'Un bon café?', 'Un café glacé?'],
   pastry: ['Un croissant chaud?', 'Un bagel frais!'],
   squirrel: ['Regarde cet écureuil!', 'Quel gros écureuil!'],
   culture: ['Magnifique!', 'Vive Montréal!', 'Quelle belle vue!'],
   hill: ['Allez, lâche pas!'],
-  spicy: ['Tasse-toé!', 'Attention là!', 'Hé, doucement!', 'Enweille!'],
+  spicy: [
+    'Watch out, tabarnouche!',
+    "C'est fermé, mon ami!",
+    'Nice bunny-hop!',
+    'Attention au nid-de-poule!',
+    'Tasse-toé!',
+    'Attention là!',
+    'Hé, doucement!',
+    'Enweille!',
+  ],
 };
 
 const VOICE_HIGH_COOLDOWN_MS = 7_500;
@@ -533,7 +542,31 @@ const SQUIRREL_GLOBAL_COOLDOWN_MS = 4_500;
 const CHURCH_CHIME_COOLDOWN_MS = 20_000;
 const BELL_COOLDOWN_MS = 240;
 const POTHOLE_COOLDOWN_MS = 450;
+const HOP_COOLDOWN_MS = 280;
 const TOGGLE_TICK_COOLDOWN_MS = 45;
+
+/**
+ * One-shot user-gesture unlock events attached to `window` (capture + passive).
+ * Includes `touchend`, `pointerup`, and `click` in addition to `pointerdown` because
+ * iOS Safari frequently requires `touchend`/`click` to resume `AudioContext` when
+ * TouchControls calls `e.preventDefault()` on `onPointerDown`.
+ */
+export const GESTURE_UNLOCK_EVENTS = ['pointerdown', 'touchend', 'pointerup', 'click'] as const;
+
+/**
+ * Balanced Montreal urban/chime/nightlife mix levels (exported as single source of truth).
+ */
+export const AUDIO_MIX_LEVELS = {
+  churchChimePrimeGain: 0.045,
+  nightlifeGain: 0.028,
+  trafficLowGain: 0.038,
+  trafficMidGain: 0.022,
+  windGain: 0.042,
+  cobbleGain: 0.032,
+  cafeGain: 0.052,
+  canalGain: 0.046,
+  leafGain: 0.016,
+} as const;
 
 /**
  * Subtle synthesized Web Audio & French Speech engine for riding a BIXI through Montreal:
@@ -583,6 +616,7 @@ export class BikeAudioEngine {
   private lastChurchChimeAt = -Infinity;
   private lastBellAt = -Infinity;
   private lastPotholeAt = -Infinity;
+  private lastHopAt = -Infinity;
   private lastToggleTickAt = -Infinity;
 
   private unlocked = false;
@@ -593,6 +627,8 @@ export class BikeAudioEngine {
   private pendingResume: Promise<void> | null = null;
   private visibilityAttached = false;
   private stateChangeAttached = false;
+  private gestureUnlockAttached = false;
+  private iosSilentPrimed = false;
   private disposed = false;
 
   private readonly voice = new SpeechVoiceController();
@@ -603,19 +639,41 @@ export class BikeAudioEngine {
     }
   };
 
-  private readonly handleCtxStateChange = (): void => {
-    if (this.disposed || this.muted || this.backgrounded || !this.unlocked || !this.ctx) return;
-    if (BikeAudioEngine.isResumableState(this.ctx)) {
-      void this.triggerResume(this.ctx);
+  private readonly handleGestureUnlock = (): void => {
+    if (this.disposed) {
+      this.removeGestureUnlockListeners();
+      return;
+    }
+    this.unlock();
+    if (this.ctx && this.ctx.state === 'running') {
+      this.removeGestureUnlockListeners();
     }
   };
 
-  private triggerResume(ctx: AudioContext): Promise<void> | null {
-    if (this.pendingResume) return this.pendingResume;
+  private readonly handleCtxStateChange = (): void => {
+    if (this.disposed || !this.ctx) return;
+    if (this.ctx.state === 'running') {
+      this.removeGestureUnlockListeners();
+      return;
+    }
+    if (this.muted || this.backgrounded || !this.unlocked) return;
+    if (BikeAudioEngine.isResumableState(this.ctx)) {
+      void this.triggerResume(this.ctx);
+      this.ensureGestureUnlockListeners();
+    }
+  };
+
+  private triggerResume(ctx: AudioContext, force = false): Promise<void> | null {
+    if (!force && this.pendingResume) return this.pendingResume;
     try {
       const p = ctx.resume();
       if (p && typeof p.then === 'function') {
         const tracked = p
+          .then(() => {
+            if (!this.disposed && this.ctx === ctx && ctx.state === 'running') {
+              this.removeGestureUnlockListeners();
+            }
+          })
           .catch(() => {})
           .finally(() => {
             if (this.pendingResume === tracked) {
@@ -635,6 +693,42 @@ export class BikeAudioEngine {
     if (typeof document !== 'undefined') {
       this.backgrounded = Boolean(document.hidden);
     }
+    this.ensureGestureUnlockListeners();
+  }
+
+  private ensureGestureUnlockListeners(): void {
+    if (
+      this.gestureUnlockAttached ||
+      this.disposed ||
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function'
+    ) {
+      return;
+    }
+    for (let i = 0; i < GESTURE_UNLOCK_EVENTS.length; i++) {
+      window.addEventListener(GESTURE_UNLOCK_EVENTS[i], this.handleGestureUnlock, {
+        capture: true,
+        passive: true,
+      });
+    }
+    this.gestureUnlockAttached = true;
+  }
+
+  private removeGestureUnlockListeners(): void {
+    if (
+      !this.gestureUnlockAttached ||
+      typeof window === 'undefined' ||
+      typeof window.removeEventListener !== 'function'
+    ) {
+      this.gestureUnlockAttached = false;
+      return;
+    }
+    for (let i = 0; i < GESTURE_UNLOCK_EVENTS.length; i++) {
+      window.removeEventListener(GESTURE_UNLOCK_EVENTS[i], this.handleGestureUnlock, {
+        capture: true,
+      });
+    }
+    this.gestureUnlockAttached = false;
   }
 
   private static isResumableState(ctx: AudioContext): boolean {
@@ -689,11 +783,31 @@ export class BikeAudioEngine {
         }
       } else {
         this.clearSuspendTimer();
+        if (!this.iosSilentPrimed && typeof this.ctx.createBuffer === 'function') {
+          try {
+            const silentBuf = this.ctx.createBuffer(
+              1,
+              1,
+              Math.max(8000, this.ctx.sampleRate || 22050),
+            );
+            const silentSrc = this.ctx.createBufferSource();
+            silentSrc.buffer = silentBuf;
+            silentSrc.connect(this.masterGain ?? this.ctx.destination);
+            silentSrc.start(0);
+            this.iosSilentPrimed = true;
+          } catch {
+            // Ignore iOS silent prime errors
+          }
+        }
         if (BikeAudioEngine.isResumableState(this.ctx)) {
-          void this.triggerResume(this.ctx);
+          void this.triggerResume(this.ctx, true);
+          this.ensureGestureUnlockListeners();
         }
         if (this.masterGain) {
           this.masterGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.03);
+        }
+        if (this.ctx.state === 'running') {
+          this.removeGestureUnlockListeners();
         }
       }
     } catch {
@@ -1263,13 +1377,20 @@ export class BikeAudioEngine {
   speakGreeting(opts?: SpeakGreetingOptions): boolean;
   speakGreeting(textFr: string, opts?: Omit<SpeakGreetingOptions, 'text'>): boolean;
   speakGreeting(
-    _textOrOpts?: string | SpeakGreetingOptions,
-    _extraOpts?: Omit<SpeakGreetingOptions, 'text'>,
+    textOrOpts?: string | SpeakGreetingOptions,
+    extraOpts?: Omit<SpeakGreetingOptions, 'text'>,
   ): boolean {
-    // Robotic browser Web Speech TTS intentionally silenced in favor of natural Montreal street ambience.
-    // On-screen visual speech bubbles remain active & clean.
-    this.voice.cancel();
-    return false;
+    if (this.disposed || this.muted || this.backgrounded) {
+      return false;
+    }
+    const opts: SpeakGreetingOptions =
+      typeof textOrOpts === 'string'
+        ? { ...(extraOpts ?? {}), text: textOrOpts }
+        : { ...(textOrOpts ?? {}) };
+    if (opts.realMontreal === undefined) {
+      opts.realMontreal = this.realMontreal;
+    }
+    return this.voice.speak(opts);
   }
 
   /**
@@ -1305,12 +1426,12 @@ export class BikeAudioEngine {
     const bedAltitudeFactor = clamp(1 - (altitudeM - 10) / 55, 0, 1);
 
     // Layer 1a: Breeze / tire hum (gentle, balanced street feel)
-    this.windGain.gain.setTargetAtTime(breezeT * 0.042, now, 0.2);
+    this.windGain.gain.setTargetAtTime(breezeT * AUDIO_MIX_LEVELS.windGain, now, 0.2);
     this.windFilter.frequency.setTargetAtTime(240 + breezeT * 480, now, 0.2);
 
     // Layer 1b: Cobblestone rumble
     const cobbleT = params.onCobbles ? clamp((speedKmh - 4) / 20, 0, 1) : 0;
-    this.cobbleGain.gain.setTargetAtTime(cobbleT * 0.032, now, 0.15);
+    this.cobbleGain.gain.setTargetAtTime(cobbleT * AUDIO_MIX_LEVELS.cobbleGain, now, 0.15);
 
     // Layer 2: Intensity-scaled winter snow wind or gentle rain texture (max 0.022)
     const isRaining = params.isRaining ?? params.precip === 'rain';
@@ -1343,7 +1464,7 @@ export class BikeAudioEngine {
     const cafeNightScale = params.isNight ? 0.68 : 1;
     const cafeWeatherScale = isRaining || isSnowing ? 0.35 : 1;
     this.cafeGain.gain.setTargetAtTime(
-      0.052 * cafeProximity * cafeNightScale * cafeWeatherScale * bedAltitudeFactor,
+      AUDIO_MIX_LEVELS.cafeGain * cafeProximity * cafeNightScale * cafeWeatherScale * bedAltitudeFactor,
       now,
       0.35,
     );
@@ -1371,7 +1492,7 @@ export class BikeAudioEngine {
     const snowFactor = clamp(params.snowFactor ?? (isSnowing ? 0.8 : 0), 0, 1);
     const iceAtten = 1 - snowFactor * 0.6;
     const canalSpeedAtten = 1 - clamp((speedKmh - 18) / 25, 0, 0.3);
-    const canalTarget = 0.046 * canalProximity * iceAtten * canalSpeedAtten * bedAltitudeFactor;
+    const canalTarget = AUDIO_MIX_LEVELS.canalGain * canalProximity * iceAtten * canalSpeedAtten * bedAltitudeFactor;
     this.canalGain.gain.setTargetAtTime(canalTarget, now, 0.35);
     this.canalBandpass.frequency.setTargetAtTime(520 + canalProximity * 140, now, 0.4);
 
@@ -1390,30 +1511,30 @@ export class BikeAudioEngine {
     const nightlifeWeatherScale = isRaining || isSnowing ? 0.3 : 1;
     const nightlifeTarget =
       nightlifeProx > 0.1 && nightlifeTimeFactor > 0
-        ? 0.014 * nightlifeProx * nightlifeTimeFactor * nightlifeWeatherScale * bedAltitudeFactor
+        ? AUDIO_MIX_LEVELS.nightlifeGain * nightlifeProx * nightlifeTimeFactor * nightlifeWeatherScale * bedAltitudeFactor
         : 0;
     this.nightlifeGain.gain.setTargetAtTime(nightlifeTarget, now, 0.45);
 
     // Layer 6: Soft leafy park canopy breeze (silent on bare winter snow branches)
     const parkWeight = clamp(params.parkWeight ?? 0, 0, 1);
     const leafScale = (1 - snowFactor) * (isSnowing ? 0 : 1);
-    const leafTarget = 0.016 * parkWeight * breezeT * leafScale * bedAltitudeFactor;
+    const leafTarget = AUDIO_MIX_LEVELS.leafGain * parkWeight * breezeT * leafScale * bedAltitudeFactor;
     this.leafGain.gain.setTargetAtTime(leafTarget, now, 0.35);
 
-    // Layer 6b: Soft distant Montreal urban traffic hum (gentle & balanced — zero harsh droning)
+    // Layer 6b: Soft distant Montreal urban traffic hum (trimmed so birdsong, squirrels, canal & chimes breathe)
     const urbanFactor = clamp(1 - parkWeight * 0.72, 0.2, 1.0);
     const nightTrafficScale = params.isNight ? 0.6 : 1.0;
     const wetTireBoost = isRaining ? 1.25 : 1.0;
     if (this.trafficLowGain) {
       this.trafficLowGain.gain.setTargetAtTime(
-        0.052 * urbanFactor * nightTrafficScale * bedAltitudeFactor,
+        AUDIO_MIX_LEVELS.trafficLowGain * urbanFactor * nightTrafficScale * bedAltitudeFactor,
         now,
         0.45,
       );
     }
     if (this.trafficMidGain) {
       this.trafficMidGain.gain.setTargetAtTime(
-        0.022 * urbanFactor * nightTrafficScale * wetTireBoost * bedAltitudeFactor,
+        AUDIO_MIX_LEVELS.trafficMidGain * urbanFactor * nightTrafficScale * wetTireBoost * bedAltitudeFactor,
         now,
         0.45,
       );
@@ -2024,11 +2145,11 @@ export class BikeAudioEngine {
     lp.connect(panned);
 
     const partials = [
-      { mult: 0.5, gain: 0.016, decay: 2.5 }, // Hum
-      { mult: 1.0, gain: 0.022, decay: 2.1 }, // Prime
-      { mult: 1.2, gain: 0.011, decay: 1.7 }, // Minor 3rd Tierce
-      { mult: 1.5, gain: 0.009, decay: 1.4 }, // Quint
-      { mult: 2.0, gain: 0.007, decay: 1.1 }, // Nominal
+      { mult: 0.5, gain: 0.026, decay: 2.5 }, // Hum
+      { mult: 1.0, gain: AUDIO_MIX_LEVELS.churchChimePrimeGain, decay: 2.1 }, // Prime
+      { mult: 1.2, gain: 0.018, decay: 1.7 }, // Minor 3rd Tierce
+      { mult: 1.5, gain: 0.014, decay: 1.4 }, // Quint
+      { mult: 2.0, gain: 0.011, decay: 1.1 }, // Nominal
     ];
 
     const tolls = [
@@ -2279,6 +2400,100 @@ export class BikeAudioEngine {
   }
 
   /**
+   * Crisp procedural BIXI bicycle bunny-hop SFX: subtle spring/fork rebound pop + tire lift puff
+   * followed by a soft rubber landing thud (~440ms matching RidePhysics hop hangtime).
+   * Strictly gated by mute/background/running state so bunny-hopping potholes feels tactile
+   * even on iOS Safari where `navigator.vibrate` is a no-op.
+   */
+  playHop(): boolean {
+    const ctx = this.getRunningCtx();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return false;
+
+    const nowMs = getMonotonicNowMs();
+    if (nowMs - this.lastHopAt < HOP_COOLDOWN_MS) return false;
+    this.lastHopAt = nowMs;
+
+    const now = ctx.currentTime;
+
+    // 1. Takeoff: crisp bicycle spring / fork rebound pop (upward pitch sweep)
+    const springOsc = ctx.createOscillator();
+    const springLp = ctx.createBiquadFilter();
+    const springGain = ctx.createGain();
+    springOsc.type = 'triangle';
+    springOsc.frequency.setValueAtTime(148, now);
+    springOsc.frequency.exponentialRampToValueAtTime(315, now + 0.055);
+    springLp.type = 'lowpass';
+    springLp.frequency.setValueAtTime(920, now);
+    springLp.Q.value = 0.9;
+    springGain.gain.setValueAtTime(0.0001, now);
+    springGain.gain.exponentialRampToValueAtTime(0.065, now + 0.004);
+    springGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.078);
+    springOsc.connect(springLp);
+    springLp.connect(springGain);
+    springGain.connect(out);
+    springOsc.start(now);
+    springOsc.stop(now + 0.09);
+
+    // 2. Takeoff: subtle rubber tire release snap reusing shared whiteNoiseBuffer
+    if (this.whiteNoiseBuffer) {
+      const popSrc = ctx.createBufferSource();
+      popSrc.buffer = this.whiteNoiseBuffer;
+      const popBp = ctx.createBiquadFilter();
+      popBp.type = 'bandpass';
+      popBp.frequency.setValueAtTime(1150, now);
+      popBp.Q.value = 2.0;
+      const popGain = ctx.createGain();
+      popGain.gain.setValueAtTime(0.0001, now);
+      popGain.gain.exponentialRampToValueAtTime(0.032, now + 0.0025);
+      popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
+      popSrc.connect(popBp);
+      popBp.connect(popGain);
+      popGain.connect(out);
+      popSrc.start(now, Math.random() * 0.35, 0.044);
+    }
+
+    // 3. Landing (~440ms hangtime): soft cushioned rubber tire thud
+    const tLand = now + 0.44;
+    const landOsc = ctx.createOscillator();
+    const landLp = ctx.createBiquadFilter();
+    const landGain = ctx.createGain();
+    landOsc.type = 'sine';
+    landOsc.frequency.setValueAtTime(106, tLand);
+    landOsc.frequency.exponentialRampToValueAtTime(44, tLand + 0.075);
+    landLp.type = 'lowpass';
+    landLp.frequency.setValueAtTime(220, tLand);
+    landLp.Q.value = 0.8;
+    landGain.gain.setValueAtTime(0.0001, tLand);
+    landGain.gain.exponentialRampToValueAtTime(0.052, tLand + 0.004);
+    landGain.gain.exponentialRampToValueAtTime(0.0001, tLand + 0.088);
+    landOsc.connect(landLp);
+    landLp.connect(landGain);
+    landGain.connect(out);
+    landOsc.start(tLand);
+    landOsc.stop(tLand + 0.1);
+
+    if (this.whiteNoiseBuffer) {
+      const landSrc = ctx.createBufferSource();
+      landSrc.buffer = this.whiteNoiseBuffer;
+      const landNoiseLp = ctx.createBiquadFilter();
+      landNoiseLp.type = 'lowpass';
+      landNoiseLp.frequency.setValueAtTime(320, tLand);
+      landNoiseLp.Q.value = 0.7;
+      const landNoiseGain = ctx.createGain();
+      landNoiseGain.gain.setValueAtTime(0.0001, tLand);
+      landNoiseGain.gain.exponentialRampToValueAtTime(0.018, tLand + 0.003);
+      landNoiseGain.gain.exponentialRampToValueAtTime(0.0001, tLand + 0.032);
+      landSrc.connect(landNoiseLp);
+      landNoiseLp.connect(landNoiseGain);
+      landNoiseGain.connect(out);
+      landSrc.start(tLand, Math.random() * 0.35, 0.038);
+    }
+
+    return true;
+  }
+
+  /**
    * Metallic suspension thump when hitting a Montreal pothole ("nid-de-poule")!
    * Distinct from soft rubber wall bumps via metallic frame ping + 450ms cooldown.
    */
@@ -2410,6 +2625,7 @@ export class BikeAudioEngine {
     this.disposed = true;
     this.unlocked = false;
     this.clearSuspendTimer();
+    this.removeGestureUnlockListeners();
     this.voice.dispose();
 
     if (this.visibilityAttached && typeof document !== 'undefined') {
