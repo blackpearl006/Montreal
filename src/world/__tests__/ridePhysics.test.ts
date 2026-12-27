@@ -59,10 +59,57 @@ describe('RidePhysics', () => {
       expect(downhill.speedMs).toBeGreaterThan(6.7);
       expect(downhill.speedMs).toBeLessThanOrEqual(6.7 + 0.14 * 4.5 + 1e-6);
 
-      // Pure downhill coast (no pedaling) gains speed from gravity alone
+      // Pure downhill coast (no pedaling) gains brisk speed from stronger gravity (-14*grade) & lighter drag (0.15*v)
       const coastRide = new RidePhysics({ x: -1200, z: -200, headingDeg: 0 });
-      const coasted = stepMany(coastRide, 40, { dt: 0.05, grade: -0.12 });
-      expect(coasted.speedMs).toBeGreaterThan(1.2);
+      const coasted = stepMany(coastRide, 80, { dt: 0.05, grade: -0.12 });
+      expect(coasted.speedMs).toBeGreaterThan(4.5);
+    });
+
+    it('applies damped Mount Royal hill-grade scaling in Cruise (slows uphill, accelerates downhill, stays rideable)', () => {
+      const flatCruise = new RidePhysics({ x: 0, z: 0, headingDeg: 0, isCruising: true });
+      const uphillCruise = new RidePhysics({ x: 0, z: 0, headingDeg: 0, isCruising: true });
+      const steepUpCruise = new RidePhysics({ x: 0, z: 0, headingDeg: 0, isCruising: true });
+      const downhillCruise = new RidePhysics({ x: 0, z: 0, headingDeg: 0, isCruising: true });
+      const steepDownCruise = new RidePhysics({ x: 0, z: 0, headingDeg: 0, isCruising: true });
+
+      const rFlat = stepMany(flatCruise, 80, { dt: 0.05, grade: 0 });
+      const rUp = stepMany(uphillCruise, 80, { dt: 0.05, grade: 0.14 });
+      const rSteepUp = stepMany(steepUpCruise, 80, { dt: 0.05, grade: 0.3 });
+      const rDown = stepMany(downhillCruise, 80, { dt: 0.05, grade: -0.14 });
+      const rSteepDown = stepMany(steepDownCruise, 80, { dt: 0.05, grade: -0.3 });
+
+      // Flat cruise stays at 5.2 m/s (18.7 km/h)
+      expect(rFlat.speedMs).toBeCloseTo(5.2, 1);
+      // Uphill cruise: 5.2 * (1 - 0.14 * 2.2) = 3.598 m/s
+      expect(rUp.speedMs).toBeCloseTo(5.2 * (1 - 0.14 * 2.2), 1);
+      expect(rUp.speedMs).toBeLessThan(rFlat.speedMs - 1.2);
+      // Steep uphill clamps at 0.55x so Mount Royal remains completely rideable
+      expect(rSteepUp.speedMs).toBeCloseTo(5.2 * 0.55, 1);
+      // Downhill cruise: 5.2 * (1 + 0.14 * 2.2) = 6.802 m/s
+      expect(rDown.speedMs).toBeCloseTo(5.2 * (1 + 0.14 * 2.2), 1);
+      expect(rDown.speedMs).toBeGreaterThan(rFlat.speedMs + 1.2);
+      // Steep downhill clamps at 1.35x
+      expect(rSteepDown.speedMs).toBeCloseTo(5.2 * 1.35, 1);
+    });
+
+    it('makes manual Mount Royal climbs feel earned while staying rideable and descending briskly on coast', () => {
+      const climbRide = new RidePhysics({ x: -1200, z: -200, headingDeg: 0 });
+      const flatRide = new RidePhysics({ x: -1200, z: -200, headingDeg: 0 });
+      const descendCoast = new RidePhysics({ x: -1200, z: -200, headingDeg: 0 });
+
+      // After 1.0s climbing 16% grade, climb is markedly slower than flat yet actively gaining speed
+      const rClimbEarly = stepMany(climbRide, 20, { dt: 0.05, grade: 0.16, accel: true });
+      const rFlatEarly = stepMany(flatRide, 20, { dt: 0.05, grade: 0, accel: true });
+      expect(rClimbEarly.speedMs).toBeGreaterThan(2.0);
+      expect(rClimbEarly.speedMs).toBeLessThan(rFlatEarly.speedMs - 1.5);
+
+      // Sustained climb stays completely rideable
+      const rClimbSustained = stepMany(climbRide, 60, { dt: 0.05, grade: 0.16, accel: true });
+      expect(rClimbSustained.speedMs).toBeGreaterThan(5.0);
+
+      // Downhill coasting (no pedal) accelerates briskly past 5 m/s on a 12% descent
+      const rDescend = stepMany(descendCoast, 100, { dt: 0.05, grade: -0.12 });
+      expect(rDescend.speedMs).toBeGreaterThan(5.0);
     });
   });
 
@@ -90,14 +137,25 @@ describe('RidePhysics', () => {
   });
 
   describe('bunny-hop arc', () => {
-    it('launches into a parabolic hop arc, rejects double-hops mid-air, and lands cleanly at 0', () => {
+    it('launches into a parabolic hop arc, emits justHopped once, enforces 0.25s post-landing cooldown, and lands cleanly at 0', () => {
       const ride = new RidePhysics({ x: 0, z: 0, headingDeg: 0 });
+      expect(ride.step({ dt: 0.025, grade: 0 }).justHopped).toBe(false);
+
       expect(ride.triggerHop()).toBe(true);
+      // Immediate double-trigger before step must also be rejected
+      expect(ride.triggerHop()).toBe(false);
 
       let peakY = 0;
       let landed = false;
+      let justHoppedCount = 0;
       for (let i = 0; i < 40; i++) {
         const res = ride.step({ dt: 0.025, grade: 0 });
+        if (i === 0) {
+          expect(res.justHopped).toBe(true);
+        } else {
+          expect(res.justHopped).toBe(false);
+        }
+        if (res.justHopped) justHoppedCount++;
         if (res.hopY > 0.02) {
           // Mid-air re-trigger must be rejected
           expect(ride.triggerHop()).toBe(false);
@@ -110,13 +168,22 @@ describe('RidePhysics', () => {
       }
 
       // Peak height ≈ v0^2 / (2g) = 3.2^2 / (2 * 14.5) ≈ 0.353m
+      expect(justHoppedCount).toBe(1);
       expect(peakY).toBeGreaterThan(0.3);
       expect(peakY).toBeLessThan(0.42);
       expect(landed).toBe(true);
       expect(ride.getState().hopY).toBe(0);
       expect(ride.getState().hopVel).toBe(0);
-      // Grounded again -> can hop once more
+
+      // Post-landing 0.25s cooldown rejects immediate spam-hopping
+      expect(ride.triggerHop()).toBe(false);
+      stepMany(ride, 4, { dt: 0.05, grade: 0 }); // 0.20s elapsed -> still on cooldown
+      expect(ride.triggerHop()).toBe(false);
+
+      // Once 0.25s cooldown expires, can hop again and emits justHopped on next step
+      ride.step({ dt: 0.06, grade: 0 });
       expect(ride.triggerHop()).toBe(true);
+      expect(ride.step({ dt: 0.025, grade: 0 }).justHopped).toBe(true);
     });
   });
 
