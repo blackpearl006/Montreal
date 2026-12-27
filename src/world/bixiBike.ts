@@ -155,6 +155,22 @@ export class BixiBikeRig {
   readonly rightBrakeLever = new THREE.Group();
   readonly bellRingMesh: THREE.Mesh;
   readonly ebikeConsole: THREE.Mesh;
+  readonly riderGroup = new THREE.Group();
+  private readonly riderHead = new THREE.Group();
+  private readonly leftHip = new THREE.Group();
+  private readonly rightHip = new THREE.Group();
+  private readonly leftKnee = new THREE.Group();
+  private readonly rightKnee = new THREE.Group();
+  private readonly leftShoe = new THREE.Group();
+  private readonly rightShoe = new THREE.Group();
+  private readonly leftArm = new THREE.Mesh();
+  private readonly rightArm = new THREE.Mesh();
+  private readonly leftForearm = new THREE.Mesh();
+  private readonly rightForearm = new THREE.Mesh();
+  private readonly leftElbow = new THREE.Mesh();
+  private readonly rightElbow = new THREE.Mesh();
+  private readonly leftHand = new THREE.Mesh();
+  private readonly rightHand = new THREE.Mesh();
 
   readonly frameMat: THREE.MeshPhysicalMaterial;
   readonly accentMat: THREE.MeshStandardMaterial;
@@ -765,6 +781,324 @@ export class BixiBikeRig {
       new THREE.Mesh(new THREE.TubeGeometry(rightBrakeCableCurve, 18, 0.0036, 6, false), cableMat),
       new THREE.Mesh(new THREE.TubeGeometry(shifterCableCurve, 18, 0.0032, 6, false), cableMat),
     );
+
+    // 7. Stylish Montreal musician cyclist on the BIXI (hidden in first-person handlebars view!):
+    //    Black turtleneck sweater, glossy black guitar slung diagonally across his back,
+    //    black khakis (chinos), and white/black Nike sneakers!
+    this.riderGroup.name = 'bixi-cyclist';
+    const turtleneckMat = new THREE.MeshStandardMaterial({ color: 0x17191e, roughness: 0.86 });
+    const collarRibMat = new THREE.MeshStandardMaterial({ color: 0x1f2228, roughness: 0.90 });
+    const khakiMat = new THREE.MeshStandardMaterial({ color: 0x1d2026, roughness: 0.92 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b798, roughness: 0.65 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x221a16, roughness: 0.84 });
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1e1612, roughness: 0.35 });
+    const smileMat = new THREE.MeshStandardMaterial({ color: 0xa85e58, roughness: 0.7 });
+    const shadeMat = new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.18, metalness: 0.45 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.3, metalness: 0.75 });
+    const guitarBodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0x111317,
+      roughness: 0.22,
+      metalness: 0.28,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
+    });
+    const fretboardMat = new THREE.MeshStandardMaterial({ color: 0x26201c, roughness: 0.65 });
+    const silverMat = new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.25, metalness: 0.85 });
+    const strapMat = new THREE.MeshStandardMaterial({ color: 0x2b2d34, roughness: 0.82 });
+
+    // Nike sneaker side-panel CanvasTexture (Panda Dunk / AF1 style: white leather,
+    // crisp black ankle collar/outsole, and bold high-contrast black Nike Swoosh!)
+    const makeNikeSideTex = (flipX: boolean): THREE.CanvasTexture | null => {
+      if (typeof document === 'undefined') return null;
+      const sc = document.createElement('canvas');
+      sc.width = 256;
+      sc.height = 128;
+      const sctx = sc.getContext('2d');
+      if (!sctx) return null;
+      // Crisp white leather upper
+      sctx.fillStyle = '#f8fafc';
+      sctx.fillRect(0, 0, 256, 128);
+      if (flipX) {
+        sctx.translate(256, 0);
+        sctx.scale(-1, 1);
+      }
+      // Subtle black ankle collar & heel tab (+Z = left/heel side)
+      sctx.fillStyle = '#111317';
+      sctx.fillRect(0, 0, 108, 28);
+      sctx.fillRect(0, 20, 28, 82);
+      // Black lace-area trim & toe overlay stripe
+      sctx.fillRect(198, 72, 58, 30);
+      // Bold black rubber outsole
+      sctx.fillStyle = '#0e1014';
+      sctx.fillRect(0, 96, 256, 32);
+      // Extra-bold iconic curved Nike Swoosh (belly toward toe/midfoot, tail sweeping back to heel)
+      sctx.fillStyle = '#06070a';
+      sctx.beginPath();
+      sctx.moveTo(208, 42);
+      sctx.quadraticCurveTo(186, 88, 128, 82);
+      sctx.quadraticCurveTo(64, 76, 18, 36);
+      sctx.quadraticCurveTo(68, 96, 134, 96);
+      sctx.quadraticCurveTo(204, 96, 208, 42);
+      sctx.closePath();
+      sctx.fill();
+      const tex = new THREE.CanvasTexture(sc);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      this.ownedTextures.push(tex);
+      return tex;
+    };
+    const nikeTexRight = makeNikeSideTex(false);
+    const nikeTexLeft = makeNikeSideTex(true);
+    const nikeRightSideMat = new THREE.MeshStandardMaterial(
+      nikeTexRight ? { map: nikeTexRight, roughness: 0.42 } : { color: 0xf8fafc, roughness: 0.42 },
+    );
+    const nikeLeftSideMat = new THREE.MeshStandardMaterial(
+      nikeTexLeft ? { map: nikeTexLeft, roughness: 0.42 } : { color: 0xf8fafc, roughness: 0.42 },
+    );
+    const nikeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.46 });
+    const nikeBlackMat = new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.65 });
+    const shoeMats: THREE.Material[] = [
+      nikeRightSideMat, // +X outer right side (u=0 heel, u=1 toe)
+      nikeLeftSideMat, // -X outer left side (mirrored so swoosh sweeps back to heel)
+      nikeBlackMat, // +Y collar/tongue
+      nikeBlackMat, // -Y sole bottom
+      nikeWhiteMat, // +Z heel
+      nikeWhiteMat, // -Z toe box
+    ];
+
+    // Subtle vertical ribbing texture for the black turtleneck collar
+    if (typeof document !== 'undefined') {
+      const rc = document.createElement('canvas');
+      rc.width = 128;
+      rc.height = 64;
+      const rctx = rc.getContext('2d');
+      if (rctx) {
+        rctx.fillStyle = '#181b21';
+        rctx.fillRect(0, 0, 128, 64);
+        for (let x = 0; x < 128; x += 8) {
+          rctx.fillStyle = '#252a33';
+          rctx.fillRect(x, 0, 4, 64);
+        }
+        const ribTex = new THREE.CanvasTexture(rc);
+        ribTex.colorSpace = THREE.SRGBColorSpace;
+        ribTex.wrapS = THREE.RepeatWrapping;
+        this.ownedTextures.push(ribTex);
+        collarRibMat.map = ribTex;
+        collarRibMat.color.setHex(0xffffff);
+        collarRibMat.needsUpdate = true;
+      }
+    }
+
+    // Seated black khaki pelvis
+    const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), khakiMat);
+    pelvis.scale.set(1.06, 0.74, 0.94);
+    pelvis.position.set(0, 0.97, 0.35);
+    this.riderGroup.add(pelvis);
+
+    // Athletic sculpted black turtleneck sweater torso (leaning naturally forward toward BIXI bars)
+    const torsoProfile = [
+      new THREE.Vector2(0.001, -0.22),
+      new THREE.Vector2(0.145, -0.20),
+      new THREE.Vector2(0.148, -0.02),
+      new THREE.Vector2(0.172, 0.14),
+      new THREE.Vector2(0.188, 0.22),
+      new THREE.Vector2(0.165, 0.265),
+      new THREE.Vector2(0.088, 0.282),
+      new THREE.Vector2(0.001, 0.284),
+    ];
+    const torsoGeo = new THREE.LatheGeometry(torsoProfile, 14);
+    torsoGeo.scale(1.04, 1.0, 0.80);
+    const torso = new THREE.Mesh(torsoGeo, turtleneckMat);
+    torso.position.set(0, 1.21, 0.26);
+    torso.rotation.x = -0.34;
+    torso.castShadow = true;
+    this.riderGroup.add(torso);
+
+    // Iconic high folded black ribbed turtleneck collar hugging the neck!
+    const turtleCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.068, 0.074, 0.105, 16),
+      collarRibMat,
+    );
+    turtleCollar.position.set(0, 1.47, 0.16);
+    turtleCollar.rotation.x = -0.28;
+    this.riderGroup.add(turtleCollar);
+
+    // Glossy BLACK GUITAR slung diagonally across the rider's back!
+    const guitarGroup = new THREE.Group();
+    guitarGroup.name = 'rider-black-guitar';
+    guitarGroup.position.set(0.01, 1.29, 0.42);
+    guitarGroup.rotation.set(-0.34, 0, -0.48);
+
+    const lowerBout = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.165, 0.165, 0.076, 18),
+      guitarBodyMat,
+    );
+    lowerBout.rotation.x = Math.PI / 2;
+    lowerBout.position.set(0, -0.10, 0);
+    lowerBout.castShadow = true;
+
+    const upperBout = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.125, 0.125, 0.076, 18),
+      guitarBodyMat,
+    );
+    upperBout.rotation.x = Math.PI / 2;
+    upperBout.position.set(0, 0.10, 0);
+    upperBout.castShadow = true;
+
+    // Soundhole + crisp silver rosette ring & bridge facing backward (+Z)
+    const soundhole = new THREE.Mesh(
+      new THREE.CircleGeometry(0.048, 16),
+      new THREE.MeshBasicMaterial({ color: 0x050507 }),
+    );
+    soundhole.position.set(0, 0.04, 0.040);
+    const rosette = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.005, 6, 18), silverMat);
+    rosette.position.set(0, 0.04, 0.040);
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.022, 0.012), silverMat);
+    bridge.position.set(0, -0.10, 0.041);
+
+    // Slim fretboard neck rising past his right shoulder + angled headstock + 6 silver tuning pegs!
+    const neckBoard = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.46, 0.028), fretboardMat);
+    neckBoard.position.set(0, 0.41, 0.014);
+    neckBoard.castShadow = true;
+    const strings = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.56, 0.004), silverMat);
+    strings.position.set(0, 0.22, 0.036);
+    const headstock = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.12, 0.024), guitarBodyMat);
+    headstock.position.set(0, 0.69, 0.012);
+    for (const sx of [-0.044, 0.044]) {
+      for (const py of [0.66, 0.695, 0.73]) {
+        const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.02, 6), silverMat);
+        peg.rotation.z = Math.PI / 2;
+        peg.position.set(sx, py, 0.012);
+        guitarGroup.add(peg);
+      }
+    }
+    guitarGroup.add(lowerBout, upperBout, soundhole, rosette, bridge, neckBoard, strings, headstock);
+    this.riderGroup.add(guitarGroup);
+
+    // Diagonal guitar strap wrapping cleanly across the rider's shoulder
+    const strapCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.14, 1.12, 0.41),
+      new THREE.Vector3(-0.18, 1.28, 0.24),
+      new THREE.Vector3(-0.11, 1.42, 0.10),
+      new THREE.Vector3(0.08, 1.36, 0.04),
+      new THREE.Vector3(0.14, 1.41, 0.28),
+    ]);
+    this.riderGroup.add(
+      new THREE.Mesh(new THREE.TubeGeometry(strapCurve, 18, 0.018, 6, false), strapMat),
+    );
+
+    // Head group: modern Montreal short textured dark hair, expressive face & sleek sunglasses
+    this.riderHead.position.set(0, 1.565, 0.12);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.056, 0.10, 8), skinMat);
+    neck.position.set(0, -0.09, 0.01);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.118, 12, 10), skinMat);
+    head.scale.set(0.95, 1.05, 0.98);
+    head.castShadow = true;
+
+    for (const sx of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 5), eyeMat);
+      eye.position.set(sx * 0.036, 0.012, -0.108);
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.024, 0.012), shadeMat);
+      lens.position.set(sx * 0.038, 0.014, -0.116);
+      this.riderHead.add(eye, lens);
+    }
+    const bridgeBar = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.007, 0.01), goldMat);
+    bridgeBar.position.set(0, 0.017, -0.118);
+    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.005, 5, 10, Math.PI), smileMat);
+    smile.rotation.set(0, Math.PI, Math.PI);
+    smile.position.set(0, -0.038, -0.110);
+
+    // Sleek short wavy dark hair crop + subtle nape
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.126, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      hairMat,
+    );
+    hair.position.set(0, 0.018, 0.012);
+    hair.rotation.x = 0.25;
+    const hairTopWave = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.11, 5, 8), hairMat);
+    hairTopWave.rotation.z = Math.PI * 0.44;
+    hairTopWave.position.set(0.015, 0.112, -0.032);
+    const hairNape = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), hairMat);
+    hairNape.scale.set(1.06, 0.85, 0.78);
+    hairNape.position.set(0, -0.025, 0.068);
+    this.riderHead.add(neck, head, bridgeBar, smile, hair, hairTopWave, hairNape);
+    this.riderGroup.add(this.riderHead);
+
+    // Two-segment arms (shoulder -> relaxed elbow -> hand gripping the actual rubber grips inside frontAssembly!)
+    const upperArmGeo = new THREE.CapsuleGeometry(0.044, 0.18, 6, 10);
+    const forearmGeo = new THREE.CapsuleGeometry(0.039, 0.18, 6, 10);
+    const elbowGeo = new THREE.SphereGeometry(0.042, 8, 8);
+    const handGeo = new THREE.SphereGeometry(0.041, 8, 8);
+    this.leftArm.geometry = upperArmGeo;
+    this.leftArm.material = turtleneckMat;
+    this.leftArm.castShadow = true;
+    this.rightArm.geometry = upperArmGeo;
+    this.rightArm.material = turtleneckMat;
+    this.rightArm.castShadow = true;
+    this.leftForearm.geometry = forearmGeo;
+    this.leftForearm.material = turtleneckMat;
+    this.leftForearm.castShadow = true;
+    this.rightForearm.geometry = forearmGeo;
+    this.rightForearm.material = turtleneckMat;
+    this.rightForearm.castShadow = true;
+    this.leftElbow.geometry = elbowGeo;
+    this.leftElbow.material = turtleneckMat;
+    this.rightElbow.geometry = elbowGeo;
+    this.rightElbow.material = turtleneckMat;
+    this.leftHand.geometry = handGeo;
+    this.leftHand.material = skinMat;
+    this.rightHand.geometry = handGeo;
+    this.rightHand.material = skinMat;
+    this.riderGroup.add(
+      this.leftArm,
+      this.rightArm,
+      this.leftForearm,
+      this.rightForearm,
+      this.leftElbow,
+      this.rightElbow,
+      this.leftHand,
+      this.rightHand,
+    );
+    this.updateRiderArms(0);
+
+    // Articulated left & right pedaling legs: black khakis + white/black Nike sneakers!
+    // Exact 2-bone IK lengths (thigh L1=0.39, shin L2=0.40) keep sneakers locked onto spinning pedals!
+    const thighGeo = new THREE.CapsuleGeometry(0.062, 0.30, 4, 8);
+    thighGeo.translate(0, -0.195, 0);
+    const shinGeo = new THREE.CapsuleGeometry(0.048, 0.31, 4, 8);
+    shinGeo.translate(0, -0.20, 0);
+    const shoeGeo = new THREE.BoxGeometry(0.104, 0.082, 0.235);
+
+    this.leftHip.position.set(-0.13, 0.94, 0.34);
+    this.rightHip.position.set(0.13, 0.94, 0.34);
+    this.leftHip.add(new THREE.Mesh(thighGeo, khakiMat));
+    this.rightHip.add(new THREE.Mesh(thighGeo, khakiMat));
+
+    this.leftKnee.position.set(0, -0.39, 0);
+    this.rightKnee.position.set(0, -0.39, 0);
+    const lShin = new THREE.Mesh(shinGeo, khakiMat);
+    const rShin = new THREE.Mesh(shinGeo, khakiMat);
+    const lShoeMesh = new THREE.Mesh(shoeGeo, shoeMats);
+    lShoeMesh.position.set(-0.015, 0.0, -0.055);
+    const rShoeMesh = new THREE.Mesh(shoeGeo, shoeMats);
+    rShoeMesh.position.set(0.015, 0.0, -0.055);
+    this.leftShoe.position.set(0, -0.40, 0);
+    this.rightShoe.position.set(0, -0.40, 0);
+    this.leftShoe.add(lShoeMesh);
+    this.rightShoe.add(rShoeMesh);
+    this.leftKnee.add(lShin, this.leftShoe);
+    this.rightKnee.add(rShin, this.rightShoe);
+
+    this.leftHip.add(this.leftKnee);
+    this.rightHip.add(this.rightKnee);
+    this.riderGroup.add(this.leftHip, this.rightHip);
+    this.updateRiderLegsIK(0);
+
+    this.riderGroup.visible = false; // starts hidden in first-person handlebars view
+    this.bodyLeanGroup.add(this.riderGroup);
+  }
+
+  setRiderVisible(visible: boolean): void {
+    this.riderGroup.visible = visible;
   }
 
   setEbike(isEbike: boolean): void {
@@ -782,6 +1116,76 @@ export class BixiBikeRig {
     this.bellJiggle = 1.0;
   }
 
+  private updateRiderArms(steerAngle: number): void {
+    const upAxis = new THREE.Vector3(0, 1, 0);
+    const cosS = Math.cos(steerAngle);
+    const sinS = Math.sin(steerAngle);
+    const placeSeg = (mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3, baseLen: number) => {
+      const dir = new THREE.Vector3().subVectors(b, a);
+      const len = dir.length();
+      mesh.position.addVectors(a, b).multiplyScalar(0.5);
+      if (len > 1e-4) {
+        mesh.quaternion.setFromUnitVectors(upAxis, dir.normalize());
+        mesh.scale.set(1, len / baseLen, 1);
+      }
+    };
+    const pairs: Array<[-1 | 1, THREE.Mesh, THREE.Mesh, THREE.Mesh, THREE.Mesh]> = [
+      [-1, this.leftArm, this.leftElbow, this.leftForearm, this.leftHand],
+      [1, this.rightArm, this.rightElbow, this.rightForearm, this.rightHand],
+    ];
+    for (const [side, upper, elbowMesh, fore, hand] of pairs) {
+      const shoulder = new THREE.Vector3(side * 0.172, 1.385, 0.175);
+      // Grip midpoint inside frontAssembly (origin at 0, 0, -0.44): (side * 0.295, 1.104, 0.175)
+      const gx = side * 0.295;
+      const gz = 0.175;
+      const rotX = gx * cosS + gz * sinS;
+      const rotZ = -gx * sinS + gz * cosS;
+      const grip = new THREE.Vector3(rotX, 1.116, -0.44 + rotZ);
+      // Natural slightly bent outward-downward elbow between shoulder and grip
+      const elbow = new THREE.Vector3().lerpVectors(shoulder, grip, 0.52);
+      elbow.x += side * 0.042;
+      elbow.y -= 0.055;
+      elbow.z += 0.015;
+      placeSeg(upper, shoulder, elbow, 0.268);
+      elbowMesh.position.copy(elbow);
+      placeSeg(fore, elbow, grip, 0.258);
+      hand.position.copy(grip);
+    }
+  }
+
+  private updateRiderLegsIK(crankAngle: number): void {
+    const L1 = 0.39;
+    const L2 = 0.40;
+    const solve = (
+      side: -1 | 1,
+      hip: THREE.Group,
+      knee: THREE.Group,
+      shoe: THREE.Group,
+    ) => {
+      // Pedal center inside crankAssembly (pivot 0, 0.335, 0.14): (side * 0.145, side * 0.145, 0)
+      // Three.js rotateX(a): (0, y0, 0) -> (0, y0*cos(a), y0*sin(a))
+      const y0 = side * 0.145;
+      const pedalY = 0.335 + y0 * Math.cos(crankAngle);
+      const pedalZ = 0.14 + y0 * Math.sin(crankAngle);
+      // Sit shoe sole (+0.041 half-height) cleanly on top of pedal (+0.011 half-height)
+      const ty = pedalY + 0.052;
+      const tz = pedalZ;
+      const dy = ty - hip.position.y;
+      const dz = tz - hip.position.z;
+      const d = Math.max(0.05, Math.min(L1 + L2 - 0.005, Math.hypot(dy, dz)));
+      const phi = Math.atan2(-dz, -dy);
+      const cosA = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d)));
+      const cosB = Math.max(-1, Math.min(1, (L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2)));
+      const rx1 = phi + Math.acos(cosA);
+      const rx2 = -(Math.PI - Math.acos(cosB));
+      hip.rotation.x = rx1;
+      knee.rotation.x = rx2;
+      shoe.rotation.x = -(rx1 + rx2);
+    };
+    solve(-1, this.leftHip, this.leftKnee, this.leftShoe);
+    solve(1, this.rightHip, this.rightKnee, this.rightShoe);
+  }
+
   update(params: {
     dt: number;
     speedMs: number;
@@ -796,9 +1200,14 @@ export class BixiBikeRig {
     this.frontWheel.rotation.x = this.wheelAngle;
     this.rearWheel.rotation.x = this.wheelAngle;
 
-    // Spin crankset smoothly when pedaling!
+    // Spin crankset smoothly when pedaling & keep cyclist legs/arms locked to pedals & grips!
     if (pedaling && speedMs > 0.3) {
       this.crankAssembly.rotation.x -= speedMs * dt * 1.45;
+    }
+    if (this.riderGroup.visible) {
+      this.updateRiderLegsIK(this.crankAssembly.rotation.x);
+      this.updateRiderArms(steerAngle);
+      this.riderHead.rotation.y = steerAngle * 0.55;
     }
 
     this.frontAssembly.rotation.y = steerAngle;

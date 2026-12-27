@@ -64,13 +64,14 @@ npm run build      # Production static bundle in dist/
 - **STM Metro Network**: Société de transport de Montréal (**GTFS** open data)
 - **Live Weather**: [Open-Meteo](https://open-meteo.com/)
 
-### Scanned PBR Textures — Poly Haven (**CC0 1.0**)
-All 10 real-world scanned PBR surface sets (`diffuse`, `normal`, `roughness`) are sourced from [Poly Haven](https://polyhaven.com/) (`polyhaven.com`) under **CC0 1.0 Public Domain**:
-- `asphalt_02` (Montreal streets)
+### Scanned PBR Textures & HDRI Sky — Poly Haven (**CC0 1.0**)
+All 10 real-world scanned PBR surface sets (`diffuse`, `normal`, `roughness`) plus the 1K HDRI sky (`kloofendal_48d_partly_cloudy_puresky`) are sourced from [Poly Haven](https://polyhaven.com/) (`polyhaven.com`) under **CC0 1.0 Public Domain**:
+- `kloofendal_48d_partly_cloudy_puresky_1k.hdr` (IBL sky reflections)
+- `asphalt_02` (Montreal streets + rain puddle sheen)
 - `cobblestone_floor_04` (Old Montreal cobbles)
 - `rocky_trail` (Chemin Olmsted crushed limestone)
 - `concrete_floor_worn_001` (urban sidewalks)
-- `leafy_grass` (Mount Royal & linear parks)
+- `leafy_grass` (Mount Royal & linear parks with macro noise breakup)
 - `red_brick` (Plateau & Mile End plexes)
 - `rustic_stone_wall_02` (Montreal greystone & canal retaining walls)
 - `bark_brown_02` (sugar maples)
@@ -78,8 +79,13 @@ All 10 real-world scanned PBR surface sets (`diffuse`, `normal`, `roughness`) ar
 - `castle_wall_slates` (heritage roofs)
 
 ### Creative & Technical Inspirations
+- [OpenCities](https://github.com/william-wei-zhu/opencities) — **MIT License** *(fast 2D-outline hover picking pattern, gold highlight shell & place card UX)*
+- [Virtua.City — Montréal](https://virtua.city/canada/montreal) *(golden-hour/blue-hour mood, seasonal Montreal palette & curated moments inspiration)*
 - [ridecambridge.com](https://ridecambridge.com/) — Ride Around Cambridge *(architecture, automated robot-cyclist QA & ultra-realistic v2 inspiration)*
 - [ridearoundsf.com](https://ridearoundsf.com/) — Ride Around San Francisco
 - [bikenyc.netlify.app](https://bikenyc.netlify.app/) — Bike NYC
 - [bangalore-metro.pages.dev](https://bangalore-metro.pages.dev/) — Bangalore Metro 3D
 - [flyaroundbkk.vercel.app](https://flyaroundbkk.vercel.app/) — Fly Around Bangkok
+
+### Deploying on Antigravity Apps (Cloud Run)
+This repository includes a zero-dependency Node static server (`server.mjs`, `npm start`) and `Dockerfile` listening on `process.env.PORT || 8080`, ready for **Google Antigravity Apps** (`https://antigravity.google/docs/apps/` via Remote Agents: switch `This Computer` → `Remote` and ask it to deploy this repo to Cloud Run) in addition to automatic GitHub Pages static deployment (`dist/`).

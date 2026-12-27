@@ -8,6 +8,7 @@ import {
   Navigation,
   Orbit,
   Plane,
+  Route,
   Smartphone,
   Zap,
 } from 'lucide-react';
@@ -32,6 +33,8 @@ export interface DesktopDockProps {
   cameraAltitudeM?: number;
   isEbike: boolean;
   isCruising: boolean;
+  isAutoTourActive?: boolean;
+  onToggleAutoTour?: () => void;
   viewMode: CameraMode;
   activeOverlay: HudOverlay;
   actions: Pick<
@@ -72,6 +75,8 @@ export const DesktopDock = memo(function DesktopDock({
   cameraAltitudeM,
   isEbike,
   isCruising,
+  isAutoTourActive = false,
+  onToggleAutoTour,
   viewMode,
   activeOverlay,
   actions,
@@ -141,7 +146,7 @@ export const DesktopDock = memo(function DesktopDock({
         <nav
           aria-label={locale === 'fr' ? 'Quartiers de Montréal' : 'Montreal neighborhoods'}
           style={{ touchAction: 'pan-x', WebkitOverflowScrolling: 'touch' }}
-          className={`pointer-events-auto places-scroll-fade flex min-w-0 items-center gap-1 rounded-full p-1 thin-scroll max-lg:overflow-x-auto ${glassClass}`}
+          className={`pointer-events-auto places-scroll-fade flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-full p-1 thin-scroll ${glassClass}`}
         >
           {MONTREAL_SPOTS.map((spot) => {
             const active = activeSpotId === spot.id;
@@ -152,7 +157,7 @@ export const DesktopDock = memo(function DesktopDock({
                 onClick={() => actions.jumpSpot(spot)}
                 aria-current={active ? 'location' : undefined}
                 style={{ touchAction: 'pan-x' }}
-                className={`apple-btn shrink-0 cursor-pointer whitespace-nowrap rounded-full px-3 text-xs font-medium ${controlBtnHeight} ${focusCls} ${
+                className={`apple-btn shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 text-[11px] font-medium ${controlBtnHeight} ${focusCls} ${
                   active ? 'bg-[#1d1d1f] text-white' : hoverCls
                 }`}
               >
@@ -224,6 +229,26 @@ export const DesktopDock = memo(function DesktopDock({
             <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{locale === 'fr' ? 'Croisière' : 'Cruise'}</span>
           </button>
+
+          {onToggleAutoTour && (
+            <button
+              type="button"
+              onClick={onToggleAutoTour}
+              aria-pressed={isAutoTourActive}
+              title={
+                locale === 'fr'
+                  ? 'Visite guidée auto des quartiers'
+                  : 'Guided street-by-street Auto-Ride tour'
+              }
+              style={{ touchAction: 'manipulation' }}
+              className={`apple-btn flex cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium ${controlBtnHeight} ${focusCls} ${
+                isAutoTourActive ? 'bg-cyan-500 text-slate-950' : hoverCls
+              }`}
+            >
+              <Route className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{locale === 'fr' ? 'Visite auto' : 'Auto-Ride'}</span>
+            </button>
+          )}
 
           {/* 5-Mode View Switcher Pill + Origin-Aware bottom-right Popover */}
           <div className="relative" data-popover-root>

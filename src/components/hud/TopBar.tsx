@@ -24,14 +24,16 @@ import type {
   TourMomentId,
   WayfinderState,
   WorldMood,
+  WorldSeason,
 } from '../../world/types';
-import { MONTREAL_SPOTS, getTourMoments } from '../../world/types';
+import { MONTREAL_MOMENTS, MONTREAL_SPOTS, getTourMoments } from '../../world/types';
 import type { RoadSegmentIndex } from '../../world/chunkBuilder';
 import type { MontrealWeather } from '../../types/montreal';
 import { Minimap } from '../Minimap';
 import { WayfinderChip } from './WayfinderChip';
 import {
   MOOD_OPTIONS,
+  SEASON_OPTIONS,
   getMinimapSizePx,
   glassSurfaceClass,
   type HudOverlay,
@@ -47,6 +49,7 @@ export interface TopBarProps {
   isDark: boolean;
   viewport: HudViewportProfile;
   mood: WorldMood;
+  season?: WorldSeason;
   weather: MontrealWeather;
   muted: boolean;
   realMontreal: boolean;
@@ -74,6 +77,8 @@ export interface TopBarProps {
     | 'jumpSpot'
     | 'savePostcard'
     | 'setMood'
+    | 'setSeason'
+    | 'applyMoment'
     | 'setMuted'
     | 'setLocale'
     | 'toggleRealMontreal'
@@ -105,7 +110,7 @@ function WeatherMoodIcon({
   if (mood === 'golden' || (mood === 'drift' && driftPhaseEn === 'Golden Hour')) {
     return <Sunset className={`h-3.5 w-3.5 ${warmAmber}`} aria-hidden="true" />;
   }
-  if (mood === 'night') {
+  if (mood === 'night' || mood === 'blue-hour') {
     return <Moon className={`h-3.5 w-3.5 ${nightIndigo}`} aria-hidden="true" />;
   }
   if (mood === 'drift') {
@@ -149,6 +154,7 @@ export const TopBar = memo(function TopBar({
   isDark,
   viewport,
   mood,
+  season = 'autumn',
   weather,
   muted,
   realMontreal = false,
@@ -469,7 +475,7 @@ export const TopBar = memo(function TopBar({
           <div className={`pointer-events-auto flex shrink-0 items-center ${viewport.isCompactTopBar ? 'gap-1' : 'gap-1.5'}`}>
             {showRealMontrealInRow1 && realMontrealSwitch}
             {/* Weather Mood Menu */}
-            <div className="relative" data-popover-root>
+            <div className="relative z-[80]" data-popover-root>
               <button
                 ref={moodTriggerRef}
                 type="button"
@@ -503,38 +509,103 @@ export const TopBar = memo(function TopBar({
                   role="menu"
                   aria-label={locale === 'fr' ? 'Ambiance météo' : 'Weather Mood'}
                   onKeyDown={(e) => handleMenuKeyDown(e, () => actions.closeOverlay())}
-                  className={`apple-popover absolute right-0 top-12 z-40 w-44 origin-top-right rounded-2xl p-1.5 ${
-                    isPhoneLandscape ? 'max-h-[min(196px,calc(100dvh-190px))] overflow-y-auto thin-scroll' : ''
-                  } ${glassClass}`}
+                  className={`apple-popover absolute right-0 top-12 z-[90] w-60 origin-top-right rounded-2xl border p-2 shadow-2xl backdrop-blur-2xl ${
+                    isDark
+                      ? 'border-white/20 bg-slate-950/92 text-white'
+                      : 'border-black/10 bg-white/95 text-slate-900'
+                  } ${
+                    isPhoneLandscape ? 'max-h-[min(220px,calc(100dvh-160px))] overflow-y-auto thin-scroll' : 'max-h-[calc(100dvh-100px)] overflow-y-auto thin-scroll'
+                  }`}
                 >
-                  {MOOD_OPTIONS.map((opt) => {
-                    const selected = mood === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          actions.setMood(opt.id);
-                          actions.closeOverlay();
-                        }}
-                        style={{ touchAction: 'manipulation' }}
-                        className={`apple-btn flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-left text-xs font-medium ${
-                          useTouchTargets ? 'min-h-[44px]' : ''
-                        } ${focusCls} ${
-                          selected
-                            ? 'bg-[#0071e3] text-white'
-                            : isDark
-                              ? 'hover:bg-white/10'
-                              : 'hover:bg-black/5'
-                        }`}
-                      >
-                        <span>{locale === 'fr' ? opt.fr : opt.en}</span>
-                        {selected && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
-                      </button>
-                    );
-                  })}
+                  <div className="px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider opacity-55">
+                    {locale === 'fr' ? 'Lumière & Météo' : 'Light & Weather'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {MOOD_OPTIONS.map((opt) => {
+                      const selected = mood === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          onClick={() => {
+                            actions.setMood(opt.id);
+                          }}
+                          style={{ touchAction: 'manipulation' }}
+                          className={`apple-btn flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-[11px] font-medium ${
+                            useTouchTargets ? 'min-h-[40px]' : ''
+                          } ${focusCls} ${
+                            selected
+                              ? 'bg-[#0071e3] text-white'
+                              : isDark
+                                ? 'hover:bg-white/10'
+                                : 'hover:bg-black/5'
+                          }`}
+                        >
+                          <span className="truncate">{locale === 'fr' ? opt.fr : opt.en}</span>
+                          {selected && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {actions.setSeason && (
+                    <>
+                      <div className={`mt-2 border-t px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider opacity-55 ${isDark ? 'border-white/10' : 'border-black/10'}`}>
+                        {locale === 'fr' ? 'Saison' : 'Season'}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        {SEASON_OPTIONS.map((opt) => {
+                          const selected = season === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={selected}
+                              onClick={() => actions.setSeason?.(opt.id)}
+                              className={`apple-btn cursor-pointer rounded-xl px-2.5 py-1.5 text-center text-[11px] font-medium ${focusCls} ${
+                                selected
+                                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                                  : isDark
+                                    ? 'bg-white/6 hover:bg-white/12'
+                                    : 'bg-black/5 hover:bg-black/10'
+                              }`}
+                            >
+                              {locale === 'fr' ? opt.fr : opt.en}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+
+                  {actions.applyMoment && (
+                    <>
+                      <div className={`mt-2 border-t px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider opacity-55 ${isDark ? 'border-white/10' : 'border-black/10'}`}>
+                        {locale === 'fr' ? 'Moments montréalais' : 'Montreal Moments'}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {MONTREAL_MOMENTS.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              actions.applyMoment?.(m);
+                              actions.closeOverlay();
+                            }}
+                            className={`apple-btn cursor-pointer rounded-xl px-2.5 py-1.5 text-left text-[11px] font-medium ${focusCls} ${
+                              isDark ? 'hover:bg-white/10' : 'hover:bg-black/5'
+                            }`}
+                          >
+                            {locale === 'fr' ? m.titleFr : m.titleEn}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>

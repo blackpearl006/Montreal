@@ -17,6 +17,9 @@ import {
   type VehicleInstance,
   type VehicleKind,
 } from './traffic/VehicleModels';
+import type { SignalQuery } from './traffic/TrafficSignals';
+
+export type { SignalQuery };
 
 const LINE_HEX: Record<string, number> = {
   green: 0x009e49,
@@ -49,6 +52,9 @@ interface TrafficAgent extends VehicleCollider {
   accelMs2: number;
   isBraking: boolean;
   brakeHoldSec: number;
+  stopPauseSec: number;
+  stopCooldownSec: number;
+  atStopSign: boolean;
   beaconPhaseOffset: number;
   vx: number;
   vz: number;
@@ -123,6 +129,8 @@ export class CityPropsManager {
 
   private metroDisposables: { dispose: () => void }[] = [];
   private trafficAgents: TrafficAgent[] = [];
+  private parkedCars: THREE.Group[] = [];
+  private lastParkedSyncPos = { x: 1e9, z: 1e9 };
   private nextAgentId = 1;
   private variantCounter = 0;
 
@@ -130,6 +138,7 @@ export class CityPropsManager {
   private currentSnowFactor = 0;
   private currentIsSnowing = false;
   private currentIsNight = false;
+  private currentSignalQuery: SignalQuery | undefined;
   private beaconClock = 0;
 
   private lastRiderX: number | undefined;
@@ -387,6 +396,8 @@ export class CityPropsManager {
         return 7.2;
       case 'snowplow':
         return 6.2;
+      case 'police':
+        return 8.4 + Math.random() * 1.8;
       case 'van':
         return 9.2;
       case 'taxi':
@@ -470,6 +481,9 @@ export class CityPropsManager {
       accelMs2: 0,
       isBraking: false,
       brakeHoldSec: 0,
+      stopPauseSec: 0,
+      stopCooldownSec: 0,
+      atStopSign: false,
       beaconPhaseOffset: Math.random(),
       kind,
       halfW: vehicle.halfW,
@@ -491,10 +505,93 @@ export class CityPropsManager {
   private pickNextStandardKind(): VehicleKind {
     const slot = this.trafficAgents.length + this.variantCounter;
     const busCount = this.countKind('bus');
+    const policeCount = this.countKind('police');
+    if (policeCount < 4) return 'police';
     if (busCount < 4 && slot % 5 === 0) return 'bus';
     if (slot % 4 === 1) return 'taxi';
     if (slot % 4 === 2) return 'van';
     return 'car';
+  }
+
+  private clearParkedCars(): void {
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      this.trafficGroup.remove(this.parkedCars[i]);
+    }
+    this.parkedCars = [];
+  }
+
+  /**
+   * Populate neatly road-tangent-aligned curb-parked cars along wide streets near the rider.
+   * Skips intersections, narrow bike paths, and rider spawn clearance to prevent crooked clips.
+   */
+  private syncParkedCars(allRoads: RoadSegmentIndex[], riderX: number, riderZ: number): void {
+    if (Math.hypot(riderX - this.lastParkedSyncPos.x, riderZ - this.lastParkedSyncPos.z) < 75) {
+      return;
+    }
+    this.lastParkedSyncPos = { x: riderX, z: riderZ };
+    this.clearParkedCars();
+
+    const maxParked = 36;
+    const placed: Array<[number, number]> = [];
+    let seed = 0;
+    let carModelSeq = 0;
+
+    for (let r = 0; r < allRoads.length && this.parkedCars.length < maxParked; r++) {
+      const road = allRoads[r];
+      // Only park along regular city streets >= 8.2m wide (never on alleys or bike paths)
+      if (road.kind >= 3 || road.widthM < 8.2) continue;
+      const ax = road.x1;
+      const az = road.z1;
+      const bx = road.x2;
+      const bz = road.z2;
+      const segLen = Math.hypot(bx - ax, bz - az);
+      if (segLen < 28) continue;
+
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      const dist = Math.hypot(mx - riderX, mz - riderZ);
+      if (dist > 280 || dist < 14) continue;
+
+      const tx = (bx - ax) / segLen;
+      const tz = (bz - az) / segLen;
+      const nx = -tz;
+      const nz = tx;
+      const laneOff = road.widthM * 0.5 - 1.15;
+      const side = seed % 2 === 0 ? 1 : -1;
+
+      const slots = segLen > 56 ? [0.32, 0.68] : [0.5];
+      for (const u of slots) {
+        if (this.parkedCars.length >= maxParked) break;
+        const px = ax + (bx - ax) * u + nx * laneOff * side;
+        const pz = az + (bz - az) * u + nz * laneOff * side;
+        // Ensure cars don't overlap each other or active traffic
+        let blocked = false;
+        for (let j = 0; j < placed.length; j++) {
+          if (Math.hypot(px - placed[j][0], pz - placed[j][1]) < 9.5) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+        placed.push([px, pz]);
+
+        const isTaxi = seed > 0 && seed % 9 === 0;
+        const v = this.vehicleLibrary.createVehicle(isTaxi ? 'taxi' : 'car', isTaxi ? seed : carModelSeq++);
+        v.setBraking(false);
+        const fwdX = tx * side;
+        const fwdZ = tz * side;
+        const py = this.terrain.getHeight(px, pz) + 0.14;
+        const yF = this.terrain.getHeight(px + fwdX * 1.4, pz + fwdZ * 1.4);
+        const yR = this.terrain.getHeight(px - fwdX * 1.4, pz - fwdZ * 1.4);
+        const pitch = clamp(Math.atan2(yF - yR, 2.8), -0.25, 0.25);
+        const yaw = Math.atan2(-fwdX, -fwdZ);
+        v.group.position.set(px, py, pz);
+        v.group.rotation.set(pitch, yaw, 0);
+        this.trafficGroup.add(v.group);
+        this.parkedCars.push(v.group);
+        seed++;
+      }
+    }
   }
 
   private rebalanceSnowplows(riderX: number, riderZ: number): void {
@@ -548,7 +645,11 @@ export class CityPropsManager {
     riderX: number,
     riderZ: number,
     snowFactor?: number | TrafficEnvState,
+    signalQuery?: SignalQuery,
   ): void {
+    if (signalQuery !== undefined) {
+      this.currentSignalQuery = signalQuery;
+    }
     const env = normalizeEnv(
       snowFactor,
       this.currentSnowFactor,
@@ -561,6 +662,8 @@ export class CityPropsManager {
     this.vehicleLibrary.setEnvLighting(this.currentIsNight, this.currentIsSnowing);
 
     if (allRoads.length === 0) return;
+
+    this.syncParkedCars(allRoads, riderX, riderZ);
 
     // Rebuild RoadGraph only when loaded chunks/roads actually change
     const fp = computeRoadsFingerprint(allRoads);
@@ -705,9 +808,13 @@ export class CityPropsManager {
     riderX?: number,
     riderZ?: number,
     snowFactor?: number | TrafficEnvState,
+    signalQuery?: SignalQuery,
   ): void {
     const safeDt = clamp(dt, 0, 0.05);
     if (safeDt <= 0) return;
+
+    const activeSignalQuery = signalQuery ?? this.currentSignalQuery;
+    const crossingPeds = activeSignalQuery?.getCrossingPedestrians?.();
 
     // Track seasonal updates passed during simulation ticks
     if (snowFactor !== undefined) {
@@ -780,7 +887,7 @@ export class CityPropsManager {
       // Look ahead ~16m before intersection so vehicles ease smoothly into corners
       if (!a.turn && !a.plannedNext && distToEnd <= setbackIn + 16) {
         a.plannedNext = this.roadGraph.chooseNextEdge(a.edge, a.dir, a.dir === 1, {
-          vehicleKind: a.kind,
+          vehicleKind: a.kind === 'police' ? 'car' : a.kind,
         });
       }
 
@@ -804,14 +911,47 @@ export class CityPropsManager {
         vTarget = Math.min(vTarget, 3.2);
       }
 
-      // Free-road IDM acceleration
-      const speedRatio = a.curSpeedMs / Math.max(0.5, vTarget);
-      const aFree = Math.max(-bComf, aMax * (1 - speedRatio * speedRatio * speedRatio * speedRatio));
+      // Free-road IDM acceleration (may be overridden to 0 by red light / ARRÊT stop sign)
+      let holdForSignal = false;
+      a.stopCooldownSec = Math.max(0, a.stopCooldownSec - safeDt);
+      if (activeSignalQuery && !a.turn) {
+        const noseX = a.x + a.fwdX * a.halfL;
+        const noseZ = a.z + a.fwdZ * a.halfL;
+        const sig = activeSignalQuery.isRedOrStop(noseX, noseZ, a.fwdX, a.fwdZ);
+        if (sig === 'red') {
+          a.atStopSign = false;
+          a.stopPauseSec = 0;
+          vTarget = 0;
+          holdForSignal = true;
+        } else if (sig === 'stop' && a.stopCooldownSec <= 0) {
+          vTarget = 0;
+          holdForSignal = true;
+          if (a.curSpeedMs <= 0.25) {
+            a.atStopSign = true;
+            a.stopPauseSec += safeDt;
+            if (a.stopPauseSec >= 1.6) {
+              a.atStopSign = false;
+              a.stopPauseSec = 0;
+              a.stopCooldownSec = 4.5;
+              holdForSignal = false;
+              vTarget = a.vCruise * (a.kind === 'snowplow' ? 1 : snowSpeedScale);
+            }
+          }
+        } else if (a.atStopSign) {
+          a.atStopSign = false;
+          a.stopPauseSec = 0;
+        }
+      }
+
+      const speedRatio = holdForSignal ? 0 : a.curSpeedMs / Math.max(0.5, vTarget);
+      const aFree = holdForSignal
+        ? -Math.min(bComf * 1.15, Math.max(1.8, a.curSpeedMs * 0.95))
+        : Math.max(-bComf, aMax * (1 - speedRatio * speedRatio * speedRatio * speedRatio));
 
       let strongestAInt = 0;
       let minObsGap = Infinity;
       let minObsVLead = Infinity;
-      let blockedByObstacle = false;
+      let blockedByObstacle = holdForSignal;
 
       const evalObstacle = (gap: number, vLead: number, s0: number): void => {
         if (gap >= 28) return;
@@ -861,6 +1001,26 @@ export class CityPropsManager {
         }
       }
 
+      // 1A-bis. Crossing pedestrian yielding wedge (forward in [0.5, 11.5] m, |lateral| < halfW + 1.45 m)
+      if (crossingPeds && crossingPeds.length > 0) {
+        for (let p = 0; p < crossingPeds.length; p++) {
+          const ped = crossingPeds[p];
+          const pdx = ped.x - a.x;
+          const pdz = ped.z - a.z;
+          if (Math.abs(pdx) > 18 || Math.abs(pdz) > 18) continue;
+          const localF = pdx * a.fwdX + pdz * a.fwdZ;
+          const fwdFromBumper = localF - a.halfL;
+          if (fwdFromBumper < 0.5 || fwdFromBumper > 11.5) continue;
+          const localR = pdx * rightX + pdz * rightZ;
+          if (Math.abs(localR) < a.halfW + 1.45) {
+            evalObstacle(Math.max(0.05, fwdFromBumper - 0.6), 0, 2.0);
+            if (fwdFromBumper < 4.5) {
+              blockedByObstacle = true;
+            }
+          }
+        }
+      }
+
       // 1B. IDM-lite car-following + converging-intersection tie-breaker
       for (let j = 0; j < count; j++) {
         if (i === j) continue;
@@ -906,6 +1066,9 @@ export class CityPropsManager {
       // Integrate finite acceleration and speed cleanly
       a.accelMs2 = clamp(aFree + strongestAInt, -bEmerg, aMax);
       a.curSpeedMs = Math.max(0, a.curSpeedMs + a.accelMs2 * safeDt);
+      if (holdForSignal && a.curSpeedMs < 0.15) {
+        a.curSpeedMs = 0;
+      }
 
       // Hard anti-clip speed clamp
       if (minObsGap <= 0.35 && a.curSpeedMs > minObsVLead) {
@@ -928,6 +1091,12 @@ export class CityPropsManager {
         const phase = ((this.beaconClock + a.beaconPhaseOffset) * 2.4) % 1;
         const lit = phase < 0.16 || (phase >= 0.28 && phase < 0.44);
         a.vehicle.setBeaconLit(lit);
+      }
+
+      // SPVM Montreal police cruiser alternating red/blue roof lightbar strobe
+      if (a.kind === 'police' && a.vehicle.setPolicePhase) {
+        const phase = ((this.beaconClock + a.beaconPhaseOffset) * 1.8) % 1;
+        a.vehicle.setPolicePhase(phase);
       }
 
       // 2. Advance along current edge or quadratic Bézier TurnArc
@@ -971,7 +1140,7 @@ export class CityPropsManager {
           const choice =
             a.plannedNext ??
             this.roadGraph.chooseNextEdge(a.edge, a.dir, a.dir === 1, {
-              vehicleKind: a.kind,
+              vehicleKind: a.kind === 'police' ? 'car' : a.kind,
             });
           a.plannedNext = null;
 
@@ -1077,6 +1246,7 @@ export class CityPropsManager {
   dispose(): void {
     this.disposeMetroResources();
     this.disposeBixiResources();
+    this.clearParkedCars();
     for (let i = this.trafficAgents.length - 1; i >= 0; i--) {
       this.trafficGroup.remove(this.trafficAgents[i].vehicle.group);
     }

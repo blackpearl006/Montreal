@@ -566,6 +566,10 @@ export class BikeAudioEngine {
   private canalBandpass: BiquadFilterNode | null = null;
   private nightlifeGain: GainNode | null = null;
   private leafGain: GainNode | null = null;
+  private trafficLowGain: GainNode | null = null;
+  private trafficMidGain: GainNode | null = null;
+  private nextCarWhooshAtCtx = 0;
+  private nextCafeClinkAtCtx = 0;
 
   private birdBusGain: GainNode | null = null;
   private churchBellBus: GainNode | null = null;
@@ -1009,6 +1013,35 @@ export class BikeAudioEngine {
     leafGain.connect(out);
     leafSrc.start();
 
+    // Layer 6b: Authentic Montreal Urban Street Traffic Wash (soft distant low hum + subtle tire sheen)
+    const trafficLowSrc = ctx.createBufferSource();
+    trafficLowSrc.buffer = pinkBuffer;
+    trafficLowSrc.loop = true;
+    const trafficLowFilter = this.trackNode(ctx.createBiquadFilter());
+    trafficLowFilter.type = 'lowpass';
+    trafficLowFilter.frequency.value = 145;
+    trafficLowFilter.Q.value = 0.65;
+    const trafficLowGain = this.trackNode(ctx.createGain());
+    trafficLowGain.gain.value = 0;
+    trafficLowSrc.connect(trafficLowFilter);
+    trafficLowFilter.connect(trafficLowGain);
+    trafficLowGain.connect(out);
+    trafficLowSrc.start();
+
+    const trafficMidSrc = ctx.createBufferSource();
+    trafficMidSrc.buffer = pinkBuffer;
+    trafficMidSrc.loop = true;
+    const trafficMidFilter = this.trackNode(ctx.createBiquadFilter());
+    trafficMidFilter.type = 'bandpass';
+    trafficMidFilter.frequency.value = 420;
+    trafficMidFilter.Q.value = 0.65;
+    const trafficMidGain = this.trackNode(ctx.createGain());
+    trafficMidGain.gain.value = 0;
+    trafficMidSrc.connect(trafficMidFilter);
+    trafficMidFilter.connect(trafficMidGain);
+    trafficMidGain.connect(out);
+    trafficMidSrc.start();
+
     // Spatial Sub-Bus A: Woodland Birdsong Bus (dry + subtle stereo canopy delay)
     const birdBusGain = this.trackNode(ctx.createGain());
     birdBusGain.gain.value = 0;
@@ -1086,6 +1119,8 @@ export class BikeAudioEngine {
       ...nightOscs,
       nightlifeLfo,
       leafSrc,
+      trafficLowSrc,
+      trafficMidSrc,
     ];
 
     this.windFilter = windFilter;
@@ -1098,6 +1133,8 @@ export class BikeAudioEngine {
     this.canalGain = canalGain;
     this.nightlifeGain = nightlifeGain;
     this.leafGain = leafGain;
+    this.trafficLowGain = trafficLowGain;
+    this.trafficMidGain = trafficMidGain;
     this.birdBusGain = birdBusGain;
     this.churchBellBus = churchBellBus;
   }
@@ -1133,7 +1170,11 @@ export class BikeAudioEngine {
     if (this.canalGain) this.canalGain.gain.setTargetAtTime(0, now, tc);
     if (this.nightlifeGain) this.nightlifeGain.gain.setTargetAtTime(0, now, tc);
     if (this.leafGain) this.leafGain.gain.setTargetAtTime(0, now, tc);
+    if (this.trafficLowGain) this.trafficLowGain.gain.setTargetAtTime(0, now, tc);
+    if (this.trafficMidGain) this.trafficMidGain.gain.setTargetAtTime(0, now, tc);
     this.nextBirdAtCtx = 0;
+    this.nextCarWhooshAtCtx = 0;
+    this.nextCafeClinkAtCtx = 0;
     this.activeBirdEndsAt = [];
   }
 
@@ -1222,15 +1263,13 @@ export class BikeAudioEngine {
   speakGreeting(opts?: SpeakGreetingOptions): boolean;
   speakGreeting(textFr: string, opts?: Omit<SpeakGreetingOptions, 'text'>): boolean;
   speakGreeting(
-    textOrOpts?: string | SpeakGreetingOptions,
-    extraOpts?: Omit<SpeakGreetingOptions, 'text'>,
+    _textOrOpts?: string | SpeakGreetingOptions,
+    _extraOpts?: Omit<SpeakGreetingOptions, 'text'>,
   ): boolean {
-    if (this.disposed || this.muted || this.backgrounded) return false;
-    const normalized: SpeakGreetingOptions =
-      typeof textOrOpts === 'string'
-        ? { ...extraOpts, text: textOrOpts }
-        : { ...(textOrOpts ?? {}) };
-    return this.voice.speak(normalized);
+    // Robotic browser Web Speech TTS intentionally silenced in favor of natural Montreal street ambience.
+    // On-screen visual speech bubbles remain active & clean.
+    this.voice.cancel();
+    return false;
   }
 
   /**
@@ -1265,13 +1304,13 @@ export class BikeAudioEngine {
     const altitudeM = Math.max(0, params.cameraAltitudeM ?? 0);
     const bedAltitudeFactor = clamp(1 - (altitudeM - 10) / 55, 0, 1);
 
-    // Layer 1a: Breeze / tire hum (max 0.032)
-    this.windGain.gain.setTargetAtTime(breezeT * 0.032, now, 0.18);
-    this.windFilter.frequency.setTargetAtTime(240 + breezeT * 520, now, 0.18);
+    // Layer 1a: Breeze / tire hum (gentle, balanced street feel)
+    this.windGain.gain.setTargetAtTime(breezeT * 0.042, now, 0.2);
+    this.windFilter.frequency.setTargetAtTime(240 + breezeT * 480, now, 0.2);
 
-    // Layer 1b: Cobblestone rumble (max 0.016)
+    // Layer 1b: Cobblestone rumble
     const cobbleT = params.onCobbles ? clamp((speedKmh - 4) / 20, 0, 1) : 0;
-    this.cobbleGain.gain.setTargetAtTime(cobbleT * 0.016, now, 0.15);
+    this.cobbleGain.gain.setTargetAtTime(cobbleT * 0.032, now, 0.15);
 
     // Layer 2: Intensity-scaled winter snow wind or gentle rain texture (max 0.022)
     const isRaining = params.isRaining ?? params.precip === 'rain';
@@ -1294,30 +1333,45 @@ export class BikeAudioEngine {
       this.weatherGain.gain.setTargetAtTime(0, now, 0.3);
     }
 
-    // Layer 3: Warm distant Montreal café terrasse murmur (max 0.018)
+    // Layer 3: Warm Montreal café terrasse murmur & subtle ceramic clinks
     let cafeProximity = 0;
     if (typeof params.nearCafeDistM === 'number' && Number.isFinite(params.nearCafeDistM)) {
-      cafeProximity = Math.pow(clamp(1 - params.nearCafeDistM / 38, 0, 1), 1.5);
+      cafeProximity = Math.pow(clamp(1 - params.nearCafeDistM / 46, 0, 1), 1.3);
     } else if (params.nearCafe) {
       cafeProximity = 1;
     }
-    const cafeNightScale = params.isNight ? 0.55 : 1;
-    const cafeWeatherScale = isRaining || isSnowing ? 0.25 : 1;
+    const cafeNightScale = params.isNight ? 0.68 : 1;
+    const cafeWeatherScale = isRaining || isSnowing ? 0.35 : 1;
     this.cafeGain.gain.setTargetAtTime(
-      0.018 * cafeProximity * cafeNightScale * cafeWeatherScale * bedAltitudeFactor,
+      0.052 * cafeProximity * cafeNightScale * cafeWeatherScale * bedAltitudeFactor,
       now,
       0.35,
     );
+    if (
+      cafeProximity > 0.35 &&
+      bedAltitudeFactor > 0.4 &&
+      !isRaining &&
+      !isSnowing
+    ) {
+      if (this.nextCafeClinkAtCtx <= 0) {
+        this.nextCafeClinkAtCtx = now + 1.8 + Math.random() * 3.0;
+      } else if (now >= this.nextCafeClinkAtCtx) {
+        this.playCafeClink(ctx, now, cafeProximity * cafeNightScale * bedAltitudeFactor);
+        this.nextCafeClinkAtCtx = now + 4.5 + Math.random() * 5.2;
+      }
+    } else {
+      this.nextCafeClinkAtCtx = 0;
+    }
 
-    // Layer 4: Lachine Canal gentle water lapping (<= 60m, hushed in snow & high altitude)
+    // Layer 4: Lachine Canal & Old Port gentle water lapping
     const canalProximity =
       typeof params.canalDistM === 'number' && Number.isFinite(params.canalDistM)
-        ? Math.pow(clamp(1 - params.canalDistM / 60, 0, 1), 1.4)
+        ? Math.pow(clamp(1 - params.canalDistM / 68, 0, 1), 1.3)
         : 0;
     const snowFactor = clamp(params.snowFactor ?? (isSnowing ? 0.8 : 0), 0, 1);
-    const iceAtten = 1 - snowFactor * 0.68;
-    const canalSpeedAtten = 1 - clamp((speedKmh - 18) / 25, 0, 0.35);
-    const canalTarget = 0.016 * canalProximity * iceAtten * canalSpeedAtten * bedAltitudeFactor;
+    const iceAtten = 1 - snowFactor * 0.6;
+    const canalSpeedAtten = 1 - clamp((speedKmh - 18) / 25, 0, 0.3);
+    const canalTarget = 0.046 * canalProximity * iceAtten * canalSpeedAtten * bedAltitudeFactor;
     this.canalGain.gain.setTargetAtTime(canalTarget, now, 0.35);
     this.canalBandpass.frequency.setTargetAtTime(520 + canalProximity * 140, now, 0.4);
 
@@ -1343,8 +1397,37 @@ export class BikeAudioEngine {
     // Layer 6: Soft leafy park canopy breeze (silent on bare winter snow branches)
     const parkWeight = clamp(params.parkWeight ?? 0, 0, 1);
     const leafScale = (1 - snowFactor) * (isSnowing ? 0 : 1);
-    const leafTarget = 0.009 * parkWeight * breezeT * leafScale * bedAltitudeFactor;
+    const leafTarget = 0.016 * parkWeight * breezeT * leafScale * bedAltitudeFactor;
     this.leafGain.gain.setTargetAtTime(leafTarget, now, 0.35);
+
+    // Layer 6b: Soft distant Montreal urban traffic hum (gentle & balanced — zero harsh droning)
+    const urbanFactor = clamp(1 - parkWeight * 0.72, 0.2, 1.0);
+    const nightTrafficScale = params.isNight ? 0.6 : 1.0;
+    const wetTireBoost = isRaining ? 1.25 : 1.0;
+    if (this.trafficLowGain) {
+      this.trafficLowGain.gain.setTargetAtTime(
+        0.052 * urbanFactor * nightTrafficScale * bedAltitudeFactor,
+        now,
+        0.45,
+      );
+    }
+    if (this.trafficMidGain) {
+      this.trafficMidGain.gain.setTargetAtTime(
+        0.022 * urbanFactor * nightTrafficScale * wetTireBoost * bedAltitudeFactor,
+        now,
+        0.45,
+      );
+    }
+
+    // Layer 6c: Soft passing car & STM bus Doppler whooshes at street level
+    if (urbanFactor > 0.35 && bedAltitudeFactor > 0.35 && this.whiteNoiseBuffer) {
+      if (this.nextCarWhooshAtCtx <= 0) {
+        this.nextCarWhooshAtCtx = now + 2.6 + Math.random() * 2.8;
+      } else if (now >= this.nextCarWhooshAtCtx) {
+        this.playPassingVehicleWhoosh(ctx, now, urbanFactor * bedAltitudeFactor, isRaining);
+        this.nextCarWhooshAtCtx = now + 3.8 + Math.random() * 4.8;
+      }
+    }
 
     // Layer 7: Organic 3-species stereo Montreal songbirds
     this.stepBirdsong(ctx, now, {
@@ -1358,6 +1441,102 @@ export class BikeAudioEngine {
       altitudeM,
       speedKmh,
     });
+  }
+
+  private playPassingVehicleWhoosh(
+    ctx: AudioContext,
+    now: number,
+    intensity: number,
+    isWet: boolean,
+  ): void {
+    const out = this.masterGain;
+    if (!out || !this.whiteNoiseBuffer) return;
+
+    const isBus = Math.random() < 0.25;
+    const dur = isBus ? 2.1 : 1.35;
+    const panSign = Math.random() < 0.5 ? -1 : 1;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuffer;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    const startFreq = isBus ? 340 : 620;
+    const endFreq = isBus ? 140 : 210;
+    filter.frequency.setValueAtTime(startFreq * (isWet ? 1.35 : 1), now);
+    filter.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+    filter.Q.value = isBus ? 1.2 : 0.9;
+
+    const env = ctx.createGain();
+    const peak = (isBus ? 0.042 : 0.028) * intensity * (isWet ? 1.2 : 1);
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.exponentialRampToValueAtTime(peak, now + dur * 0.42);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    // Subtle engine hum Doppler sweep
+    const hum = ctx.createOscillator();
+    hum.type = 'triangle';
+    hum.frequency.setValueAtTime(isBus ? 72 : 98, now);
+    hum.frequency.exponentialRampToValueAtTime(isBus ? 48 : 62, now + dur);
+    const humGain = ctx.createGain();
+    humGain.gain.setValueAtTime(0.0001, now);
+    humGain.gain.exponentialRampToValueAtTime((isBus ? 0.016 : 0.008) * intensity, now + dur * 0.45);
+    humGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(filter);
+    filter.connect(env);
+    hum.connect(humGain);
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(panSign * 0.72, now);
+      panner.pan.linearRampToValueAtTime(-panSign * 0.72, now + dur);
+      env.connect(panner);
+      humGain.connect(panner);
+      panner.connect(out);
+    } else {
+      env.connect(out);
+      humGain.connect(out);
+    }
+
+    src.start(now);
+    src.stop(now + dur + 0.05);
+    hum.start(now);
+    hum.stop(now + dur + 0.05);
+  }
+
+  /**
+   * Subtle ceramic espresso cup / glass clink for Montreal café terrasses.
+   */
+  private playCafeClink(ctx: AudioContext, now: number, intensity: number): void {
+    const out = this.masterGain;
+    if (!out) return;
+    const pan = (Math.random() - 0.5) * 0.9;
+    const dest = this.createPanner(ctx, pan, out);
+    const baseFreq = 2280 + Math.random() * 520;
+    const clinks = Math.random() < 0.45 ? 2 : 1;
+
+    for (let c = 0; c < clinks; c++) {
+      const t0 = now + c * (0.09 + Math.random() * 0.06);
+      const partials = [
+        { freq: baseFreq * (c === 0 ? 1 : 1.07), gain: 0.012 * intensity, decay: 0.085 },
+        { freq: baseFreq * 1.63, gain: 0.006 * intensity, decay: 0.055 },
+      ];
+      for (const p of partials) {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(p.freq, t0);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, p.gain), t0 + 0.002);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + p.decay);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t0);
+        osc.stop(t0 + p.decay + 0.015);
+      }
+    }
   }
 
   private stepBirdsong(
@@ -2275,6 +2454,8 @@ export class BikeAudioEngine {
 
     this.activeBirdEndsAt = [];
     this.nextBirdAtCtx = 0;
+    this.nextCarWhooshAtCtx = 0;
+    this.nextCafeClinkAtCtx = 0;
     this.pendingResume = null;
 
     this.whiteNoiseBuffer = null;
@@ -2289,6 +2470,8 @@ export class BikeAudioEngine {
     this.canalBandpass = null;
     this.nightlifeGain = null;
     this.leafGain = null;
+    this.trafficLowGain = null;
+    this.trafficMidGain = null;
     this.birdBusGain = null;
     this.churchBellBus = null;
 

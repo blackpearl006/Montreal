@@ -1,0 +1,19 @@
+# Third-Party Open-Source Assets & Libraries (MIT License)
+
+This project incorporates and adapts MIT-licensed code and assets from the following open-source projects:
+
+1. **terminum-labs/boris-bikes** — https://github.com/terminum-labs/boris-bikes (MIT)
+   - Baked high-poly vehicle meshes (`public/data/vendor/cars/*.car.json`) & `_car.js` decoder
+   - MakeHuman GPU-skinned crowd meshes (`public/data/vendor/people/*.json`), `crowd.js` & `pose.js`
+   - Road-crossing pedestrian logic & traffic light inspiration
+2. **Parthgit0/mumbai-darshan** — https://github.com/Parthgit0/mumbai-darshan (MIT)
+   - Road-following Dijkstra navigation & auto-ride (`guide.js` / `Trip`) pattern
+   - Built atop `terminum-labs/boris-bikes`
+3. **PabloMesquida/three-procedural-locomotion** — https://github.com/PabloMesquida/three-procedural-locomotion (MIT)
+   - Bundled CC0 Mixamo-rigged reference human mesh (`public/models/human_mix_propio.glb`)
+4. **majidmanzarpour/threejs-procedural-animals** — https://github.com/majidmanzarpour/threejs-procedural-animals (MIT)
+   - Procedural SDF dog sculpting & IK locomotion reference/integration
+5. **yomotsu/camera-controls** — https://github.com/yomotsu/camera-controls (MIT)
+   - SmoothDamp spring-damped camera inertia & transitions
+6. **Mugen87/yuka** — https://github.com/Mugen87/yuka (MIT)
+   - Autonomous agent steering & separation behaviors

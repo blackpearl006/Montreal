@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CafeEntry, ChunkData } from './types';
+import type { CafeEntry, ChunkData, WorldSeason } from './types';
 import type { TerrainHeightSampler } from './terrainHeight';
 import type { ArchitecturalMaterialSet } from './textures';
 import type { MuralWallCandidate } from './montrealSoul';
@@ -587,7 +587,8 @@ function getSharedAssets(): SharedChunkAssets {
   // 4. Plateau Wrought-Iron Exterior Staircase Kit
   const plexStairGeo = buildPlexStairGeometry();
 
-  // 5. Upgraded Architectural Montreal Café Pavilion (brick/limestone/side windows/cornice/plinth!)
+  // 5. Upgraded Complete Enclosed 3D Montreal Café Pavilion (5.6m wide × 3.85m tall × 4.6m deep)
+  // Brick/limestone front, left, right & solid rear walls, downward slope plinth, and dark cornice roof slab
   const uvSide: UvRect = { u0: 0.02, v0: 0.52, u1: 0.48, v1: 0.98 };
   const uvFrontBack: UvRect = { u0: 0.52, v0: 0.52, u1: 0.98, v1: 0.98 };
   const uvStone: UvRect = { u0: 0.02, v0: 0.02, u1: 0.48, v1: 0.48 };
@@ -596,23 +597,26 @@ function getSharedAssets(): SharedChunkAssets {
   const cwPos: number[] = [];
   const cwNorm: number[] = [];
   const cwUv: number[] = [];
-  // Main warm Montreal brick & limestone pavilion body
-  appendUvBox(cwPos, cwNorm, cwUv, -2.8, 2.8, 0.24, 3.62, -2.30, 0.0, {
+  // Complete 6-sided rectangular storefront building body (z = -4.60 .. 0.0)
+  appendUvBox(cwPos, cwNorm, cwUv, -2.8, 2.8, 0.24, 3.60, -4.60, 0.0, {
     front: uvFrontBack,
     back: uvFrontBack,
     left: uvSide,
     right: uvSide,
+    top: uvRoof,
+    bottom: uvStone,
   });
   // Downward greystone slope plinth (-1.50m..+0.28m so hillside cafés never float!)
-  appendUvBox(cwPos, cwNorm, cwUv, -2.84, 2.84, -1.50, 0.28, -2.34, 0.04, {
+  appendUvBox(cwPos, cwNorm, cwUv, -2.84, 2.84, -1.50, 0.28, -4.64, 0.04, {
     front: uvStone,
     back: uvStone,
     left: uvStone,
     right: uvStone,
     top: uvStone,
+    bottom: uvStone,
   });
-  // Projecting Saint-Marc limestone cornice crown (+3.62m..+3.88m) + gravel parapet roof
-  appendUvBox(cwPos, cwNorm, cwUv, -2.90, 2.90, 3.62, 3.88, -2.38, 0.10, {
+  // Projecting Saint-Marc limestone cornice crown (+3.60m..+3.85m) + solid dark parapet roof slab
+  appendUvBox(cwPos, cwNorm, cwUv, -2.90, 2.90, 3.60, 3.85, -4.68, 0.10, {
     front: uvStone,
     back: uvStone,
     left: uvStone,
@@ -839,9 +843,10 @@ export function updateSharedChunkMood(opts: {
   isGolden: boolean;
   snowFactor: number;
   isRain?: boolean;
+  season?: WorldSeason;
 }): void {
   if (!sharedAssets) return;
-  const { isNight, isGolden, snowFactor, isRain = false } = opts;
+  const { isNight, isGolden, snowFactor, isRain = false, season } = opts;
 
   const glassGlow = isNight ? 0.92 : isGolden ? 0.45 : isRain ? 0.28 : 0.08;
   sharedAssets.cafeGlassMat.emissiveIntensity = sharedAssets.cafeGlassMat.emissiveMap
@@ -872,7 +877,7 @@ export function updateSharedChunkMood(opts: {
   sharedAssets.parkPathMat.roughness = isRain ? 0.78 : 0.96 - snowClamped * 0.06;
   sharedAssets.parkPathMat.envMapIntensity = isRain ? 0.42 : 0.30;
 
-  sharedAssets.trees.updateMood(snowClamped, isNight, isGolden, isRain);
+  sharedAssets.trees.updateMood(snowClamped, isNight, isGolden, isRain, season);
 }
 
 /**
@@ -965,33 +970,47 @@ function addBatchedCafesFromPayload(
   const walls = new THREE.InstancedMesh(sa.cafeWallGeo, sa.cafeWallMat, count);
   const glasses = new THREE.InstancedMesh(sa.cafeGlassGeo, sa.cafeGlassMat, count);
   const awnings = new THREE.InstancedMesh(sa.cafeAwningGeo, sa.cafeAwningMat, count);
-  const tables = new THREE.InstancedMesh(sa.cafeTableGeo, sa.cafeTableMat, count * 2);
-  const chairs = new THREE.InstancedMesh(sa.cafeChairGeo, sa.cafeChairMat, count * 4);
+  const tableCount = Math.floor(payload.cafeTableMatrices.length / 16);
+  const chairCount = Math.floor(payload.cafeChairMatrices.length / 16);
 
   applyInstanceMatrices(walls, payload.cafeMatrices);
   applyInstanceColors(walls, payload.cafeWallColors);
   applyInstanceMatrices(glasses, payload.cafeMatrices);
   applyInstanceMatrices(awnings, payload.cafeMatrices);
   applyInstanceColors(awnings, payload.cafeAwningColors);
-  applyInstanceMatrices(tables, payload.cafeTableMatrices);
-  applyInstanceMatrices(chairs, payload.cafeChairMatrices);
 
   walls.castShadow = true;
   walls.receiveShadow = true;
   awnings.castShadow = true;
   awnings.receiveShadow = true;
-  tables.castShadow = true;
-  tables.receiveShadow = true;
-  chairs.castShadow = true;
-  chairs.receiveShadow = true;
 
-  disposables.push(walls, glasses, awnings, tables, chairs);
-  group.add(walls, glasses, awnings, tables, chairs);
+  disposables.push(walls, glasses, awnings);
+  group.add(walls, glasses, awnings);
+
+  if (tableCount > 0) {
+    const tables = new THREE.InstancedMesh(sa.cafeTableGeo, sa.cafeTableMat, tableCount);
+    applyInstanceMatrices(tables, payload.cafeTableMatrices);
+    tables.castShadow = true;
+    tables.receiveShadow = true;
+    disposables.push(tables);
+    group.add(tables);
+  }
+
+  if (chairCount > 0) {
+    const chairs = new THREE.InstancedMesh(sa.cafeChairGeo, sa.cafeChairMat, chairCount);
+    applyInstanceMatrices(chairs, payload.cafeChairMatrices);
+    chairs.castShadow = true;
+    chairs.receiveShadow = true;
+    disposables.push(chairs);
+    group.add(chairs);
+  }
 
   if (!payload.cafeSigns) return;
 
   const signGeo = hydratePackedGeometry(payload.cafeSigns);
-  const renderedCafes = payload.cafes.slice(0, Math.min(count, MAX_CAFES_PER_CHUNK));
+  // Keep full MAX_CAFES_PER_CHUNK atlas slot indexing so skipped road-overlapping cafés
+  // never shift UV slots for remaining cafés.
+  const renderedCafes = payload.cafes.slice(0, MAX_CAFES_PER_CHUNK);
 
   const atlasCanvas = makeCanvas(CAFE_ATLAS_W, CAFE_ATLAS_H);
   let signTex: THREE.CanvasTexture | null = null;

@@ -30,6 +30,12 @@ export interface ParsedLod2Submesh {
 export interface Lod2BuildingManagerOptions {
   fetchImpl?: typeof fetch;
   onChunkVisualAttached?: (chunkKey: string) => void;
+  /**
+   * When true (default), renders the real 1,898 Ville de Montréal LOD2 3D building & roof meshes
+   * with a crisp world-space triplanar architectural shader (limestone/brick/slate/glass + warm evening rooms)
+   * instead of the blurry 2013 aerial-oblique orthophoto wall slivers.
+   */
+  useArchitecturalPbr?: boolean;
 }
 
 interface AttachedLod2Chunk {
@@ -199,6 +205,11 @@ export class Lod2BuildingManager {
 
   private readonly fetchImpl: typeof fetch | null;
   private readonly onChunkVisualAttached?: (chunkKey: string) => void;
+  private readonly useArchitecturalPbr: boolean;
+  private readonly archUniforms = {
+    uLod2Glow: { value: 0.0 },
+    uLod2Snow: { value: 0.0 },
+  };
 
   private baseUrl = './lod2/';
   private index: Lod2Index | null = null;
@@ -223,6 +234,7 @@ export class Lod2BuildingManager {
     this.fetchImpl =
       opts?.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
     this.onChunkVisualAttached = opts?.onChunkVisualAttached;
+    this.useArchitecturalPbr = opts?.useArchitecturalPbr ?? true;
     this.recomputeMoodColors();
   }
 
@@ -308,7 +320,9 @@ export class Lod2BuildingManager {
       try {
         const [binRes, atlasResults] = await Promise.all([
           fetchFn(binUrl, { signal: ac.signal }).then((r) => (r.ok ? r.arrayBuffer() : null)),
-          Promise.all(atlasUrls.map((u) => loadWebpTexture(u, fetchFn, ac.signal))),
+          this.useArchitecturalPbr
+            ? Promise.resolve(atlasUrls.map(() => null as THREE.Texture | null))
+            : Promise.all(atlasUrls.map((u) => loadWebpTexture(u, fetchFn, ac.signal))),
         ]);
 
         for (const tex of atlasResults) {
@@ -337,36 +351,162 @@ export class Lod2BuildingManager {
         const chunkGroup = new THREE.Group();
         chunkGroup.name = `lod2-${chunkKey}`;
 
-        // One material per atlas slot (reused if multiple submeshes reference the same atlas)
+        // One material per atlas slot (sharp world-space triplanar architectural PBR by default!)
         const matByAtlas = new Map<number, THREE.MeshStandardMaterial>();
         const getMaterialForAtlas = (atlasIdx: number): THREE.MeshStandardMaterial => {
           const cached = matByAtlas.get(atlasIdx);
           if (cached) return cached;
-          const tex = atlasResults[atlasIdx] ?? null;
+          const tex = this.useArchitecturalPbr ? null : (atlasResults[atlasIdx] ?? null);
           const mat = new THREE.MeshStandardMaterial({
             map: tex,
-            color: this.tintColor.clone(),
-            roughness: 0.85,
-            metalness: 0.04,
-            envMapIntensity: 0.55,
-            emissive: this.emissiveColor.clone(),
+            color: this.useArchitecturalPbr ? 0xffffff : this.tintColor.clone(),
+            roughness: this.useArchitecturalPbr ? 0.62 : 0.85,
+            metalness: this.useArchitecturalPbr ? 0.14 : 0.04,
+            envMapIntensity: this.useArchitecturalPbr ? 0.92 : 0.55,
+            side: this.useArchitecturalPbr ? THREE.DoubleSide : THREE.FrontSide,
+            emissive: this.useArchitecturalPbr ? new THREE.Color(0x000000) : this.emissiveColor.clone(),
             emissiveMap: tex,
             emissiveIntensity: tex ? this.emissiveIntensity : 0,
           });
+          if (this.useArchitecturalPbr) {
+            mat.customProgramCacheKey = () => 'mtl-lod2-arch-pbr-v1';
+            mat.onBeforeCompile = (shader) => {
+              shader.uniforms.uLod2Glow = this.archUniforms.uLod2Glow;
+              shader.uniforms.uLod2Snow = this.archUniforms.uLod2Snow;
+              shader.vertexShader = shader.vertexShader
+                .replace(
+                  '#include <common>',
+                  '#include <common>\nvarying vec3 vL2World;\nvarying vec3 vL2Norm;',
+                )
+                .replace(
+                  '#include <worldpos_vertex>',
+                  '#include <worldpos_vertex>\nvL2World = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvL2Norm = normalize(mat3(modelMatrix) * normal);',
+                );
+              shader.fragmentShader = shader.fragmentShader
+                .replace(
+                  '#include <common>',
+                  `#include <common>
+uniform float uLod2Glow;
+uniform float uLod2Snow;
+varying vec3 vL2World;
+varying vec3 vL2Norm;
+float l2Hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }`,
+                )
+                .replace(
+                  '#include <color_fragment>',
+                  `#include <color_fragment>
+{
+  // Authentic Montreal LOD2 triplanar architectural shading (zero aerial orthophoto blur!)
+  float upAmt = clamp(vL2Norm.y, 0.0, 1.0);
+  if (upAmt > 0.55) {
+    // Pitched slate / mansard / gravel roofs with subtle seam texture & winter snow
+    float seam = step(0.92, fract(vL2World.x * 0.45)) * 0.08 + step(0.92, fract(vL2World.z * 0.45)) * 0.08;
+    vec3 roofSlate = vec3(0.30, 0.32, 0.36) * (1.0 - seam);
+    diffuseColor.rgb = mix(roofSlate, vec3(0.92, 0.95, 0.98), uLod2Snow * smoothstep(0.55, 0.85, upAmt));
+  } else {
+    // Choose architectural palette per block (greystone, warm brick, limestone, modern glass)
+    vec2 blockId = floor(vL2World.xz * 0.035);
+    float bSeed = l2Hash(blockId);
+    vec2 horiz = abs(vL2Norm.x) > abs(vL2Norm.z) ? vL2World.zy : vL2World.xy;
+    vec2 cell = floor(horiz * vec2(0.30, 0.28));
+    vec2 f = fract(horiz * vec2(0.30, 0.28));
+    float isWin = step(0.18, f.x) * step(f.x, 0.82) * step(0.24, f.y) * step(f.y, 0.84);
+    float sill = step(0.16, f.x) * step(f.x, 0.84) * step(0.19, f.y) * step(f.y, 0.24);
+    float cornice = step(0.92, fract(vL2World.y * 0.28));
+    vec3 masonry = bSeed < 0.32
+      ? vec3(0.56, 0.33, 0.26)   // Plateau / Old Mtl warm red brick
+      : (bSeed < 0.68
+        ? vec3(0.64, 0.61, 0.56) // Classic Montreal greystone / limestone
+        : vec3(0.46, 0.50, 0.56)); // Downtown modernist curtain-wall
+    // Ground-floor dark European/Montreal commercial storefront base
+    float isGround = step(vL2World.y, 26.0) * 0.0;
+    vec3 glass = vec3(0.14, 0.20, 0.28) * (0.85 + 0.30 * l2Hash(cell));
+    vec3 wall = mix(masonry * (1.0 - cornice * 0.14), vec3(0.76, 0.74, 0.70), sill * 0.65);
+    diffuseColor.rgb = mix(wall, glass, isWin);
+  }
+}`,
+                )
+                .replace(
+                  '#include <emissivemap_fragment>',
+                  `#include <emissivemap_fragment>
+if (abs(vL2Norm.y) < 0.52 && uLod2Glow > 0.01) {
+  vec2 horiz = abs(vL2Norm.x) > abs(vL2Norm.z) ? vL2World.zy : vL2World.xy;
+  vec2 cell = floor(horiz * vec2(0.30, 0.28));
+  vec2 f = fract(horiz * vec2(0.30, 0.28));
+  float inWin = step(0.19, f.x) * step(f.x, 0.81) * step(0.25, f.y) * step(f.y, 0.83);
+  float r = l2Hash(cell);
+  float lit = step(0.44, r);
+  vec3 warm = mix(vec3(1.0, 0.72, 0.36), vec3(0.75, 0.86, 1.0), step(0.86, r));
+  totalEmissiveRadiance += warm * inWin * lit * uLod2Glow * 0.62;
+}`,
+                );
+            };
+          }
           matByAtlas.set(atlasIdx, mat);
           createdMats.push(mat);
           return mat;
+        };
+
+        // Exclude LOD2 triangles sitting inside full custom hero landmark footprints
+        // (full AABB for Complexe Desjardins avoids slicing neighboring walls into hollow shards!)
+        const HERO_EXCL_AABB: ReadonlyArray<[number, number, number, number]> = [
+          [161, -391, 397, -154],    // Complexe Desjardins full block (all 3 towers + mall podium)
+          [-892, 816, -810, 892],    // Concordia Hall Building (reveals real colonnaded glass lobby!)
+          [1430, -520, 1620, -290],  // La Grande Roue + Bassin Bonsecours + Voiles en Voiles / Zipline
+          [1245, -60, 1340, 110],    // Montreal Science Centre & IMAX®TELUS pier
+          [1630, -835, 1770, -640],  // Tour de l'Horloge & Plage de l'Horloge
+        ];
+        const HERO_EXCL_CIRC: ReadonlyArray<[number, number, number]> = [
+          [-717.8, 22.2, 42],   // McGill Arts Building
+          [-577.3, 155.6, 30],  // McGill Roddick Gates
+          [-851.4, 854.1, 42],  // Concordia Hall Building
+          [-802.1, 1046.8, 38], // Concordia EV
+          [-868.2, 1079.7, 35], // Concordia MB
+        ];
+        const filterSubmeshIndices = (sm: ParsedLod2Submesh): Uint32Array => {
+          const out: number[] = [];
+          const pos = sm.positions;
+          const idx = sm.indices;
+          for (let t = 0; t + 2 < idx.length; t += 3) {
+            const a = idx[t] * 3;
+            const b = idx[t + 1] * 3;
+            const c = idx[t + 2] * 3;
+            const cx = (pos[a] + pos[b] + pos[c]) / 3;
+            const cz = (pos[a + 2] + pos[b + 2] + pos[c + 2]) / 3;
+            let skip = false;
+            for (let e = 0; e < HERO_EXCL_AABB.length; e++) {
+              const [minX, minZ, maxX, maxZ] = HERO_EXCL_AABB[e];
+              if (cx >= minX && cx <= maxX && cz >= minZ && cz <= maxZ) {
+                skip = true;
+                break;
+              }
+            }
+            if (!skip) {
+              for (let e = 0; e < HERO_EXCL_CIRC.length; e++) {
+                const [ex, ez, er] = HERO_EXCL_CIRC[e];
+                if ((cx - ex) * (cx - ex) + (cz - ez) * (cz - ez) < er * er) {
+                  skip = true;
+                  break;
+                }
+              }
+            }
+            if (!skip) out.push(idx[t], idx[t + 1], idx[t + 2]);
+          }
+          return new Uint32Array(out);
         };
 
         for (let i = 0; i < submeshes.length; i++) {
           const sm = submeshes[i];
           if (sm.vertCount === 0 || sm.indexCount === 0) continue;
 
+          const filteredIdx = this.useArchitecturalPbr ? filterSubmeshIndices(sm) : sm.indices;
+          if (filteredIdx.length === 0) continue;
+
           const geo = new THREE.BufferGeometry();
           geo.setAttribute('position', new THREE.BufferAttribute(sm.positions, 3));
           geo.setAttribute('normal', new THREE.BufferAttribute(sm.normals, 3, true));
           geo.setAttribute('uv', new THREE.BufferAttribute(sm.uvs, 2, true));
-          geo.setIndex(new THREE.BufferAttribute(sm.indices, 1));
+          geo.setIndex(new THREE.BufferAttribute(filteredIdx, 1));
           geo.computeBoundingSphere();
           geo.computeBoundingBox();
           createdGeos.push(geo);
@@ -459,8 +599,11 @@ export class Lod2BuildingManager {
     this.moodIsNight = isNight;
     this.moodIsGolden = isGolden;
     this.moodSnowFactor = snowFactor;
+    this.archUniforms.uLod2Glow.value = isNight ? 1.0 : isGolden ? 0.45 : 0.0;
+    this.archUniforms.uLod2Snow.value = Math.max(0, Math.min(1, snowFactor));
     this.recomputeMoodColors();
 
+    if (this.useArchitecturalPbr) return;
     for (const entry of this.attached.values()) {
       for (let i = 0; i < entry.materials.length; i++) {
         const mat = entry.materials[i];

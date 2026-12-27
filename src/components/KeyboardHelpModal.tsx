@@ -312,6 +312,24 @@ export function KeyboardHelpModal({
           <p>
             <span className="font-semibold">{isFr ? 'Inspiré par :' : 'Inspired by:'}</span>{' '}
             <a
+              href="https://github.com/william-wei-zhu/opencities"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              OpenCities (MIT)
+            </a>
+            ,{' '}
+            <a
+              href="https://virtua.city/canada/montreal"
+              target="_blank"
+              rel="noreferrer"
+              className="underline decoration-current/40 hover:decoration-current"
+            >
+              Virtua.City
+            </a>
+            ,{' '}
+            <a
               href="https://ridecambridge.com/"
               target="_blank"
               rel="noreferrer"

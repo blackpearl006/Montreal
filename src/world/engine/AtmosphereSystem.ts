@@ -1,14 +1,17 @@
 import * as THREE from 'three';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import type { MontrealWeather } from '../../types/montreal';
-import type { WorldMood } from '../types';
+import type { WorldMood, WorldSeason } from '../types';
 
 export type PrecipKind = 'none' | 'snow' | 'rain';
 
 export interface AtmosphereMoodPayload {
   isNight: boolean;
   isGolden: boolean;
+  isBlueHour: boolean;
   snowFactor: number;
   isRain: boolean;
+  season: WorldSeason;
 }
 
 export interface AtmosphereSystemOptions {
@@ -17,7 +20,7 @@ export interface AtmosphereSystemOptions {
   waterMat?: THREE.MeshStandardMaterial;
   isMobile?: boolean;
   onMaterialsMood?: (opts: AtmosphereMoodPayload) => void;
-  onGroundColors?: (snowFactor: number, isNight: boolean) => void;
+  onGroundColors?: (snowFactor: number, isNight: boolean, season: WorldSeason) => void;
 }
 
 export interface AtmosphereStepResult {
@@ -27,7 +30,9 @@ export interface AtmosphereStepResult {
   twilight: number;
   isNight: boolean;
   isGolden: boolean;
+  isBlueHour: boolean;
   isRain: boolean;
+  season: WorldSeason;
   driftPhaseEn: string;
   driftPhaseFr: string;
   effectiveWeatherEn: string;
@@ -35,7 +40,7 @@ export interface AtmosphereStepResult {
   shadowDirty: boolean;
 }
 
-type EffectiveAtmosphere = 'day' | 'golden' | 'snow' | 'rain' | 'night';
+type EffectiveAtmosphere = 'day' | 'golden' | 'blue-hour' | 'snow' | 'rain' | 'night';
 
 const SKY_VERTEX_SHADER = `
   varying vec3 vWorldPos;
@@ -50,12 +55,79 @@ const SKY_FRAGMENT_VISIBLE = `
   uniform vec3 topColor;
   uniform vec3 horizonColor;
   uniform vec3 bottomColor;
+  uniform vec3 sunDir;
+  uniform vec3 sunColor;
+  uniform vec3 cloudColor;
+  uniform float cloudOpacity;
+  uniform float starVisibility;
+  uniform float uTime;
   varying vec3 vWorldPos;
+
+  float skyHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+  float skyNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(skyHash(i), skyHash(i + vec2(1.0, 0.0)), f.x),
+      mix(skyHash(i + vec2(0.0, 1.0)), skyHash(i + vec2(1.0, 1.0)), f.x),
+      f.y
+    );
+  }
+  float skyFbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 4; i++) {
+      v += a * skyNoise(p);
+      p = rot * p * 2.03;
+      a *= 0.5;
+    }
+    return v;
+  }
+
   void main() {
-    float h = normalize(vWorldPos).y;
+    vec3 dir = normalize(vWorldPos);
+    float h = dir.y;
     vec3 col = h >= 0.0
-      ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.56))
+      ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.52))
       : mix(horizonColor, bottomColor, clamp(-h * 4.0, 0.0, 1.0));
+
+    // Sun glow halo & crisp solar disc
+    vec3 sd = normalize(sunDir);
+    float sunDot = max(dot(dir, sd), 0.0);
+    if (sd.y > -0.15) {
+      float haloVis = smoothstep(-0.15, 0.12, sd.y);
+      col += sunColor * pow(sunDot, 12.0) * 0.28 * haloVis;
+      col += sunColor * pow(sunDot, 96.0) * 0.55 * haloVis;
+      col += sunColor * smoothstep(0.9988, 0.9996, sunDot) * 1.45 * haloVis;
+    }
+
+    // Layered sunlit cirrus / cumulus fBm clouds
+    if (h > 0.015 && cloudOpacity > 0.01) {
+      vec2 cuv = dir.xz / (h + 0.18) * 1.35 + vec2(uTime * 0.008, uTime * 0.003);
+      float c1 = skyFbm(cuv);
+      float c2 = skyFbm(cuv * 2.15 + vec2(4.2, -2.7));
+      float dens = smoothstep(0.46, 0.78, c1 * 0.7 + c2 * 0.3);
+      float rim = pow(sunDot, 3.0) * 0.45 + smoothstep(0.42, 0.76, c2) * 0.22;
+      vec3 litCloud = mix(cloudColor * 0.78, cloudColor * 1.18 + sunColor * 0.26, clamp(rim + 0.3, 0.0, 1.0));
+      float fade = smoothstep(0.015, 0.16, h) * (1.0 - smoothstep(0.86, 1.0, h) * 0.15);
+      col = mix(col, litCloud, dens * cloudOpacity * fade);
+    }
+
+    // Twinkling stars at blue hour & night
+    if (h > 0.06 && starVisibility > 0.01) {
+      vec2 suv = floor(dir.xz / (h + 0.08) * 185.0);
+      float st = skyHash(suv);
+      if (st > 0.9945) {
+        float twinkle = 0.65 + 0.35 * sin(uTime * 2.6 + st * 900.0);
+        float alpha = smoothstep(0.06, 0.35, h) * starVisibility * twinkle;
+        col += vec3(0.95, 0.96, 1.0) * alpha * 0.95;
+      }
+    }
+
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -104,7 +176,7 @@ export class AtmosphereSystem {
   private readonly scene: THREE.Scene;
   private readonly waterMat: THREE.MeshStandardMaterial | null;
   private readonly onMaterialsMood?: (opts: AtmosphereMoodPayload) => void;
-  private readonly onGroundColors?: (snowFactor: number, isNight: boolean) => void;
+  private readonly onGroundColors?: (snowFactor: number, isNight: boolean, season: WorldSeason) => void;
 
   readonly sunLight: THREE.DirectionalLight;
   readonly hemiLight: THREE.HemisphereLight;
@@ -112,17 +184,20 @@ export class AtmosphereSystem {
   private readonly skyDome: THREE.Mesh;
   private readonly fog: THREE.FogExp2;
 
-  // Isolated linear PMREM procedural sky environment
+  // Isolated linear PMREM procedural sky environment + progressive Poly Haven HDRI
   private pmrem: THREE.PMREMGenerator | null = null;
   private envScene: THREE.Scene | null = null;
   private envSkyGeo: THREE.SphereGeometry | null = null;
   private envSkyMat: THREE.ShaderMaterial | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
+  private hdriRT: THREE.WebGLRenderTarget | null = null;
+  private hdriLoaded = false;
   private readonly lastEnvTop = new THREE.Color(-1, -1, -1);
   private readonly lastEnvHorizon = new THREE.Color(-1, -1, -1);
   private readonly lastEnvBottom = new THREE.Color(-1, -1, -1);
   private lastEnvBakeAt = -Infinity;
   private currentEnvIntensity = 0.78;
+  private _season: WorldSeason = 'autumn';
 
   // Instanced fluffy Montreal clouds (64 puffs -> 1 draw call)
   private readonly cloudMesh: THREE.InstancedMesh;
@@ -161,11 +236,15 @@ export class AtmosphereSystem {
     hemiIntensity: 0.68,
     water: new THREE.Color(0x528fb8),
     cloudTint: new THREE.Color(0xffffff),
-    envIntensity: 0.78,
+    cloudOpacity: 0.55,
+    sunDir: new THREE.Vector3(0.55, 0.62, 0.45).normalize(),
+    starVisibility: 0.0,
+    envIntensity: 0.85,
     snowFactor: 0,
     twilight: 0,
     isNight: false,
     isGolden: false,
+    isBlueHour: false,
     isRain: false,
   };
 
@@ -174,7 +253,9 @@ export class AtmosphereSystem {
   private lastAppliedSnowFactor = -1;
   private lastAppliedNight = false;
   private lastAppliedGolden = false;
+  private lastAppliedBlueHour = false;
   private lastAppliedRain = false;
+  private lastAppliedSeason: WorldSeason = 'autumn';
 
   // Shadow texel-snapping tracking
   private shadowFrustumHalf: number;
@@ -204,6 +285,12 @@ export class AtmosphereSystem {
         topColor: topUniform,
         horizonColor: horizonUniform,
         bottomColor: bottomUniform,
+        sunDir: { value: new THREE.Vector3(0.55, 0.62, 0.45).normalize() },
+        sunColor: { value: new THREE.Color(0xfff1d6) },
+        cloudColor: { value: new THREE.Color(0xffffff) },
+        cloudOpacity: { value: 0.52 },
+        starVisibility: { value: 0.0 },
+        uTime: { value: 0.0 },
       },
       vertexShader: SKY_VERTEX_SHADER,
       fragmentShader: SKY_FRAGMENT_VISIBLE,
@@ -331,6 +418,39 @@ export class AtmosphereSystem {
     } catch {
       this.disposeEnvPmrem();
     }
+
+    // Progressively load Poly Haven CC0 1K HDRI for photoreal specular IBL on glass, cars & wet roads
+    if (opts.renderer && this.pmrem && typeof window !== 'undefined' && typeof fetch === 'function') {
+      const pmremRef = this.pmrem;
+      const rgbeLoader = new RGBELoader();
+      rgbeLoader.load(
+        './textures/hdri/montreal_sky_1k.hdr',
+        (hdrTex) => {
+          if (this.disposed || this.pmrem !== pmremRef) {
+            hdrTex.dispose();
+            return;
+          }
+          try {
+            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+            const rt = pmremRef.fromEquirectangular(hdrTex);
+            hdrTex.dispose();
+            this.hdriRT?.dispose();
+            this.hdriRT = rt;
+            this.hdriLoaded = true;
+            if (!this.atmoTarget.isNight && !this.atmoTarget.isBlueHour) {
+              this.scene.environment = rt.texture;
+              this.scene.environmentIntensity = this.currentEnvIntensity;
+            }
+          } catch {
+            hdrTex.dispose();
+          }
+        },
+        undefined,
+        () => {
+          // Keep procedural sky PMREM fallback silently if offline/blocked
+        },
+      );
+    }
   }
 
   get precipKind(): PrecipKind {
@@ -351,6 +471,34 @@ export class AtmosphereSystem {
 
   get isGolden(): boolean {
     return this.atmoTarget.isGolden;
+  }
+
+  get isBlueHour(): boolean {
+    return this.atmoTarget.isBlueHour;
+  }
+
+  get season(): WorldSeason {
+    return this._season;
+  }
+
+  setSeason(season: WorldSeason): void {
+    if (this._season === season) return;
+    this._season = season;
+    this.lastAppliedSeason = 'autumn' === season ? 'summer' : 'autumn'; // force callback emit on next step
+    if (season === 'winter' && this._mood !== 'snow' && this._mood !== 'night') {
+      this.atmoTarget.snowFactor = Math.max(this.atmoTarget.snowFactor, 0.78);
+    } else if (season !== 'winter' && this._mood !== 'snow' && this._mood !== 'live') {
+      this.atmoTarget.snowFactor = 0;
+    }
+    this.onMaterialsMood?.({
+      isNight: this.atmoTarget.isNight,
+      isGolden: this.atmoTarget.isGolden,
+      isBlueHour: this.atmoTarget.isBlueHour,
+      snowFactor: this._snowFactor,
+      isRain: this.atmoTarget.isRain,
+      season: this._season,
+    });
+    this.onGroundColors?.(this._snowFactor, this.atmoTarget.isNight, this._season);
   }
 
   get isRain(): boolean {
@@ -452,9 +600,13 @@ export class AtmosphereSystem {
     }
 
     if (mood === 'golden') {
-      this.applyVisualAtmosphere('golden', 'none', 0);
+      this.applyVisualAtmosphere('golden', 'none', this._season === 'winter' ? 0.78 : 0);
       this._effectiveWeatherEn = 'Golden Hour';
-      this._effectiveWeatherFr = 'Fin de jour';
+      this._effectiveWeatherFr = 'Heure dorée';
+    } else if (mood === 'blue-hour') {
+      this.applyVisualAtmosphere('blue-hour', 'none', this._season === 'winter' ? 0.82 : 0);
+      this._effectiveWeatherEn = 'Blue Hour';
+      this._effectiveWeatherFr = 'Heure bleue';
     } else if (mood === 'snow') {
       this.applyVisualAtmosphere('snow', 'snow', 0.92);
       this._effectiveWeatherEn = 'Snow Flurry';
@@ -464,11 +616,11 @@ export class AtmosphereSystem {
       this._effectiveWeatherEn = 'Montreal Rain';
       this._effectiveWeatherFr = 'Pluie montréalaise';
     } else if (mood === 'night') {
-      this.applyVisualAtmosphere('night', 'none', 0.25);
+      this.applyVisualAtmosphere('night', 'none', this._season === 'winter' ? 0.85 : 0.25);
       this._effectiveWeatherEn = 'Montreal Night';
       this._effectiveWeatherFr = 'Nuit montréalaise';
     } else {
-      this.applyVisualAtmosphere('day', 'none', 0);
+      this.applyVisualAtmosphere('day', 'none', this._season === 'winter' ? 0.78 : 0);
       this._effectiveWeatherEn = 'Sunny';
       this._effectiveWeatherFr = 'Soleil';
     }
@@ -480,6 +632,7 @@ export class AtmosphereSystem {
     snowFactor: number,
   ): void {
     const isNight = effective === 'night';
+    const isBlueHour = effective === 'blue-hour';
     const isGolden = effective === 'golden';
     const isRain = effective === 'rain' || precip === 'rain';
 
@@ -492,11 +645,30 @@ export class AtmosphereSystem {
     const t = this.atmoTarget;
     t.isNight = isNight;
     t.isGolden = isGolden;
+    t.isBlueHour = isBlueHour;
     t.isRain = isRain;
     t.snowFactor = snowFactor;
-    t.twilight = isNight ? 1.0 : isGolden ? 0.62 : 0.08;
+    t.twilight = isNight ? 1.0 : isBlueHour ? 0.85 : isGolden ? 0.62 : 0.08;
 
-    if (isNight) {
+    if (isBlueHour) {
+      t.top.setHex(0x283268);
+      t.horizon.setHex(0xd496b2);
+      t.bottom.setHex(0x4b476e);
+      t.fog.setHex(0x6e5f87);
+      t.fogDensity = 0.00046;
+      t.sun.setHex(0xffb8cf);
+      t.sunIntensity = 1.65;
+      t.hemiSky.setHex(0x8e9cd6);
+      t.hemiGround.setHex(0x4a4661);
+      t.hemiIntensity = 1.38;
+      t.water.setHex(0x3a5b88);
+      t.cloudTint.setHex(0xe0a8c2);
+      t.cloudOpacity = 0.45;
+      t.sunDir.set(-0.78, 0.08, 0.42).normalize();
+      t.starVisibility = 0.85;
+      t.envIntensity = 1.08;
+      this.cloudMesh.visible = false;
+    } else if (isNight) {
       t.top.setHex(0x070f20);
       t.horizon.setHex(0x1b2e4d);
       t.bottom.setHex(0x0e1626);
@@ -509,68 +681,88 @@ export class AtmosphereSystem {
       t.hemiIntensity = 0.56;
       t.water.setHex(0x162f48);
       t.cloudTint.setHex(0x364760);
-      t.envIntensity = 0.38;
+      t.cloudOpacity = 0.18;
+      t.sunDir.set(-0.4, -0.3, 0.4).normalize();
+      t.starVisibility = 1.0;
+      t.envIntensity = 0.42;
       this.cloudMesh.visible = false;
     } else if (isGolden) {
       t.top.setHex(0x2f5597);
       t.horizon.setHex(0xf7b279);
       t.bottom.setHex(0xc98f74);
       t.fog.setHex(0xebb78d);
-      t.fogDensity = 0.00056;
+      t.fogDensity = 0.00050;
       t.sun.setHex(0xffb970);
-      t.sunIntensity = 2.35;
+      t.sunIntensity = 2.45;
       t.hemiSky.setHex(0x9fb8e0);
       t.hemiGround.setHex(0x594a44);
-      t.hemiIntensity = 0.62;
-      t.water.setHex(0x6183a3);
+      t.hemiIntensity = 0.66;
+      t.water.setHex(0x56789c);
       t.cloudTint.setHex(0xffd7b5);
-      t.envIntensity = 0.74;
-      this.cloudMesh.visible = true;
+      t.cloudOpacity = 0.58;
+      t.sunDir.set(-0.82, 0.19, 0.36).normalize();
+      t.starVisibility = 0.0;
+      t.envIntensity = 0.82;
+      this.cloudMesh.visible = false;
     } else if (effective === 'snow') {
       t.top.setHex(0x8ba7bf);
       t.horizon.setHex(0xe0ebf5);
       t.bottom.setHex(0xd0dce6);
       t.fog.setHex(0xdce6f0);
-      t.fogDensity = 0.0009;
+      t.fogDensity = 0.00082;
       t.sun.setHex(0xf0f6ff);
-      t.sunIntensity = 1.32;
+      t.sunIntensity = 1.38;
       t.hemiSky.setHex(0xdce8f4);
       t.hemiGround.setHex(0x9aa9b8);
-      t.hemiIntensity = 0.88;
-      t.water.setHex(0x6487a3);
+      t.hemiIntensity = 0.90;
+      t.water.setHex(0x5e829e);
       t.cloudTint.setHex(0xe6edf4);
-      t.envIntensity = 0.72;
-      this.cloudMesh.visible = true;
+      t.cloudOpacity = 0.84;
+      t.sunDir.set(0.42, 0.52, 0.45).normalize();
+      t.starVisibility = 0.0;
+      t.envIntensity = 0.78;
+      this.cloudMesh.visible = false;
     } else if (effective === 'rain') {
       t.top.setHex(0x4b5f75);
       t.horizon.setHex(0x94a7ba);
       t.bottom.setHex(0x788899);
       t.fog.setHex(0x93a6b8);
-      t.fogDensity = 0.00084;
+      t.fogDensity = 0.00078;
       t.sun.setHex(0xcfe0f2);
-      t.sunIntensity = 1.08;
+      t.sunIntensity = 1.15;
       t.hemiSky.setHex(0x9db4cc);
       t.hemiGround.setHex(0x4d555e);
-      t.hemiIntensity = 0.74;
-      t.water.setHex(0x446682);
+      t.hemiIntensity = 0.78;
+      t.water.setHex(0x3f617d);
       t.cloudTint.setHex(0x9caab8);
-      t.envIntensity = 0.68;
-      this.cloudMesh.visible = true;
+      t.cloudOpacity = 0.92;
+      t.sunDir.set(0.35, 0.58, 0.45).normalize();
+      t.starVisibility = 0.0;
+      t.envIntensity = 0.72;
+      this.cloudMesh.visible = false;
     } else {
-      t.top.setHex(0x367fd1);
+      t.top.setHex(0x2d74c7);
       t.horizon.setHex(0xd6e8f8);
       t.bottom.setHex(0xc8d9e6);
-      t.fog.setHex(0xd5e6f5);
-      t.fogDensity = 0.00046;
+      t.fog.setHex(0xd4e5f5);
+      t.fogDensity = 0.00042;
       t.sun.setHex(0xfff3df);
-      t.sunIntensity = 2.15;
+      t.sunIntensity = 2.25;
       t.hemiSky.setHex(0xd8ecff);
       t.hemiGround.setHex(0x636b64);
-      t.hemiIntensity = 0.68;
-      t.water.setHex(0x528fb8);
+      t.hemiIntensity = 0.72;
+      t.water.setHex(0x366d96);
       t.cloudTint.setHex(0xffffff);
-      t.envIntensity = 0.78;
-      this.cloudMesh.visible = true;
+      t.cloudOpacity = 0.52;
+      t.sunDir.set(0.55, 0.62, 0.45).normalize();
+      t.starVisibility = 0.0;
+      t.envIntensity = 0.92;
+      this.cloudMesh.visible = false;
+    }
+
+    // Use real Poly Haven HDRI during day/golden/blue-hour/rain/snow; sky PMREM during deep night
+    if (this.hdriLoaded && this.hdriRT) {
+      this.scene.environment = t.isNight && !t.isBlueHour && this.envRT ? this.envRT.texture : this.hdriRT.texture;
     }
   }
 
@@ -598,7 +790,10 @@ export class AtmosphereSystem {
     const next = this.pmrem.fromScene(this.envScene, 0.04);
     const prev = this.envRT;
     this.envRT = next;
-    this.scene.environment = next.texture;
+    // Only bind procedural sky PMREM when HDRI isn't active (or during night/blue-hour)
+    if (!this.hdriLoaded || this.atmoTarget.isNight) {
+      this.scene.environment = next.texture;
+    }
     prev?.dispose();
 
     this.lastEnvTop.copy(top);
@@ -660,7 +855,9 @@ export class AtmosphereSystem {
         twilight: this._twilight,
         isNight: this.atmoTarget.isNight,
         isGolden: this.atmoTarget.isGolden,
+        isBlueHour: this.atmoTarget.isBlueHour,
         isRain: this.atmoTarget.isRain,
+        season: this._season,
         driftPhaseEn: this._driftPhaseEn,
         driftPhaseFr: this._driftPhaseFr,
         effectiveWeatherEn: this._effectiveWeatherEn,
@@ -695,6 +892,17 @@ export class AtmosphereSystem {
     this.cloudBaseColor.lerp(t.cloudTint, k);
     this.cloudMat.color.copy(this.cloudBaseColor);
 
+    // Sync upgraded sky shader uniforms (sun, fBm clouds, stars, time)
+    const skyU = this.skyMat.uniforms;
+    (skyU.sunDir.value as THREE.Vector3).lerp(t.sunDir, k).normalize();
+    (skyU.sunColor.value as THREE.Color).lerp(t.sun, k);
+    (skyU.cloudColor.value as THREE.Color).lerp(t.cloudTint, k);
+    skyU.cloudOpacity.value += (t.cloudOpacity - skyU.cloudOpacity.value) * k;
+    skyU.starVisibility.value += (t.starVisibility - skyU.starVisibility.value) * k;
+    if (!reducedMotion) {
+      skyU.uTime.value = now * 0.001;
+    }
+
     if (this.waterMat) {
       this.waterMat.color.lerp(t.water, k);
       const targetWaterRoughness = t.isRain ? 0.14 : 0.1;
@@ -713,24 +921,30 @@ export class AtmosphereSystem {
     // Throttled PMREM sky envMap re-bake when sky delta > 0.045 (>= 350ms)
     this.refreshSkyEnvMap(false, now);
 
-    // Notify materials & terrain only on meaningful snow/mood transitions
+    // Notify materials & terrain only on meaningful snow/mood/season transitions
     if (
       Math.abs(this._snowFactor - this.lastAppliedSnowFactor) > 0.035 ||
       t.isNight !== this.lastAppliedNight ||
       t.isGolden !== this.lastAppliedGolden ||
-      t.isRain !== this.lastAppliedRain
+      t.isBlueHour !== this.lastAppliedBlueHour ||
+      t.isRain !== this.lastAppliedRain ||
+      this._season !== this.lastAppliedSeason
     ) {
       this.lastAppliedSnowFactor = this._snowFactor;
       this.lastAppliedNight = t.isNight;
       this.lastAppliedGolden = t.isGolden;
+      this.lastAppliedBlueHour = t.isBlueHour;
       this.lastAppliedRain = t.isRain;
+      this.lastAppliedSeason = this._season;
       this.onMaterialsMood?.({
         isNight: t.isNight,
         isGolden: t.isGolden,
+        isBlueHour: t.isBlueHour,
         snowFactor: this._snowFactor,
         isRain: t.isRain,
+        season: this._season,
       });
-      this.onGroundColors?.(this._snowFactor, t.isNight);
+      this.onGroundColors?.(this._snowFactor, t.isNight, this._season);
     }
 
     // 3. Anchor sky dome to camera & texel-snap sun shadow camera around rider
@@ -813,7 +1027,9 @@ export class AtmosphereSystem {
       twilight: this._twilight,
       isNight: t.isNight,
       isGolden: t.isGolden,
+      isBlueHour: t.isBlueHour,
       isRain: t.isRain,
+      season: this._season,
       driftPhaseEn: this._driftPhaseEn,
       driftPhaseFr: this._driftPhaseFr,
       effectiveWeatherEn: this._effectiveWeatherEn,
@@ -823,11 +1039,17 @@ export class AtmosphereSystem {
   }
 
   private disposeEnvPmrem(): void {
-    if (this.scene.environment === this.envRT?.texture) {
+    if (
+      this.scene.environment === this.envRT?.texture ||
+      this.scene.environment === this.hdriRT?.texture
+    ) {
       this.scene.environment = null;
     }
     this.envRT?.dispose();
     this.envRT = null;
+    this.hdriRT?.dispose();
+    this.hdriRT = null;
+    this.hdriLoaded = false;
     this.envSkyGeo?.dispose();
     this.envSkyGeo = null;
     this.envSkyMat?.dispose();

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { WorldSeason } from './types';
 
 /**
  * Shared geometry, material, texture, and shadow assets for realistic multi-branch
@@ -23,6 +24,7 @@ export interface RealisticTreeAssets {
     isNight: boolean,
     isGolden?: boolean,
     isRain?: boolean,
+    season?: WorldSeason,
   ) => void;
   dispose: () => void;
 }
@@ -1155,6 +1157,9 @@ function buildMountRoyalPineGeometries(): {
 interface FoliageSnowUniforms {
   uTreeSnowMix: { value: number };
   uTreeSnowColor: { value: THREE.Color };
+  uSeasonAutumn: { value: number };
+  uSeasonSpring: { value: number };
+  uSeasonWinterBare: { value: number };
 }
 
 function attachUpperBoughSnowHook(
@@ -1166,20 +1171,62 @@ function attachUpperBoughSnowHook(
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTreeSnowMix = uniforms.uTreeSnowMix;
     shader.uniforms.uTreeSnowColor = uniforms.uTreeSnowColor;
+    shader.uniforms.uSeasonAutumn = uniforms.uSeasonAutumn;
+    shader.uniforms.uSeasonSpring = uniforms.uSeasonSpring;
+    shader.uniforms.uSeasonWinterBare = uniforms.uSeasonWinterBare;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vTreeUp;')
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying float vTreeUp;\nvarying float vTreeInstSeed;',
+      )
       .replace(
         '#include <beginnormal_vertex>',
-        '#include <beginnormal_vertex>\nvTreeUp = objectNormal.y;',
+        `#include <beginnormal_vertex>
+vTreeUp = objectNormal.y;
+#ifdef USE_INSTANCING
+  vTreeInstSeed = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+#else
+  vTreeInstSeed = 0.5;
+#endif`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform float uTreeSnowMix;\nuniform vec3 uTreeSnowColor;\nvarying float vTreeUp;',
+        `#include <common>
+uniform float uTreeSnowMix;
+uniform vec3 uTreeSnowColor;
+uniform float uSeasonAutumn;
+uniform float uSeasonSpring;
+uniform float uSeasonWinterBare;
+varying float vTreeUp;
+varying float vTreeInstSeed;`,
+      )
+      .replace(
+        '#include <alphatest_fragment>',
+        `if (uSeasonWinterBare > 0.5 && diffuseColor.a < 0.999) discard;
+#include <alphatest_fragment>`,
       )
       .replace(
         '#include <color_fragment>',
-        '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnowColor, uTreeSnowMix * smoothstep(0.14, 0.72, vTreeUp));',
+        `#include <color_fragment>
+// Vibrant seasonal maple foliage palette (zero chunk rebuilds)
+if (uSeasonAutumn > 0.01) {
+  float luma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+  vec3 redMaple = vec3(0.82, 0.18, 0.08) * (0.75 + luma * 1.15);
+  vec3 orangeMaple = vec3(0.92, 0.42, 0.10) * (0.75 + luma * 1.05);
+  vec3 goldMaple = vec3(0.94, 0.68, 0.14) * (0.72 + luma * 1.02);
+  vec3 fallCol = vTreeInstSeed < 0.34 ? redMaple : (vTreeInstSeed < 0.70 ? orangeMaple : goldMaple);
+  // Keep ~12% deep green holdout maples for natural Montreal autumn contrast
+  float fallWeight = vTreeInstSeed > 0.88 ? 0.25 : 0.94;
+  diffuseColor.rgb = mix(diffuseColor.rgb, fallCol, uSeasonAutumn * fallWeight);
+} else if (uSeasonSpring > 0.01) {
+  float luma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+  vec3 freshGreen = diffuseColor.rgb * vec3(1.06, 1.18, 0.88);
+  vec3 blossom = vec3(0.95, 0.78, 0.82) * (0.75 + luma * 0.75);
+  vec3 springCol = vTreeInstSeed > 0.84 ? blossom : freshGreen;
+  diffuseColor.rgb = mix(diffuseColor.rgb, springCol, uSeasonSpring * 0.72);
+}
+diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnowColor, uTreeSnowMix * smoothstep(0.14, 0.72, vTreeUp));`,
       );
   };
 }
@@ -1315,14 +1362,20 @@ export function createRealisticTreeAssets(): RealisticTreeAssets {
     () => disposed,
   );
 
-  // Snow-dusting shader uniforms for upper boughs (zero shader recompiles on mood changes)
+  // Snow-dusting + seasonal shader uniforms for upper boughs (zero shader recompiles on mood/season changes)
   const mapleSnowUniforms: FoliageSnowUniforms = {
     uTreeSnowMix: { value: 0 },
     uTreeSnowColor: { value: new THREE.Color(0xf2f7fc) },
+    uSeasonAutumn: { value: 0 },
+    uSeasonSpring: { value: 0 },
+    uSeasonWinterBare: { value: 0 },
   };
   const pineSnowUniforms: FoliageSnowUniforms = {
     uTreeSnowMix: { value: 0 },
     uTreeSnowColor: { value: new THREE.Color(0xeaf2fa) },
+    uSeasonAutumn: { value: 0 },
+    uSeasonSpring: { value: 0 },
+    uSeasonWinterBare: { value: 0 },
   };
 
   const mapleCanopyMat = new THREE.MeshStandardMaterial({
@@ -1368,13 +1421,25 @@ export function createRealisticTreeAssets(): RealisticTreeAssets {
   const tmpColor = new THREE.Color();
   const tmpFrost = new THREE.Color();
 
+  let lastSeason: WorldSeason = 'summer';
   const updateMood = (
     snowFactor: number,
     isNight: boolean,
     isGolden = false,
     isRain = false,
+    season?: WorldSeason,
   ): void => {
+    if (season) lastSeason = season;
     const snowClamped = Math.max(0, Math.min(1, snowFactor));
+    const isWinter = lastSeason === 'winter';
+    const isAutumn = lastSeason === 'autumn';
+    const isSpring = lastSeason === 'spring';
+
+    mapleSnowUniforms.uSeasonAutumn.value = isAutumn ? 1.0 : 0.0;
+    mapleSnowUniforms.uSeasonSpring.value = isSpring ? 1.0 : 0.0;
+    mapleSnowUniforms.uSeasonWinterBare.value = isWinter ? 1.0 : 0.0;
+    // Bare maples in winter shouldn't cast dense leaf shadows
+    mapleDepthMat.opacity = isWinter ? 0 : 1;
 
     // Maple canopy: subtle golden-hour warmth, dim atmospheric night fill, frosty upper snow dusting
     tmpColor.setHex(isNight ? 0x4f6659 : isRain ? 0xc8dad0 : isGolden ? 0xffe4c0 : 0xffffff);
@@ -1393,7 +1458,7 @@ export function createRealisticTreeAssets(): RealisticTreeAssets {
     pineCanopyMat.color.copy(tmpColor);
     pineCanopyMat.roughness = isRain ? 0.68 : 0.86;
     pineSnowUniforms.uTreeSnowColor.value.setHex(isNight ? 0x72889e : 0xedf4fb);
-    pineSnowUniforms.uTreeSnowMix.value = snowClamped * 0.64;
+    pineSnowUniforms.uTreeSnowMix.value = (isWinter ? Math.max(snowClamped, 0.78) : snowClamped) * 0.68;
 
     // Bark trunks: dim at night, slightly damp/darker in rain, crisp frosty bark in winter
     const mapleBarkBase = mapleTrunkMat.map ? 0xffffff : 0x6b5645;

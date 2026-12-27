@@ -48,6 +48,8 @@ interface IntersectionCorner {
 const MAX_CORNERS_PER_CHUNK = 16;
 const MAX_HYDRANTS_PER_CHUNK = 16;
 const MAX_BENCHES_PER_CHUNK = 16;
+const MAX_BUS_SHELTERS_PER_CHUNK = 6;
+const BUS_SHELTER_MIN_SPACING_M = 42;
 const SIDEWALK_Y_OFFSET = 0.20;
 const ROAD_GRID_CELL_M = 32;
 
@@ -291,6 +293,17 @@ export class StreetFurnitureManager {
   private readonly hydrantMat: THREE.MeshStandardMaterial;
   private readonly benchGeo: THREE.BufferGeometry;
   private readonly benchMat: THREE.MeshStandardMaterial;
+  // Shared STM bus shelter (abribus) assets (4 draw calls per chunk total for all shelters!)
+  private readonly shelterFrameGeo: THREE.BufferGeometry;
+  private readonly shelterFrameMat: THREE.MeshStandardMaterial;
+  private readonly shelterGlassGeo: THREE.BufferGeometry;
+  private readonly shelterGlassMat: THREE.MeshPhysicalMaterial;
+  private readonly shelterAdGeo: THREE.BufferGeometry;
+  private readonly shelterAdTex: THREE.CanvasTexture;
+  private readonly shelterAdMat: THREE.MeshStandardMaterial;
+  private readonly shelterSignGeo: THREE.BufferGeometry;
+  private readonly shelterSignTex: THREE.CanvasTexture;
+  private readonly shelterSignMat: THREE.MeshStandardMaterial;
 
   constructor(terrain: TerrainSampler) {
     this.terrain = terrain;
@@ -328,6 +341,45 @@ export class StreetFurnitureManager {
       vertexColors: true,
       roughness: 0.72,
       metalness: 0.22,
+    });
+
+    // 5. Authentic Montreal STM glass bus shelters (abribus) + blue-and-white stop pole
+    this.shelterFrameGeo = this.createBusShelterFrameGeometry();
+    this.shelterFrameMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.42,
+      metalness: 0.56,
+    });
+
+    this.shelterGlassGeo = this.createBusShelterGlassGeometry();
+    this.shelterGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xaad4ec,
+      transparent: true,
+      opacity: 0.36,
+      roughness: 0.08,
+      metalness: 0.12,
+      clearcoat: 0.85,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.shelterAdTex = this.createBusShelterAdTexture();
+    this.shelterAdGeo = this.createBusShelterAdGeometry();
+    this.shelterAdMat = new THREE.MeshStandardMaterial({
+      map: this.shelterAdTex,
+      emissive: 0xffeacc,
+      emissiveMap: this.shelterAdTex,
+      emissiveIntensity: 0.42,
+      roughness: 0.28,
+      metalness: 0.08,
+    });
+
+    this.shelterSignTex = this.createStmStopSignTexture();
+    this.shelterSignGeo = this.createStmStopSignGeometry();
+    this.shelterSignMat = new THREE.MeshStandardMaterial({
+      map: this.shelterSignTex,
+      roughness: 0.32,
+      metalness: 0.18,
     });
   }
 
@@ -510,6 +562,254 @@ export class StreetFurnitureManager {
     }
 
     return mergeColoredParts(parts);
+  }
+
+  /**
+   * Sculpted STM glass bus shelter (abribus) charcoal steel frame (3.4m × 2.55m × 1.5m),
+   * overhanging canopy roof, interior wooden slat bench, lightbox housing & stop pole.
+   * Front opening faces local +Z toward the roadway.
+   */
+  private createBusShelterFrameGeometry(): THREE.BufferGeometry {
+    const CHARCOAL = 0x222830;
+    const DARK_ROOF = 0x1a1f26;
+    const WOOD_A = 0x9b6438;
+    const WOOD_B = 0x824f29;
+    const STM_BLUE = 0x0066b3;
+    const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+
+    // Four vertical corner steel columns + center rear mullion
+    for (const [cx, cz] of [
+      [-1.66, -0.71],
+      [1.66, -0.71],
+      [-1.66, 0.56],
+      [1.66, 0.56],
+      [0, -0.71],
+    ]) {
+      const col = new THREE.BoxGeometry(0.085, 2.50, 0.085);
+      col.translate(cx, 1.25, cz);
+      parts.push({ geo: col, color: CHARCOAL });
+    }
+
+    // Bottom sill & top fascia rails along back and sides
+    const rearTop = new THREE.BoxGeometry(3.40, 0.09, 0.09);
+    rearTop.translate(0, 2.46, -0.71);
+    parts.push({ geo: rearTop, color: CHARCOAL });
+
+    const rearBot = new THREE.BoxGeometry(3.40, 0.07, 0.08);
+    rearBot.translate(0, 0.14, -0.71);
+    parts.push({ geo: rearBot, color: CHARCOAL });
+
+    for (const sx of [-1.66, 1.66]) {
+      const sideTop = new THREE.BoxGeometry(0.085, 0.09, 1.36);
+      sideTop.translate(sx, 2.46, -0.08);
+      parts.push({ geo: sideTop, color: CHARCOAL });
+
+      const sideBot = new THREE.BoxGeometry(0.08, 0.07, 1.36);
+      sideBot.translate(sx, 0.14, -0.08);
+      parts.push({ geo: sideBot, color: CHARCOAL });
+    }
+
+    // Overhanging canopy roof slab (3.62m wide × 1.68m deep, sits at y=2.50..2.60)
+    const canopy = new THREE.BoxGeometry(3.62, 0.10, 1.68);
+    canopy.translate(0, 2.55, 0.06);
+    parts.push({ geo: canopy, color: DARK_ROOF });
+
+    // Subtle STM blue trim stripe along front canopy fascia
+    const fascia = new THREE.BoxGeometry(3.64, 0.045, 0.04);
+    fascia.translate(0, 2.55, 0.90);
+    parts.push({ geo: fascia, color: STM_BLUE });
+
+    // Vertical ad lightbox frame housing on left end wall
+    const adBox = new THREE.BoxGeometry(0.14, 1.88, 1.22);
+    adBox.translate(-1.66, 1.26, -0.08);
+    parts.push({ geo: adBox, color: CHARCOAL });
+
+    // Interior wooden slat bench mounted near rear wall
+    for (const bx of [-0.82, 0.82]) {
+      const leg = new THREE.BoxGeometry(0.07, 0.44, 0.36);
+      leg.translate(bx, 0.22, -0.34);
+      parts.push({ geo: leg, color: CHARCOAL });
+    }
+    for (let s = 0; s < 3; s++) {
+      const slat = new THREE.BoxGeometry(2.05, 0.045, 0.115);
+      slat.translate(0, 0.46, -0.47 + s * 0.13);
+      parts.push({ geo: slat, color: s % 2 === 0 ? WOOD_A : WOOD_B });
+    }
+
+    // STM bus-stop steel pole standing at right curb end
+    const pole = new THREE.CylinderGeometry(0.042, 0.048, 3.05, 8);
+    pole.translate(2.12, 1.525, 0.42);
+    parts.push({ geo: pole, color: CHARCOAL });
+
+    return mergeColoredParts(parts);
+  }
+
+  private createBusShelterGlassGeometry(): THREE.BufferGeometry {
+    const parts: THREE.BufferGeometry[] = [];
+    // Back wind panel
+    const back = new THREE.BoxGeometry(3.26, 2.26, 0.03);
+    back.translate(0, 1.30, -0.71);
+    parts.push(back);
+
+    // Right side wind panel
+    const right = new THREE.BoxGeometry(0.03, 2.26, 1.22);
+    right.translate(1.66, 1.30, -0.08);
+    parts.push(right);
+
+    let totalVerts = 0;
+    const expanded = parts.map((g) => {
+      const n = g.index ? g.toNonIndexed() : g;
+      if (!n.attributes.normal) n.computeVertexNormals();
+      totalVerts += n.attributes.position.count;
+      if (n !== g) g.dispose();
+      return n;
+    });
+    const pos = new Float32Array(totalVerts * 3);
+    const norm = new Float32Array(totalVerts * 3);
+    let offset = 0;
+    for (const g of expanded) {
+      pos.set((g.attributes.position as THREE.BufferAttribute).array as Float32Array, offset * 3);
+      norm.set((g.attributes.normal as THREE.BufferAttribute).array as Float32Array, offset * 3);
+      offset += g.attributes.position.count;
+      g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+    merged.computeBoundingSphere();
+    return merged;
+  }
+
+  private createBusShelterAdTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 384;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = '#0f2847';
+    ctx.fillRect(0, 0, 256, 384);
+
+    // Warm cream poster band
+    ctx.fillStyle = '#f6efe2';
+    ctx.fillRect(16, 16, 224, 240);
+
+    // Minimalist Montreal Metro / Culture poster artwork
+    ctx.fillStyle = '#009ee0';
+    ctx.fillRect(16, 16, 224, 62);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 28px "Helvetica Neue", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('MONTRÉAL', 128, 56);
+
+    ctx.fillStyle = '#f58220';
+    ctx.beginPath();
+    ctx.arc(128, 162, 48, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#008c45';
+    ctx.beginPath();
+    ctx.arc(154, 186, 28, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#e6f4fb';
+    ctx.font = '700 22px "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText('QUARTIER DES', 128, 304);
+    ctx.fillText('SPECTACLES', 128, 334);
+    ctx.fillStyle = '#93c5fd';
+    ctx.font = '600 15px "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText('stm.info · 24/7', 128, 362);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  private createBusShelterAdGeometry(): THREE.BufferGeometry {
+    // Dual outward/inward poster faces mounted flush on left lightbox housing
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const uv: number[] = [];
+    const idx: number[] = [];
+    pushBladeQuads(pos, norm, uv, idx, -1.66, 1.26, -0.08, Math.PI * 0.5, 1.12, 1.72, 0, 0, 1, 1);
+    // Offset both faces slightly past the 0.14m thick lightbox housing (±0.075m)
+    for (let i = 0; i < pos.length; i += 3) {
+      if (pos[i] < -1.66) pos[i] -= 0.065;
+      else pos[i] += 0.065;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
+  private createStmStopSignTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 384;
+    const ctx = canvas.getContext('2d')!;
+
+    // Crisp white STM blade background with signature blue header/border
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 256, 384);
+
+    ctx.fillStyle = '#0066b3';
+    ctx.fillRect(0, 0, 256, 146);
+
+    ctx.strokeStyle = '#0066b3';
+    ctx.lineWidth = 12;
+    ctx.strokeRect(6, 6, 244, 372);
+
+    // Simple iconic white bus pictogram
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(88, 28, 80, 62);
+    ctx.fillStyle = '#0066b3';
+    ctx.fillRect(98, 38, 60, 26);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(106, 94, 8, 0, Math.PI * 2);
+    ctx.arc(150, 94, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#e0f2fe';
+    ctx.font = '800 30px "Helvetica Neue", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('STM', 128, 134);
+
+    // Route numbers: 24 · 55 · 80 · 150
+    ctx.fillStyle = '#0b1e36';
+    ctx.font = '800 44px "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText('24 · 55', 128, 224);
+    ctx.fillText('80 · 150', 128, 284);
+
+    ctx.fillStyle = '#0066b3';
+    ctx.fillRect(28, 322, 200, 38);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 20px "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText('ARRÊT BUS', 128, 348);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  private createStmStopSignGeometry(): THREE.BufferGeometry {
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const uv: number[] = [];
+    const idx: number[] = [];
+    // Two-sided sign mounted high on the pole facing both directions along the road
+    pushBladeQuads(pos, norm, uv, idx, 2.12, 2.74, 0.42, Math.PI * 0.5, 0.36, 0.54, 0, 0, 1, 1);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    return geo;
   }
 
   /**
@@ -838,15 +1138,39 @@ export class StreetFurnitureManager {
       }
     }
 
-    // --- 2. Classic Montreal red fire hydrants (1 DC) + wooden-slat sidewalk benches (1 DC) ---
+    // --- 2. Classic Montreal red fire hydrants (1 DC) + benches (1 DC) + STM bus shelters (4 DCs) ---
     const hydrantPlacements: { x: number; z: number; rotY: number }[] = [];
     const benchPlacements: { x: number; z: number; rotY: number }[] = [];
+    const shelterPlacements: { x: number; z: number; rotY: number }[] = [];
 
     const tooCloseToCorner = (x: number, z: number, minDist: number): boolean => {
       for (let i = 0; i < corners.length; i++) {
         if (Math.hypot(x - corners[i].poleX, z - corners[i].poleZ) < minDist) return true;
       }
       return false;
+    };
+
+    const shelterFootprintClear = (bx: number, bz: number, rotY: number): boolean => {
+      if (isInsideAnyRoadCorridor(bx, bz, roadGrid, 1.5)) return false;
+      if (isInsideCollider(bx, bz, colliders, 1.2)) return false;
+      const sinR = Math.sin(rotY);
+      const cosR = Math.cos(rotY);
+      // Verify all canopy corners & stop pole clear roads and building footprints
+      const samplePts: ReadonlyArray<[number, number]> = [
+        [-1.8, 0.88],
+        [1.8, 0.88],
+        [-1.8, -0.78],
+        [1.8, -0.78],
+        [2.12, 0.42],
+      ];
+      for (let p = 0; p < samplePts.length; p++) {
+        const [lx, lz] = samplePts[p];
+        const wx = bx + lx * cosR + lz * sinR;
+        const wz = bz - lx * sinR + lz * cosR;
+        if (isInsideAnyRoadCorridor(wx, wz, roadGrid, 0.9)) return false;
+        if (isInsideCollider(wx, wz, colliders, 0.6)) return false;
+      }
+      return true;
     };
 
     let rng = hashSeed(chunkKey);
@@ -856,7 +1180,11 @@ export class StreetFurnitureManager {
     };
 
     for (let i = 0; i < roads.length; i++) {
-      if (hydrantPlacements.length >= MAX_HYDRANTS_PER_CHUNK && benchPlacements.length >= MAX_BENCHES_PER_CHUNK) {
+      if (
+        hydrantPlacements.length >= MAX_HYDRANTS_PER_CHUNK &&
+        benchPlacements.length >= MAX_BENCHES_PER_CHUNK &&
+        shelterPlacements.length >= MAX_BUS_SHELTERS_PER_CHUNK
+      ) {
         break;
       }
       const r = roads[i];
@@ -872,6 +1200,27 @@ export class StreetFurnitureManager {
       const nz = ux;
       const widthM = r.widthM ?? defaultRoadWidth(r.kind);
       const side = nextRand() < 0.5 ? 1 : -1;
+
+      // Authentic STM bus shelter on arterial & collector sidewalks (kind 1 || 2, >= 42m spacing)
+      if (
+        (r.kind === 1 || r.kind === 2) &&
+        shelterPlacements.length < MAX_BUS_SHELTERS_PER_CHUNK &&
+        len >= 28
+      ) {
+        const sSide = nextRand() < 0.5 ? 1 : -1;
+        const st = 0.30 + nextRand() * 0.40;
+        const sLat = (widthM * 0.5 + 2.45) * sSide;
+        const sx = r.x1 + dx * st + nx * sLat;
+        const sz = r.z1 + dz * st + nz * sLat;
+        const sRotY = Math.atan2(-nx * sSide, -nz * sSide);
+        if (
+          !tooCloseToCorner(sx, sz, 14) &&
+          shelterFootprintClear(sx, sz, sRotY) &&
+          shelterPlacements.every((s) => Math.hypot(sx - s.x, sz - s.z) >= BUS_SHELTER_MIN_SPACING_M)
+        ) {
+          shelterPlacements.push({ x: sx, z: sz, rotY: sRotY });
+        }
+      }
 
       // Hydrant near curb edge (w/2 + 0.95 m), verified clear of all crossing roads & buildings
       if (hydrantPlacements.length < MAX_HYDRANTS_PER_CHUNK && nextRand() < 0.48) {
@@ -944,6 +1293,33 @@ export class StreetFurnitureManager {
       disposables.push(benchInst);
     }
 
+    if (shelterPlacements.length > 0) {
+      const count = shelterPlacements.length;
+      const frameInst = new THREE.InstancedMesh(this.shelterFrameGeo, this.shelterFrameMat, count);
+      const glassInst = new THREE.InstancedMesh(this.shelterGlassGeo, this.shelterGlassMat, count);
+      const adInst = new THREE.InstancedMesh(this.shelterAdGeo, this.shelterAdMat, count);
+      const signInst = new THREE.InstancedMesh(this.shelterSignGeo, this.shelterSignMat, count);
+      for (let i = 0; i < count; i++) {
+        const p = shelterPlacements[i];
+        dummy.position.set(p.x, this.terrain.getHeight(p.x, p.z) + SIDEWALK_Y_OFFSET, p.z);
+        dummy.rotation.set(0, p.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        frameInst.setMatrixAt(i, dummy.matrix);
+        glassInst.setMatrixAt(i, dummy.matrix);
+        adInst.setMatrixAt(i, dummy.matrix);
+        signInst.setMatrixAt(i, dummy.matrix);
+      }
+      frameInst.instanceMatrix.needsUpdate = true;
+      glassInst.instanceMatrix.needsUpdate = true;
+      adInst.instanceMatrix.needsUpdate = true;
+      signInst.instanceMatrix.needsUpdate = true;
+      frameInst.castShadow = true;
+      frameInst.receiveShadow = true;
+      group.add(frameInst, glassInst, adInst, signInst);
+      disposables.push(frameInst, glassInst, adInst, signInst);
+    }
+
     if (group.children.length > 0) {
       this.root.add(group);
       this.chunks.set(chunkKey, { group, disposables });
@@ -972,5 +1348,15 @@ export class StreetFurnitureManager {
     this.hydrantMat.dispose();
     this.benchGeo.dispose();
     this.benchMat.dispose();
+    this.shelterFrameGeo.dispose();
+    this.shelterFrameMat.dispose();
+    this.shelterGlassGeo.dispose();
+    this.shelterGlassMat.dispose();
+    this.shelterAdGeo.dispose();
+    this.shelterAdTex.dispose();
+    this.shelterAdMat.dispose();
+    this.shelterSignGeo.dispose();
+    this.shelterSignTex.dispose();
+    this.shelterSignMat.dispose();
   }
 }

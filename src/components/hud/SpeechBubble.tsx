@@ -204,14 +204,14 @@ export const SpeechBubble = memo(function SpeechBubble({
         {liveAnnouncement}
       </div>
 
-      {/* Visual floating Québécois speech bubble */}
+      {/* Subtle friendly Canadian neighbor greeting pill (only shown rarely when waved at) */}
       {bubble && (
         <div
           key={bubble.id}
           className="pointer-events-none flex w-full justify-center px-4"
         >
           <div
-            className={`apple-bubble max-w-xs rounded-2xl px-4 py-2.5 text-center sm:max-w-sm ${glassClass} ${
+            className={`apple-bubble max-w-md rounded-full px-3.5 py-1.5 text-center shadow-lg ${glassClass} ${
               bubble.speaker === 'cone'
                 ? isDark
                   ? 'ring-1 ring-[#fb923c]/45'
@@ -219,24 +219,26 @@ export const SpeechBubble = memo(function SpeechBubble({
                 : ''
             }`}
           >
-            <div className="text-[13px] font-semibold leading-snug tracking-[-0.01em]">
-              {bubble.speaker === 'cone' && (
+            <div className="text-xs font-medium leading-snug tracking-[-0.01em]">
+              {bubble.speaker === 'cone' ? (
                 <TrafficCone
                   className={`mr-1.5 -mt-0.5 inline-block h-3.5 w-3.5 ${
                     isDark ? 'text-[#fb923c]' : 'text-[#ea580c]'
                   }`}
                   aria-hidden="true"
                 />
+              ) : (
+                <span className="mr-1.5" aria-hidden="true">👋</span>
               )}
-              “{bubble.fr}”
+              {bubble.fr}
+              {locale === 'en' && (
+                <span
+                  className={`ml-1.5 text-[11px] font-normal ${isDark ? 'text-slate-300' : 'text-[#48484a]'}`}
+                >
+                  · {bubble.en}
+                </span>
+              )}
             </div>
-            {locale === 'en' && (
-              <div
-                className={`mt-0.5 text-[11px] ${isDark ? 'text-slate-300' : 'text-[#48484a]'}`}
-              >
-                {bubble.en}
-              </div>
-            )}
           </div>
         </div>
       )}

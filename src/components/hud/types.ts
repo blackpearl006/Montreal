@@ -8,6 +8,8 @@ import type {
   WaypointTarget,
   WayfinderState,
   WorldMood,
+  WorldSeason,
+  MontrealMomentDef,
 } from '../../world/types';
 import type { TouchInputState } from '../../world/MontrealWorldEngine';
 
@@ -59,6 +61,8 @@ export interface RideActions {
   setTouchInput: (partial: Partial<TouchInputState>) => void;
   savePostcard: () => void;
   setMood: (mood: WorldMood) => void;
+  setSeason?: (season: WorldSeason) => void;
+  applyMoment?: (moment: MontrealMomentDef) => void;
   setMuted: (muted: boolean) => void;
   setLocale: (locale: Locale) => void;
   setWaypoint: (target: WaypointTarget | null) => void;
@@ -73,13 +77,27 @@ export interface MoodOptionDef {
 }
 
 export const MOOD_OPTIONS: readonly MoodOptionDef[] = [
-  { id: 'drift', en: 'Montreal Mood', fr: 'Météo Montréal' },
+  { id: 'drift', en: 'Auto Drift', fr: 'Auto Montréal' },
   { id: 'day', en: 'Sunny', fr: 'Soleil' },
-  { id: 'golden', en: 'Golden Hour', fr: 'Fin de jour' },
+  { id: 'golden', en: 'Golden Hour', fr: 'Heure dorée' },
+  { id: 'blue-hour', en: 'Blue Hour', fr: 'Heure bleue' },
   { id: 'snow', en: 'Snow', fr: 'Neige' },
   { id: 'rain', en: 'Rain', fr: 'Pluie' },
   { id: 'night', en: 'Night', fr: 'Nuit' },
   { id: 'live', en: 'Live Now', fr: 'En direct' },
+];
+
+export interface SeasonOptionDef {
+  id: WorldSeason;
+  en: string;
+  fr: string;
+}
+
+export const SEASON_OPTIONS: readonly SeasonOptionDef[] = [
+  { id: 'spring', en: 'Spring', fr: 'Printemps' },
+  { id: 'summer', en: 'Summer', fr: 'Été' },
+  { id: 'autumn', en: 'Autumn', fr: 'Automne' },
+  { id: 'winter', en: 'Winter', fr: 'Hiver' },
 ];
 
 export interface ViewModeOptionDef {

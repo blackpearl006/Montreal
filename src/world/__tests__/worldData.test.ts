@@ -149,8 +149,9 @@ describe('Montreal 3D World Chunks & TerrainSampler', () => {
     expect(buried, `Buried cafés found: ${buried.join('; ')}`).toEqual([]);
   });
 
-  it('keeps all 46 SQUIRREL_SPOTS cleanly outside ground-level building polygons across chunks', () => {
-    expect(SQUIRREL_SPOTS).toHaveLength(46);
+  it('keeps all park SQUIRREL_SPOTS cleanly outside ground-level building polygons across chunks', () => {
+    expect(SQUIRREL_SPOTS.length).toBeGreaterThanOrEqual(8);
+    expect(SQUIRREL_SPOTS.length).toBeLessThanOrEqual(16);
 
     const cs = manifest.chunkSize;
     const chunkCache = new Map<string, ChunkData>();

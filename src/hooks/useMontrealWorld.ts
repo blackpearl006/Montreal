@@ -14,16 +14,23 @@ import { extractIslandRings } from '../utils/geo';
 import type { MontrealWorldEngine } from '../world/MontrealWorldEngine';
 import type { RoadSegmentIndex } from '../world/chunkBuilder';
 import { cancelSpeechSynthesis } from '../world/sound';
+import type {
+  HoveredPlace,
+  PickedPlace,
+  ProjectedLandmarkLabel,
+} from '../world/engine/BuildingPicker';
 import {
   MONTREAL_SPOTS,
   type CafeEntry,
   type LiveBixiDock,
   type Locale,
+  type MontrealMomentDef,
   type RideHudSnapshot,
   type WayfinderState,
   type WaypointTarget,
   type WorldManifest,
   type WorldMood,
+  type WorldSeason,
 } from '../world/types';
 
 export interface PostcardCaptureResult {
@@ -69,6 +76,7 @@ export interface UseMontrealWorldResult {
   liveDocks: LiveBixiDock[];
   activeSpotId: string | null;
   mood: WorldMood;
+  season: WorldSeason;
   isDark: boolean;
   locale: Locale;
   muted: boolean;
@@ -76,6 +84,12 @@ export interface UseMontrealWorldResult {
   hasMoved: boolean;
   hud: RideHudSnapshot;
   wayfinder: WayfinderState | null;
+  hoveredPlace: HoveredPlace | null;
+  selectedPlace: PickedPlace | null;
+  landmarkLabels: ProjectedLandmarkLabel[];
+  clearSelectedPlace: () => void;
+  selectPlaceById: (id: string) => void;
+  peekInsideShop: (place: PickedPlace) => void;
   postcardFlash: boolean;
   postcardToast: string | null;
   activeOverlay: HudOverlay;
@@ -134,6 +148,10 @@ export function useMontrealWorld(): UseMontrealWorldResult {
   const [liveDocks, setLiveDocks] = useState<LiveBixiDock[]>([]);
   const [activeSpotId, setActiveSpotId] = useState<string | null>(INITIAL_SPOT.id);
   const [mood, setMoodState] = useState<WorldMood>('drift');
+  const [season, setSeasonState] = useState<WorldSeason>('autumn');
+  const [hoveredPlace, setHoveredPlace] = useState<HoveredPlace | null>(null);
+  const [selectedPlace, setSelectedPlace] = useState<PickedPlace | null>(null);
+  const [landmarkLabels, setLandmarkLabels] = useState<ProjectedLandmarkLabel[]>([]);
   const [locale, setLocaleState] = useState<Locale>('en');
   const [muted, setMutedState] = useState(false);
   const [realMontreal, setRealMontrealState] = useState(false);
@@ -146,6 +164,8 @@ export function useMontrealWorld(): UseMontrealWorldResult {
 
   const moodRef = useRef(mood);
   moodRef.current = mood;
+  const seasonRef = useRef(season);
+  seasonRef.current = season;
   const weatherRef = useRef(weather);
   weatherRef.current = weather;
   const localeRef = useRef(locale);
@@ -223,11 +243,37 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       onHudUpdate: (snap) => {
         setHud(snap);
         if (snap.speedKmh >= 4) setHasMoved(true);
+        if (engineRef.current && (snap.viewMode === 'orbit' || snap.viewMode === 'drone')) {
+          const next = engineRef.current.getProjectedLandmarks(localeRef.current);
+          setLandmarkLabels((prev) => {
+            if (
+              prev.length === next.length &&
+              prev.every(
+                (p, i) =>
+                  p.id === next[i].id &&
+                  Math.abs(p.x - next[i].x) < 2 &&
+                  Math.abs(p.y - next[i].y) < 2,
+              )
+            ) {
+              return prev;
+            }
+            return next;
+          });
+        } else {
+          setLandmarkLabels((prev) => (prev.length === 0 ? prev : []));
+        }
+      },
+      onHoverChange: (hover) => {
+        setHoveredPlace(hover);
+      },
+      onSelectPlace: (place) => {
+        setSelectedPlace(place);
       },
     });
 
     engineRef.current = engine;
     engine.applyMood(moodRef.current, weatherRef.current);
+    engine.setSeason(seasonRef.current);
     engine.setMuted(mutedRef.current);
     engine.setInputPaused(inputPausedRef.current);
     if (liveDocksRef.current.length > 0) {
@@ -484,6 +530,26 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       setMood: (nextMood) => {
         setMoodState(nextMood);
       },
+      setSeason: (nextSeason) => {
+        seasonRef.current = nextSeason;
+        setSeasonState(nextSeason);
+        engineRef.current?.setSeason(nextSeason);
+      },
+      applyMoment: (moment: MontrealMomentDef) => {
+        setMoodState(moment.mood);
+        seasonRef.current = moment.season;
+        setSeasonState(moment.season);
+        engineRef.current?.setSeason(moment.season);
+        engineRef.current?.applyMood(moment.mood, weatherRef.current);
+        const spot = MONTREAL_SPOTS.find((s) => s.id === moment.spotId);
+        if (spot) {
+          setActiveSpotId(spot.id);
+          engineRef.current?.jumpToSpot(spot);
+        }
+        if (moment.viewMode) {
+          engineRef.current?.setViewMode(moment.viewMode);
+        }
+      },
       setMuted: (nextMuted) => {
         mutedRef.current = nextMuted;
         setMutedState(nextMuted);
@@ -525,6 +591,20 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     };
   }, [hud.wayfinder, hud.x, hud.z, hud.headingRad, activeWaypoint]);
 
+  const clearSelectedPlace = useCallback(() => {
+    setSelectedPlace(null);
+    engineRef.current?.clearSelectedPlace();
+  }, []);
+
+  const selectPlaceById = useCallback((id: string) => {
+    const place = engineRef.current?.selectPlaceById(id) ?? null;
+    if (place) setSelectedPlace(place);
+  }, []);
+
+  const peekInsideShop = useCallback((place: PickedPlace) => {
+    engineRef.current?.peekInsideShop(place);
+  }, []);
+
   return {
     mountRef,
     manifestStatus,
@@ -534,6 +614,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     liveDocks,
     activeSpotId,
     mood,
+    season,
     isDark,
     locale,
     muted,
@@ -541,6 +622,12 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     hasMoved,
     hud,
     wayfinder,
+    hoveredPlace,
+    selectedPlace,
+    landmarkLabels,
+    clearSelectedPlace,
+    selectPlaceById,
+    peekInsideShop,
     postcardFlash,
     postcardToast,
     activeOverlay,

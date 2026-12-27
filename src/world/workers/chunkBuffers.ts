@@ -2,6 +2,7 @@ import earcut from 'earcut';
 import type { CafeEntry, ChunkData, TerrainGrid } from '../types';
 import type { TerrainHeightSampler } from '../terrainHeight';
 import { pointInPolygonXZ, type BuildingCollider } from '../collision';
+import { isInGrandeRoueWaterMoat, isOnOldPortQuayDeck } from '../oldPort';
 import type { MuralWallCandidate } from '../montrealSoul';
 
 /**
@@ -2894,17 +2895,58 @@ export function buildChunkBuffers(
   const bikePolys: PolyRecord[] = [];
   const rawStreetSegs: RoadSubSeg[] = [];
 
+  // Habitat 67 waterfront seawall footprint (no roads or café pavilions inside!)
+  const HAB67_MIN_X = 1840;
+  const HAB67_MAX_X = 1985;
+  const HAB67_MIN_Z = 460;
+  const HAB67_MAX_Z = 660;
+  const pointInHabitat67 = (px: number, pz: number): boolean =>
+    px >= HAB67_MIN_X && px <= HAB67_MAX_X && pz >= HAB67_MIN_Z && pz <= HAB67_MAX_Z;
+  const segmentEntersHabitat67 = (x0: number, z0: number, x1: number, z1: number): boolean => {
+    if (pointInHabitat67(x0, z0) || pointInHabitat67(x1, z1)) return true;
+    if (pointInHabitat67((x0 + x1) * 0.5, (z0 + z1) * 0.5)) return true;
+    // Exact Liang-Barsky segment-vs-AABB test so long segments cannot slice through Habitat 67
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    let t0 = 0;
+    let t1 = 1;
+    const checks: ReadonlyArray<[number, number]> = [
+      [-dx, x0 - HAB67_MIN_X],
+      [dx, HAB67_MAX_X - x0],
+      [-dz, z0 - HAB67_MIN_Z],
+      [dz, HAB67_MAX_Z - z0],
+    ];
+    for (let k = 0; k < 4; k++) {
+      const [p, q] = checks[k];
+      if (Math.abs(p) < 1e-8) {
+        if (q < 0) return false;
+      } else {
+        const r = q / p;
+        if (p < 0) {
+          if (r > t1) return false;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return false;
+          if (r < t1) t1 = r;
+        }
+      }
+    }
+    return t0 <= t1;
+  };
+
   for (let polyId = 0; polyId < data.r.length; polyId++) {
     const [kind, widthM, nameIdx, rawFlat] = data.r[polyId];
     const halfW = widthM * 0.5;
     const rawN = Math.floor(rawFlat.length / 2);
 
     // Preserve exact RoadSegmentIndex records from source data.r and seed raw corridor clearance
+    // (skipping any segment that enters Habitat 67's seawall footprint)
     for (let i = 0; i < rawN - 1; i++) {
       const x0 = rawFlat[i * 2];
       const z0 = rawFlat[i * 2 + 1];
       const x1 = rawFlat[(i + 1) * 2];
       const z1 = rawFlat[(i + 1) * 2 + 1];
+      if (segmentEntersHabitat67(x0, z0, x1, z1)) continue;
       roadsCoords.push4(x0, z0, x1, z1);
       roadsWidth.push1(widthM);
       roadsMeta.push2(kind, nameIdx);
@@ -2950,6 +2992,7 @@ export function buildChunkBuffers(
         const z0 = cleanFlat[i * 2 + 1];
         const x1 = cleanFlat[(i + 1) * 2];
         const z1 = cleanFlat[(i + 1) * 2 + 1];
+        if (segmentEntersHabitat67(x0, z0, x1, z1)) continue;
         const dx = x1 - x0;
         const dz = z1 - z0;
         const len = Math.hypot(dx, dz);
@@ -2980,21 +3023,28 @@ export function buildChunkBuffers(
         });
       }
     } else {
-      const rec: PolyRecord = {
-        polyId,
-        kind,
-        widthM,
-        halfW,
-        nameIdx,
-        flat: cleanFlat,
-        singleChunk: isSingleChunkBikeway(kind, widthM, nameIdx),
-      };
-      if (kind === 0) {
-        highwayPolys.push(rec);
-      } else if (kind === 3) {
-        parkPathPolys.push(rec);
-      } else {
-        bikePolys.push(rec);
+      // Split non-street polylines around any segment entering Habitat 67
+      const target =
+        kind === 0 ? highwayPolys : kind === 3 ? parkPathPolys : bikePolys;
+      const singleChunk = isSingleChunkBikeway(kind, widthM, nameIdx);
+      let run: number[] = [];
+      for (let i = 0; i < cn - 1; i++) {
+        const x0 = cleanFlat[i * 2];
+        const z0 = cleanFlat[i * 2 + 1];
+        const x1 = cleanFlat[(i + 1) * 2];
+        const z1 = cleanFlat[(i + 1) * 2 + 1];
+        if (segmentEntersHabitat67(x0, z0, x1, z1)) {
+          if (run.length >= 4) {
+            target.push({ polyId, kind, widthM, halfW, nameIdx, flat: run, singleChunk });
+          }
+          run = [];
+          continue;
+        }
+        if (run.length === 0) run.push(x0, z0);
+        run.push(x1, z1);
+      }
+      if (run.length >= 4) {
+        target.push({ polyId, kind, widthM, halfW, nameIdx, flat: run, singleChunk });
       }
     }
   }
@@ -3654,7 +3704,43 @@ export function buildChunkBuffers(
     }
 
     let suppressedByLod2 = false;
-    if (lod2Footprints && lod2Footprints.length > 0) {
+    // Suppress overlapping generic Overture boxes where our sculpted hero landmarks stand
+    // (solid BuildingColliders above are preserved so physics stays exact!)
+    const HERO_EXCLUSION_AABBS: ReadonlyArray<[number, number, number, number]> = [
+      [161, -391, 397, -154],    // Complexe Desjardins full block
+      [-892, 816, -810, 892],    // Concordia Hall Building (reveals real colonnaded glass lobby!)
+      [1430, -520, 1620, -290],  // La Grande Roue + Bassin Bonsecours + Voiles en Voiles / Zipline
+      [1245, -60, 1340, 110],    // Montreal Science Centre & IMAX®TELUS pier
+      [1630, -835, 1770, -640],  // Tour de l'Horloge & Plage de l'Horloge
+      [1835, 455, 1995, 695],    // Habitat 67 (reveals all 3 cascading glowing pyramids!)
+    ];
+    for (let h = 0; h < HERO_EXCLUSION_AABBS.length; h++) {
+      const [minX, minZ, maxX, maxZ] = HERO_EXCLUSION_AABBS[h];
+      if (cx >= minX && cx <= maxX && cz >= minZ && cz <= maxZ) {
+        suppressedByLod2 = true;
+        break;
+      }
+    }
+    const HERO_EXCLUSIONS: ReadonlyArray<[number, number, number]> = [
+      [1491.9, -362.0, 42],   // La Grande Roue pier pavilion & basin
+      [276.1, -345.3, 38],    // Complexe Desjardins North tower
+      [335.7, -286.3, 38],    // Complexe Desjardins East tower
+      [227.5, -250.3, 42],    // Complexe Desjardins South/Atrium podium
+      [-717.8, 22.2, 42],     // McGill Arts Building
+      [-851.4, 854.1, 44],    // Concordia Hall Building
+      [-802.1, 1046.8, 38],   // Concordia EV Building
+      [-868.2, 1079.7, 35],   // Concordia JMSB (MB)
+    ];
+    if (!suppressedByLod2) {
+      for (let h = 0; h < HERO_EXCLUSIONS.length; h++) {
+        const [hx, hz, hr] = HERO_EXCLUSIONS[h];
+        if ((cx - hx) * (cx - hx) + (cz - hz) * (cz - hz) <= hr * hr) {
+          suppressedByLod2 = true;
+          break;
+        }
+      }
+    }
+    if (!suppressedByLod2 && lod2Footprints && lod2Footprints.length > 0) {
       for (let f = 0; f < lod2Footprints.length; f++) {
         const fp = lod2Footprints[f];
         if (
@@ -4095,7 +4181,9 @@ export function buildChunkBuffers(
     );
     if (!resolved) continue;
     const [tx, tz] = resolved;
-    if (terrain.isWater(tx, tz)) continue;
+    if (terrain.isWater(tx, tz) || isInGrandeRoueWaterMoat(tx, tz) || isOnOldPortQuayDeck(tx, tz)) {
+      continue;
+    }
 
     // Re-check urban arterial maple rule after outward push so Avenue du Parc shoulder trees never become pines
     if (
@@ -4155,6 +4243,26 @@ export function buildChunkBuffers(
   }
 
   // 6. Batched Real Named Montreal Café Pavilions (up to 48 cafés in 1 compact 2x24 atlas!)
+  // Road-clearance helper checking all chunk road segments with kind <= 4 (roadHalfW = widthM * 0.5)
+  const isNearChunkRoad = (px: number, pz: number, extraMarginM: number): boolean => {
+    const gx = Math.floor(px / CORRIDOR_GRID_CELL_M);
+    const gz = Math.floor(pz / CORRIDOR_GRID_CELL_M);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oz = -1; oz <= 1; oz++) {
+        const list = roadCorridorGrid.get(`${gx + ox},${gz + oz}`);
+        if (!list) continue;
+        for (let sIdx = 0; sIdx < list.length; sIdx++) {
+          const s = list[sIdx];
+          if (s.kind > 4) continue;
+          const limit = s.halfW + extraMarginM;
+          const res = distSqPointToSegment(px, pz, s.x0, s.z0, s.x1, s.z1);
+          if (res.distSq < limit * limit) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const cafes = data.c ?? [];
   const renderedCafes = cafes.slice(0, MAX_CAFES_PER_CHUNK);
   const cafeCount = renderedCafes.length;
@@ -4168,6 +4276,9 @@ export function buildChunkBuffers(
   const cellH = CAFE_ATLAS_H / CAFE_ATLAS_ROWS; // 32px
   for (let i = 0; i < cafeCount; i++) {
     const [x, z, rotY, , , awningIdx] = renderedCafes[i];
+    // Never place a café pavilion inside Habitat 67's waterfront seawall or within roadHalfW + 2.4m of any road (kind <= 4)
+    if (pointInHabitat67(x, z) || isNearChunkRoad(x, z, 2.4)) continue;
+
     const y = terrain.getHeight(x, z) + Y_OFF_SIDEWALK;
 
     cafeMatrices.pushMatrixTRS(x, y, z, rotY, 1, 1, 1);
@@ -4185,15 +4296,19 @@ export function buildChunkBuffers(
     });
 
     // Two round marble bistro tables + 4 inward-facing chairs grounded per piece
+    // Only emit a table/chair if strictly outside every road corridor (dist >= roadHalfW + 1.15m)
     const tOffsets = [-1.3, 1.3];
     for (let ti = 0; ti < 2; ti++) {
       const lx = tOffsets[ti];
       const tp = placeLocal(lx, 1.55);
-      const ty = terrain.getHeight(tp.wx, tp.wz) + Y_OFF_SIDEWALK;
-      cafeTableMatrices.pushMatrixTRS(tp.wx, ty, tp.wz, rotY, 1, 1, 1);
+      if (!isNearChunkRoad(tp.wx, tp.wz, 1.15)) {
+        const ty = terrain.getHeight(tp.wx, tp.wz) + Y_OFF_SIDEWALK;
+        cafeTableMatrices.pushMatrixTRS(tp.wx, ty, tp.wz, rotY, 1, 1, 1);
+      }
 
       for (let ci = 0; ci < 2; ci++) {
         const cp = placeLocal(lx + (ci === 0 ? -0.58 : 0.58), 1.55);
+        if (isNearChunkRoad(cp.wx, cp.wz, 1.15)) continue;
         const cy = terrain.getHeight(cp.wx, cp.wz) + Y_OFF_SIDEWALK;
         const chairRotY = rotY + (ci === 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
         cafeChairMatrices.pushMatrixTRS(cp.wx, cy, cp.wz, chairRotY, 1, 1, 1);

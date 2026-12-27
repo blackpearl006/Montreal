@@ -1,8 +1,24 @@
 import * as THREE from 'three';
+import { isInOldPortWater, isOnOldPortQuayDeck, OLD_PORT_QUAY_Y } from './oldPort';
 import type { TerrainSampler } from './terrain';
 import type { RoadSegmentIndex } from './chunkBuilder';
 import { sampleLachineCanalCopingY } from './lachineCanal';
 import { computeStereoPan } from './ambientZones';
+import { HumanModelLibrary, type RealisticHumanRig } from './humanModels';
+import { DOG_BREEDS, type DogBreed } from './dogModels';
+import { MumbaiCrowdBridge, type CrowdPersonSpec } from './external/MumbaiCrowdBridge';
+import { ProceduralDogBridge, type ProceduralDogHandle } from './external/ProceduralDogBridge';
+import { YukaCrowdSteering, type SteeringSyncEntry } from './external/YukaCrowdSteering';
+
+export interface CrosswalkDef {
+  id: string;
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  dirX: number;
+  dirZ: number;
+}
 
 export interface MuralWallCandidate {
   x: number;
@@ -73,14 +89,13 @@ const SQUIRREL_CHITTER_RADIUS_M = 18;
 const SQUIRREL_BELL_CHITTER_RADIUS_M = 22;
 const SQUIRREL_ANIM_CULL_RADIUS_M = 135;
 
-/** Warm welcoming Montreal bell greetings (Gentle default mode: realMontreal === false). */
+/** Warm, ultra-friendly Canadian/Montrealer bell greetings (Gentle default mode: realMontreal === false). */
 const WARM_BELL_LINES: [string, string][] = [
-  ['Bonjour! Belle balade en BIXI!', 'Bonjour! Lovely BIXI ride!'],
-  ['Bienvenue à Montréal! Profitez du café!', 'Welcome to Montreal! Enjoy the cafés!'],
-  ['Allô! Super belle journée pour pédaler!', 'Hey there! What a gorgeous day to ride!'],
-  ['Salut! Bonne visite du quartier!', 'Hi! Enjoy exploring the neighbourhood!'],
-  ['Profitez du café et des murales!', 'Enjoy the cafés and street murals!'],
-  ['Bonjour! Un petit croissant au coin?', 'Bonjour! Grabbing a croissant around the corner?'],
+  ['Allô! Merci pour la p’tite clochette, c’est super gentil — bonne journée!', 'Hey there! Thanks for the polite little bell — have a wonderful day, eh!'],
+  ['Oh pardon, excusez-moi! Passez devant, profitez bien de votre balade!', 'Oh sorry, excuse me! Go right ahead — enjoy your ride today!'],
+  ['Salut voisin! Quelle belle journée pour pédaler à Montréal!', 'Hey neighbour! What a lovely day for a bike ride around Montreal!'],
+  ['Bonjour! Bienvenue dans le quartier — si vous cherchez un bon café, demandez-moi!', 'Bonjour! Welcome to the neighbourhood — happy to point you to a great coffee anytime!'],
+  ['Coucou! Magnifique journée, prenez bien soin de vous!', 'Hi friend! Hope you’re having an amazing day out there!'],
 ];
 
 /** Spicy Québécois scolding bell/speed lines (Real Montreal mode ONLY: realMontreal === true). */
@@ -93,14 +108,14 @@ const SCOLD_BELL_LINES: [string, string][] = [
   ['Hé là! C’est pour moi la sonnette?', 'Hey! Ringing your bell at me?'],
 ];
 
-/** Warm neighborhood chatter (Gentle default mode: zero STM delays, zero orange cones). */
+/** Warm, ultra-friendly Canadian neighborhood greetings (Gentle default mode). */
 const WARM_CHATTER_LINES: [string, string][] = [
-  ['Un café pis un bagel St-Viateur?', 'Coffee and a St-Viateur bagel?'],
-  ['St-Viateur ou Fairmount? Le grand débat montréalais!', 'St-Viateur or Fairmount? The eternal Montreal bagel debate!'],
-  ['Un cortado troisième vague au lait d’avoine — classique Montréal!', 'Third-wave oat-milk cortado — peak Montreal!'],
-  ['Belle journée pour un BIXI!', 'Lovely day for a BIXI!'],
-  ['Regarde la murale sur le coin!', 'Check out the mural on the corner!'],
-  ['Allô! Bienvenue à Montréal!', 'Hey! Welcome to Montreal!'],
+  ['Salut! Passe une super belle journée sur ton BIXI!', 'Hey there! Hope you have an awesome ride on that BIXI today!'],
+  ['Allô voisin! N’hésite pas si tu veux un bon spot à bagels ou à café!', 'Hey neighbour! Let me know if you need a bagel or coffee recommendation — happy to help!'],
+  ['Oh excuse-moi! Bonne route, profite bien du beau temps!', 'Oh sorry there! Safe travels, enjoy the beautiful weather!'],
+  ['Bienvenue à Montréal! On est tellement contents de vous voir ici!', 'Welcome to Montreal! So glad you’re here — have the best time exploring!'],
+  ['Beau sourire! Tu rends le quartier encore plus joyeux aujourd’hui!', 'Love the good vibes! Have a fantastic rest of your day, friend!'],
+  ['Bonjour! Belle journée, hein? Profite de chaque instant!', 'Bonjour! Gorgeous day out, eh? Enjoy every minute of it!'],
 ];
 
 /** Full Real Montreal chatter adding classic STM & orange cone banter (realMontreal === true). */
@@ -111,23 +126,22 @@ const REAL_CHATTER_LINES: [string, string][] = [
 ];
 
 const SNOW_LINES: [string, string][] = [
-  ['Un BIXI dans la neige?! T’es ben brave!', 'A BIXI in the snow?! You’re brave!'],
-  ['Y fait frette aujourd’hui, hein!', 'Freezing out today, eh!'],
-  ['Attention, ça glisse sur la sloche!', 'Careful, slippery slush ahead!'],
+  ['Bravo de pédaler dans la neige — prends un bon chocolat chaud après!', 'Stay warm out there, friend — treat yourself to a hot cocoa after!'],
+  ['Allô! Fais bien attention sur la neige, on tient à toi!', 'Hey there! Stay safe on the snowy paths — have a cozy day!'],
+  ['Belle détermination aujourd’hui! Merci de sourire même l’hiver!', 'Way to brave the snow today! Keep smiling and stay bundled up, eh!'],
 ];
 
 const RAIN_LINES: [string, string][] = [
-  ['Y mouille à siaux! Beau courage en BIXI!', 'It’s pouring buckets! Brave BIXI ride!'],
-  ['Attention, l’asphalte est glissante sous la pluie!', 'Careful, slick asphalt in the rain!'],
-  ['T’as pas de parapluie sur ton BIXI, hein?', 'No umbrella on that BIXI, eh?'],
-  ['Pluie à Montréal — au moins y’a moins de trafic!', 'Rain in Montreal — at least less traffic!'],
+  ['Prends soin de toi sous la pluie — bonne route, voisin!', 'Stay dry out there, friend — safe travels around town!'],
+  ['Oh bravo sous la pluie! Un bon thé chaud t’attend sûrement!', 'Respect for riding in the rain! Hope you get a cozy warm drink soon!'],
+  ['Attention où c’est glissant, et passe une merveilleuse journée!', 'Watch the slick spots and have a genuinely wonderful day anyway!'],
 ];
 
 /** Warm evening lines (Gentle default mode: zero pothole warning). */
 const WARM_NIGHT_LINES: [string, string][] = [
-  ['Allume ta lumière, il fait noir ce soir!', 'Check your light, it’s dark out tonight!'],
-  ['Belle ride de soir dans le centre-ville!', 'Nice evening ride through downtown!'],
-  ['Montréal brille ben fort la nuit, hein?', 'Montreal sure shines bright at night, eh?'],
+  ['Bonsoir voisin! Rentre en sécurité, Montréal brille grâce à toi!', 'Good evening neighbour! Get home safe out there — enjoy the city lights!'],
+  ['Belle balade de soir! Passe une douce et belle nuit!', 'Lovely evening ride! Wishing you a super relaxing night, friend!'],
+  ['Allô! Profite bien de la belle soirée à Montréal!', 'Hey there! Hope you’re having the best night exploring Montreal!'],
 ];
 
 /** Real Montreal night lines including dark pothole warning (realMontreal === true). */
@@ -136,147 +150,26 @@ const REAL_NIGHT_LINES: [string, string][] = [
   ['Attention aux nids-de-poule dans le noir!', 'Watch for potholes in the dark!'],
 ];
 
-/** Orange construction cone banter (Real Montreal mode ONLY: realMontreal === true). */
-const CONE_LINES: [string, string][] = [
-  ['Encore des cônes orange… bienvenue à Montréal!', 'Orange cones again… welcome to Montreal!'],
-  ['Détour! Toujours en construction icitte!', 'Detour! Forever under construction!'],
-  ['Classique Montréal : un cône pour surveiller les autres cônes!', 'Classic Montreal: one cone just to supervise the other cones!'],
-];
-
-const HILL_LINES: [string, string][] = [
-  ['Allez, lâche pas la côte du mont Royal!', 'Come on, don’t give up on Mount Royal!'],
-  ['Ça brûle les mollets, hein?', 'Feeling it in the calves, eh?'],
-];
-
-const SQUIRREL_LINES: [string, string][] = [
-  ['Regarde cet écureuil — trois bagels St-Viateur dans le bedon!', 'Look at that absolute unit of a squirrel — three St-Viateur bagels deep!'],
-  ['Les écureuils de Montréal sont rendus gros comme des chats cette année!', 'Montreal squirrels are literally cat-sized this year!'],
-  ['Y’a volé un bagel au sésame entier! Zéro peur!', 'It stole an entire sesame bagel and has zero fear!'],
-  ['Écureuil de Montréal : trop dodu pour grimper, il te fixe.', 'Montreal squirrel: too chonky to climb, just staring you down.'],
-];
-
-type CultureCategory = 'canal' | 'church' | 'conference' | 'nightlife';
-
-const CULTURE_LINES: Record<CultureCategory, [string, string][]> = {
-  canal: [
-    ['15°C au Canal de Lachine — tout Montréal est sur le gazon!', '15°C at Lachine Canal — all of Montreal is picnicking on the grass!'],
-    ['Un café glacé au bord du canal, c’est imbattable!', 'Iced coffee by the Lachine Canal — unbeatable!'],
-  ],
-  church: [
-    ['La ville aux cent clochers — lève les yeux!', 'The City of a Hundred Steeples — look up!'],
-    ['La basilique Notre-Dame est magnifique!', 'Notre-Dame Basilica looks breathtaking!'],
-  ],
-  conference: [
-    ['Tu vas au talk de Computer Vision ou à l’after-party Startupfest?', 'Heading to the Computer Vision talk or the Startupfest after-party?'],
-    ['Tout Mila et ALL IN AI sont au café du coin!', 'Half of Mila and ALL IN AI is working from that corner café!'],
-    ['Pitch de startup sur la terrasse après le demo day!', 'Startup pitch on the terrasse right after demo day!'],
-  ],
-  nightlife: [
-    ['Saint-Laurent ou Crescent pour le party ce soir?', 'Saint-Laurent or Crescent for nightlife tonight?'],
-    ['Ça brasse au Quartier des Spectacles ce soir!', 'Quartier des Spectacles is buzzing with live music tonight!'],
-    ['On se rejoint aux Tam-Tams dimanche ou à Piknic Électronik!', 'See you at Sunday Tam-Tams or Piknic Électronik!'],
-  ],
-};
-
-interface CulturalHotspotDef {
-  id: string;
-  category: CultureCategory;
-  x: number;
-  z: number;
-  radius: number;
-  preferredLineIdx?: number;
-}
-
-const CULTURAL_HOTSPOTS: CulturalHotspotDef[] = [
-  // Lachine Canal grassy banks & Peel Basin (re-aligned to new lachine-canal spawn)
-  { id: 'canal-west', category: 'canal', x: 345, z: 1968, radius: 135 },
-  { id: 'canal-mid', category: 'canal', x: 560, z: 1825, radius: 135 },
-  { id: 'canal-east', category: 'canal', x: 720, z: 1690, radius: 135 },
-  { id: 'canal-peel', category: 'canal', x: 351, z: 1556, radius: 120 },
-
-  // Iconic Montreal Churches ("La ville aux cent clochers")
-  { id: 'church-notre-dame', category: 'church', x: 928, z: 56, radius: 95, preferredLineIdx: 1 },
-  { id: 'church-christ-church', category: 'church', x: -164, z: 145, radius: 75, preferredLineIdx: 0 },
-  { id: 'church-mary-queen', category: 'church', x: -23, z: 645, radius: 85, preferredLineIdx: 0 },
-  { id: 'church-st-patricks', category: 'church', x: 265, z: 156, radius: 80, preferredLineIdx: 0 },
-  { id: 'church-st-jean-baptiste', category: 'church', x: -640, z: -1711, radius: 95, preferredLineIdx: 0 },
-  { id: 'church-oratory', category: 'church', x: -3807, z: 1456, radius: 240, preferredLineIdx: 0 },
-
-  // Startup & Computer Vision Conferences (Palais des congrès, Old Port Startupfest, Downtown tech corridor)
-  { id: 'conf-palais', category: 'conference', x: 624, z: 66, radius: 105, preferredLineIdx: 0 },
-  { id: 'conf-startupfest', category: 'conference', x: 1275, z: 248, radius: 115, preferredLineIdx: 2 },
-  { id: 'conf-downtown-ai', category: 'conference', x: -205, z: 335, radius: 80, preferredLineIdx: 1 },
-
-  // Nightlife, Festivals & Sunday Tam-Tams
-  { id: 'night-qds', category: 'nightlife', x: 109, z: -311, radius: 115, preferredLineIdx: 1 },
-  { id: 'night-st-laurent', category: 'nightlife', x: -468, z: -944, radius: 115, preferredLineIdx: 0 },
-  { id: 'night-crescent', category: 'nightlife', x: -648, z: 789, radius: 105, preferredLineIdx: 0 },
-  { id: 'night-tamtams', category: 'nightlife', x: -1430, z: -1105, radius: 135, preferredLineIdx: 2 },
-];
-
 /**
- * 46 programmatically verified zero-collision Montreal squirrel coordinates
- * (verified against all 130 chunks: zero building interiors, zero car/bike lanes, zero water,
- * with 2–5 visible in the opening 18–72m sightline of all 6 Montreal spawns).
+ * 10 subtle park-only Montreal squirrel spots (Mount Royal, Parc Jeanne-Mance & Lachine Canal grass —
+ * zero downtown sidewalk squirrels).
  */
 export const SQUIRREL_SPOTS: readonly SquirrelSpotDef[] = [
-  // 00–09: Downtown Avenue McGill College, Christ Church, Square Dorchester & McGill Roddick Gates
-  { x: -224.5, z: 351.7, morph: 'grey', hasBagel: true, scale: 1.66, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.45 },
-  { x: -221.9, z: 340.9, morph: 'black', hasBagel: false, scale: 1.58, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.35 },
-  { x: -227.8, z: 349.4, morph: 'black', hasBagel: false, scale: 1.6, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.45 },
-  { x: -249.3, z: 334.8, morph: 'grey', hasBagel: true, scale: 1.66, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.3 },
-  { x: -262.0, z: 326.1, morph: 'black', hasBagel: false, scale: 1.58, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.3 },
-  { x: -270.9, z: 306.3, morph: 'grey', hasBagel: false, scale: 1.56, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.35 },
-  { x: -158.0, z: 128.0, morph: 'grey', hasBagel: false, scale: 1.58, surface: 'park', yOffset: 0.06, scamperRadius: 0.9 },
-  { x: -205.0, z: 590.0, morph: 'black', hasBagel: true, scale: 1.64, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
-  { x: -172.0, z: 608.0, morph: 'grey', hasBagel: false, scale: 1.56, surface: 'park', yOffset: 0.06, scamperRadius: 1.0 },
-  { x: -520.0, z: 88.0, morph: 'black', hasBagel: false, scale: 1.6, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
+  // Lachine Canal emerald banks
+  { x: 710.6, z: 1686.0, morph: 'grey', hasBagel: true, scale: 1.56, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
+  { x: 724.0, z: 1677.3, morph: 'black', hasBagel: false, scale: 1.5, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
+  { x: 576.0, z: 1780.0, morph: 'black', hasBagel: false, scale: 1.5, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.9 },
+  { x: 476.7, z: 1856.1, morph: 'black', hasBagel: false, scale: 1.5, surface: 'park', yOffset: 0.06, scamperRadius: 0.9 },
 
-  // 10–19: Lachine Canal emerald banks & north dressed greystone coping (spawn + Griffintown + Passerelle Hall)
-  { x: 710.6, z: 1686.0, morph: 'grey', hasBagel: true, scale: 1.68, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
-  { x: 724.0, z: 1677.3, morph: 'black', hasBagel: false, scale: 1.6, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
-  { x: 743.6, z: 1675.4, morph: 'grey', hasBagel: true, scale: 1.66, surface: 'coping', yOffset: 1.986, scamperRadius: 0.0 },
-  { x: 750.6, z: 1656.0, morph: 'black', hasBagel: false, scale: 1.6, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.7 },
-  { x: 771.2, z: 1655.6, morph: 'black', hasBagel: false, scale: 1.62, surface: 'coping', yOffset: 2.071, scamperRadius: 0.0 },
-  { x: 606.4, z: 1780.1, morph: 'grey', hasBagel: false, scale: 1.62, surface: 'coping', yOffset: 1.708, scamperRadius: 0.0 },
-  { x: 576.0, z: 1780.0, morph: 'black', hasBagel: false, scale: 1.58, surface: 'canal_grass', yOffset: 0.055, scamperRadius: 0.9 },
-  { x: 522.6, z: 1847.5, morph: 'grey', hasBagel: true, scale: 1.64, surface: 'coping', yOffset: 1.426, scamperRadius: 0.0 },
-  { x: 476.7, z: 1856.1, morph: 'black', hasBagel: false, scale: 1.58, surface: 'park', yOffset: 0.06, scamperRadius: 0.9 },
-  { x: 360.1, z: 1990.8, morph: 'grey', hasBagel: false, scale: 1.6, surface: 'coping', yOffset: 1.434, scamperRadius: 0.0 },
+  // Mount Royal Chemin Olmsted & Belvédère Kondiaronk park edges
+  { x: -1122.9, z: -903.6, morph: 'grey', hasBagel: true, scale: 1.56, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
+  { x: -1141.1, z: -907.4, morph: 'black', hasBagel: false, scale: 1.5, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
+  { x: -1495.0, z: 173.0, morph: 'grey', hasBagel: false, scale: 1.54, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
 
-  // 20–29: Mount Royal Chemin Olmsted (uphill & downhill), Belvédère Kondiaronk, Croix du Mont-Royal & Parc Jeanne-Mance
-  { x: -1122.9, z: -903.6, morph: 'grey', hasBagel: true, scale: 1.66, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
-  { x: -1141.1, z: -907.4, morph: 'black', hasBagel: false, scale: 1.6, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
-  { x: -1148.9, z: -925.6, morph: 'grey', hasBagel: false, scale: 1.58, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
-  { x: -1091.9, z: -855.0, morph: 'grey', hasBagel: true, scale: 1.64, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
-  { x: -1085.1, z: -859.3, morph: 'black', hasBagel: false, scale: 1.58, surface: 'park', yOffset: 0.06, scamperRadius: 0.8 },
-  { x: -1495.0, z: 173.0, morph: 'grey', hasBagel: true, scale: 1.66, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
-  { x: -1482.0, z: 165.0, morph: 'black', hasBagel: false, scale: 1.6, surface: 'park', yOffset: 0.06, scamperRadius: 1.0 },
-  { x: -1534.0, z: -445.0, morph: 'black', hasBagel: false, scale: 1.6, surface: 'plaza', yOffset: 0.0, scamperRadius: 1.0 },
-  { x: -1420.0, z: -1095.0, morph: 'grey', hasBagel: true, scale: 1.64, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
-  { x: -1465.0, z: -1125.0, morph: 'black', hasBagel: false, scale: 1.58, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
-
-  // 30–33: Boulevard Saint-Laurent Murals corridor & pocket park
-  { x: -248.2, z: -911.0, morph: 'grey', hasBagel: true, scale: 1.66, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.3 },
-  { x: -253.0, z: -929.4, morph: 'black', hasBagel: false, scale: 1.58, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.3 },
-  { x: -267.8, z: -923.6, morph: 'grey', hasBagel: false, scale: 1.58, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.3 },
-  { x: -380.0, z: -900.8, morph: 'black', hasBagel: false, scale: 1.58, surface: 'park', yOffset: 0.06, scamperRadius: 1.0 },
-
-  // 34–37: Plateau Avenue du Mont-Royal & Parc La Fontaine
-  { x: -838.1, z: -2600.7, morph: 'grey', hasBagel: true, scale: 1.64, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.3 },
-  { x: -841.2, z: -2619.6, morph: 'black', hasBagel: false, scale: 1.58, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.3 },
-  { x: -822.4, z: -2624.2, morph: 'grey', hasBagel: false, scale: 1.58, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.2 },
-  { x: -190.0, z: -2380.0, morph: 'black', hasBagel: true, scale: 1.64, surface: 'park', yOffset: 0.06, scamperRadius: 1.2 },
-
-  // 38–45: Old Montreal Rue Notre-Dame, Place d'Armes & Vieux-Port
-  { x: 700.0, z: 351.7, morph: 'grey', hasBagel: true, scale: 1.64, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.2 },
-  { x: 716.8, z: 342.4, morph: 'black', hasBagel: false, scale: 1.56, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.0 },
-  { x: 780.0, z: 222.2, morph: 'grey', hasBagel: false, scale: 1.56, surface: 'sidewalk', yOffset: 0.2, scamperRadius: 0.3 },
-  { x: 834.0, z: 12.0, morph: 'grey', hasBagel: true, scale: 1.66, surface: 'plaza', yOffset: 0.0, scamperRadius: 1.1 },
-  { x: 846.0, z: 24.0, morph: 'black', hasBagel: false, scale: 1.6, surface: 'plaza', yOffset: 0.0, scamperRadius: 1.1 },
-  { x: 878.0, z: 36.8, morph: 'grey', hasBagel: true, scale: 1.64, surface: 'plaza', yOffset: 0.0, scamperRadius: 0.8 },
-  { x: 895.0, z: 118.0, morph: 'black', hasBagel: false, scale: 1.6, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
-  { x: 1195.0, z: 145.0, morph: 'grey', hasBagel: false, scale: 1.58, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
+  // Parc Jeanne-Mance & Parc La Fontaine
+  { x: -1420.0, z: -1095.0, morph: 'grey', hasBagel: true, scale: 1.54, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
+  { x: -1465.0, z: -1125.0, morph: 'black', hasBagel: false, scale: 1.5, surface: 'park', yOffset: 0.06, scamperRadius: 1.1 },
+  { x: -190.0, z: -2380.0, morph: 'black', hasBagel: true, scale: 1.54, surface: 'park', yOffset: 0.06, scamperRadius: 1.2 },
 ];
 
 /**
@@ -325,19 +218,48 @@ interface CrowdClusterDef {
 }
 
 const CROWD_CLUSTERS: CrowdClusterDef[] = [
-  // Quartier des Spectacles — 6 festival/partygoers swaying to music
-  { x: 109, z: -311, count: 6, radius: 4.4, theme: 'festival', yOffset: 0.21 },
-  // Boulevard Saint-Laurent & Rue Crescent — 8 nightlife revelers outside clubs/patios
-  { x: -468, z: -944, count: 4, radius: 3.4, theme: 'nightlife', yOffset: 0.21 },
-  { x: -648, z: 789, count: 4, radius: 3.4, theme: 'nightlife', yOffset: 0.21 },
-  // Palais des congrès & Old Port Startupfest — 6 conference attendees with lanyards/totes
-  { x: 624, z: 66, count: 3, radius: 3.1, theme: 'conference', yOffset: 0.21 },
-  { x: 1275, z: 248, count: 3, radius: 3.2, theme: 'conference', yOffset: 0.21 },
-  // Lachine Canal grassy banks — 6 relaxed Montrealers on verified dry north emerald strip
-  { x: 448.0, z: 1900.0, count: 3, radius: 3.5, theme: 'canal', yOffset: 0.06 },
-  { x: 726.0, z: 1682.0, count: 3, radius: 3.5, theme: 'canal', yOffset: 0.06 },
-  // Parc Jeanne-Mance / Tam-Tams — 6 drum-circle & park revelers swaying to beats
-  { x: -1435, z: -1108, count: 6, radius: 4.2, theme: 'tamtams', yOffset: 0.09 },
+  // Quartier des Spectacles / Complexe Desjardins & Place des Arts plaza — lively festival/office crowd
+  { x: 109, z: -311, count: 7, radius: 7.0, theme: 'festival', yOffset: 0.21 },
+  { x: 168, z: -262, count: 5, radius: 5.5, theme: 'conference', yOffset: 0.21 },
+  { x: 242, z: -288, count: 6, radius: 7.2, theme: 'conference', yOffset: 0.21 },
+  // Rue Sainte-Catherine Ouest commercial corridor (Eaton/McGill -> Peel)
+  { x: -186, z: 271, count: 6, radius: 5.6, theme: 'nightlife', yOffset: 0.21 },
+  { x: -298, z: 440, count: 6, radius: 5.8, theme: 'nightlife', yOffset: 0.21 },
+  { x: -404, z: 590, count: 5, radius: 5.4, theme: 'nightlife', yOffset: 0.21 },
+  // McGill University (Roddick Gates & Lower Field student crowds!)
+  { x: -565, z: 148, count: 6, radius: 6.8, theme: 'conference', yOffset: 0.16 },
+  { x: -640, z: 95, count: 7, radius: 8.8, theme: 'canal', yOffset: 0.12 },
+  { x: -702, z: 42, count: 5, radius: 6.5, theme: 'conference', yOffset: 0.14 },
+  // Concordia University (Hall Building lawn plaza, EV & JMSB — strictly off green REV bike lane!)
+  { x: -846, z: 874, count: 6, radius: 5.0, theme: 'conference', yOffset: 0.21 },
+  { x: -790, z: 970, count: 5, radius: 6.0, theme: 'festival', yOffset: 0.21 },
+  { x: -835, z: 1055, count: 5, radius: 6.2, theme: 'conference', yOffset: 0.21 },
+  // Old Montreal — Place Jacques-Cartier & Rue Saint-Paul Est bustling crowds!
+  { x: 1154.7, z: -311.2, count: 8, radius: 8.6, theme: 'festival', yOffset: 0.20 },
+  { x: 1188, z: -242, count: 6, radius: 6.5, theme: 'nightlife', yOffset: 0.20 },
+  { x: 1138, z: -146, count: 5, radius: 5.8, theme: 'nightlife', yOffset: 0.20 },
+  // La Grande Roue de Montréal / Old Port boardwalk — safely ON the dry wooden island pier (never in water!)
+  { x: 1480.0, z: -342.0, count: 6, radius: 4.0, theme: 'festival', yOffset: 1.25 },
+  { x: 1485.0, z: -335.0, count: 4, radius: 3.4, theme: 'canal', yOffset: 1.25 },
+  // Old Port paved west promenade beside La Grande Roue footbridge
+  { x: 1418.0, z: -362.0, count: 6, radius: 5.5, theme: 'canal', yOffset: 0.14 },
+  // Montreal Science Centre & IMAX®TELUS plaza (Quai King-Edward)
+  { x: 1272.0, z: 28.0, count: 7, radius: 7.5, theme: 'festival', yOffset: 0.14 },
+  // Voiles en Voiles pirate-ship park & MTL Zipline / Bungee promenade
+  { x: 1555.0, z: -452.0, count: 6, radius: 6.5, theme: 'festival', yOffset: 0.14 },
+  // Plage de l'Horloge (Clock Tower Beach) visitors
+  { x: 1668.0, z: -685.0, count: 6, radius: 8.0, theme: 'canal', yOffset: 0.14 },
+  // Boulevard Saint-Laurent & Rue Crescent — nightlife revelers outside clubs/patios
+  { x: -468, z: -944, count: 5, radius: 4.0, theme: 'nightlife', yOffset: 0.21 },
+  { x: -648, z: 789, count: 5, radius: 4.0, theme: 'nightlife', yOffset: 0.21 },
+  // Palais des congrès & Old Port Startupfest — conference attendees with lanyards/totes
+  { x: 624, z: 66, count: 4, radius: 4.0, theme: 'conference', yOffset: 0.21 },
+  { x: 1275, z: 248, count: 4, radius: 3.8, theme: 'conference', yOffset: 0.21 },
+  // Lachine Canal grassy banks — relaxed Montrealers on verified dry north emerald strip
+  { x: 448.0, z: 1900.0, count: 4, radius: 4.0, theme: 'canal', yOffset: 0.06 },
+  { x: 726.0, z: 1682.0, count: 4, radius: 4.0, theme: 'canal', yOffset: 0.06 },
+  // Parc Jeanne-Mance / Tam-Tams — drum-circle & park revelers swaying to beats
+  { x: -1435, z: -1108, count: 6, radius: 5.0, theme: 'tamtams', yOffset: 0.09 },
 ];
 
 /**
@@ -379,304 +301,6 @@ function mergeTexturedGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeo
   merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   merged.computeBoundingSphere();
   return merged;
-}
-
-/**
- * Merge multiple BufferGeometries (pos + normal) into a single non-indexed BufferGeometry.
- * Disposes every input geometry after copying so transient buffers never leak.
- */
-function mergePlainGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  let totalVerts = 0;
-  const nonIndexed: THREE.BufferGeometry[] = [];
-  for (const raw of parts) {
-    const g = raw.index ? raw.toNonIndexed() : raw;
-    if (!g.attributes.normal) g.computeVertexNormals();
-    totalVerts += g.attributes.position.count;
-    nonIndexed.push(g);
-    if (g !== raw) raw.dispose();
-  }
-
-  const pos = new Float32Array(totalVerts * 3);
-  const norm = new Float32Array(totalVerts * 3);
-
-  let offset = 0;
-  for (const g of nonIndexed) {
-    const p = g.attributes.position as THREE.BufferAttribute;
-    const n = g.attributes.normal as THREE.BufferAttribute;
-    pos.set(p.array as Float32Array, offset * 3);
-    norm.set(n.array as Float32Array, offset * 3);
-    offset += p.count;
-    g.dispose();
-  }
-
-  const merged = new THREE.BufferGeometry();
-  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
-  merged.computeBoundingSphere();
-  return merged;
-}
-
-/**
- * Sculpted tapered Montreal coat/jacket torso with natural shoulder slope & subtle turned-up collar.
- * Local origin at torso center (hem y=-0.35, shoulders y=+0.24..0.30, collar y=+0.29..0.36).
- */
-function buildSculptedTorsoGeo(): THREE.BufferGeometry {
-  const coatProfile = [
-    new THREE.Vector2(0.001, -0.35),
-    new THREE.Vector2(0.188, -0.345),
-    new THREE.Vector2(0.182, -0.22),
-    new THREE.Vector2(0.164, -0.05),
-    new THREE.Vector2(0.194, 0.1),
-    new THREE.Vector2(0.214, 0.2),
-    new THREE.Vector2(0.196, 0.258),
-    new THREE.Vector2(0.132, 0.292),
-    new THREE.Vector2(0.084, 0.304),
-    new THREE.Vector2(0.001, 0.306),
-  ];
-  const body = new THREE.LatheGeometry(coatProfile, 12);
-  body.scale(1.0, 1.0, 0.72);
-
-  // Subtle sculpted standing jacket collar hugging the neck
-  const collarProfile = [
-    new THREE.Vector2(0.082, 0.285),
-    new THREE.Vector2(0.104, 0.295),
-    new THREE.Vector2(0.112, 0.348),
-    new THREE.Vector2(0.094, 0.355),
-    new THREE.Vector2(0.076, 0.31),
-  ];
-  const collar = new THREE.LatheGeometry(collarProfile, 12);
-  collar.scale(0.96, 1.0, 0.88);
-  collar.rotateX(-0.08);
-  collar.translate(0, 0, -0.008);
-
-  return mergePlainGeometries([body, collar]);
-}
-
-/**
- * Sculpted ovoid human head with gently tapered lower jawline & chin.
- */
-function buildSculptedHeadGeo(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(0.138, 12, 10);
-  geo.scale(0.92, 1.08, 0.98);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    if (y < -0.01) {
-      // Gentle natural jawline taper below cheekbones
-      const jawT = Math.min(1, (-y - 0.01) / 0.14);
-      const narrowX = 1 - jawT * 0.22;
-      const chinZ = z > 0 ? 1 + jawT * 0.06 : 1 - jawT * 0.14;
-      pos.setXYZ(i, x * narrowX, y, z * chinZ);
-    }
-  }
-  pos.needsUpdate = true;
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * 4 varied sculpted Montreal hair silhouettes (short crop, layered bob, high bun, curly crown),
- * all authored in headGroup local space around (0, 0, 0).
- */
-function buildSculptedHairGeos(): THREE.BufferGeometry[] {
-  // 0: Short cropped / wavy hair cap with subtle nape
-  const shortCrown = new THREE.SphereGeometry(0.145, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
-  shortCrown.scale(0.95, 1.04, 1.02);
-  shortCrown.translate(0, 0.016, -0.014);
-  const shortNape = new THREE.SphereGeometry(0.105, 8, 6);
-  shortNape.scale(1.04, 0.78, 0.76);
-  shortNape.translate(0, -0.032, -0.066);
-  const shortGeo = mergePlainGeometries([shortCrown, shortNape]);
-
-  // 1: Layered shoulder-length Montreal bob framing sides & back (face completely open)
-  const bobCrown = new THREE.SphereGeometry(0.148, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6);
-  bobCrown.scale(0.97, 1.05, 1.03);
-  bobCrown.translate(0, 0.02, -0.012);
-  const bobBack = new THREE.CapsuleGeometry(0.088, 0.14, 4, 8);
-  bobBack.scale(1.22, 1.0, 0.72);
-  bobBack.translate(0, -0.068, -0.072);
-  const bobLeft = new THREE.CapsuleGeometry(0.044, 0.135, 4, 6);
-  bobLeft.rotateZ(0.1);
-  bobLeft.translate(-0.112, -0.052, -0.008);
-  const bobRight = new THREE.CapsuleGeometry(0.044, 0.135, 4, 6);
-  bobRight.rotateZ(-0.1);
-  bobRight.translate(0.112, -0.052, -0.008);
-  const bobGeo = mergePlainGeometries([bobCrown, bobBack, bobLeft, bobRight]);
-
-  // 2: Sleek pulled-back crown + sculpted high bun
-  const bunCrown = new THREE.SphereGeometry(0.144, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
-  bunCrown.scale(0.94, 1.03, 1.01);
-  bunCrown.translate(0, 0.016, -0.012);
-  const bunKnot = new THREE.SphereGeometry(0.064, 9, 7);
-  bunKnot.scale(1.0, 0.92, 1.0);
-  bunKnot.translate(0, 0.142, -0.088);
-  const bunGeo = mergePlainGeometries([bunCrown, bunKnot]);
-
-  // 3: Voluminous curly crown silhouette
-  const curlyMain = new THREE.SphereGeometry(0.162, 10, 8);
-  curlyMain.scale(1.02, 1.0, 1.0);
-  curlyMain.translate(0, 0.046, -0.026);
-  const curlyLeft = new THREE.SphereGeometry(0.086, 8, 6);
-  curlyLeft.translate(-0.095, 0.015, -0.025);
-  const curlyRight = new THREE.SphereGeometry(0.086, 8, 6);
-  curlyRight.translate(0.095, 0.015, -0.025);
-  const curlyGeo = mergePlainGeometries([curlyMain, curlyLeft, curlyRight]);
-
-  return [shortGeo, bobGeo, bunGeo, curlyGeo];
-}
-
-/**
- * Cozy Montreal knit beanie (tuque!) with folded cuff, soft knit dome & top pom-pom.
- */
-function buildSculptedTuqueGeo(): THREE.BufferGeometry {
-  const cuff = new THREE.TorusGeometry(0.132, 0.025, 7, 16);
-  cuff.rotateX(Math.PI / 2);
-  cuff.scale(0.95, 1.0, 1.04);
-  cuff.translate(0, 0.056, -0.008);
-
-  const domeProfile = [
-    new THREE.Vector2(0.138, 0.05),
-    new THREE.Vector2(0.144, 0.1),
-    new THREE.Vector2(0.122, 0.15),
-    new THREE.Vector2(0.068, 0.184),
-    new THREE.Vector2(0.001, 0.194),
-  ];
-  const dome = new THREE.LatheGeometry(domeProfile, 12);
-  dome.scale(0.95, 1.0, 1.03);
-  dome.rotateX(-0.14);
-  dome.translate(0, 0.004, -0.014);
-
-  const pom = new THREE.SphereGeometry(0.04, 8, 6);
-  pom.translate(0, 0.205, -0.045);
-
-  return mergePlainGeometries([cuff, dome, pom]);
-}
-
-/**
- * Casual sculpted baseball cap with curved forward visor brim.
- */
-function buildBaseballCapGeo(): THREE.BufferGeometry {
-  const crown = new THREE.SphereGeometry(0.145, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.54);
-  crown.scale(0.95, 0.96, 1.03);
-  crown.translate(0, 0.046, -0.006);
-
-  const brim = new THREE.CylinderGeometry(0.124, 0.128, 0.014, 12, 1, false, -Math.PI * 0.42, Math.PI * 0.84);
-  brim.scale(0.96, 1.0, 1.24);
-  brim.rotateX(0.14);
-  brim.translate(0, 0.052, 0.072);
-
-  return mergePlainGeometries([crown, brim]);
-}
-
-/**
- * Tapered trouser leg authored from hip pivot y=0 down to ankle cuff y=-0.715.
- */
-function buildTaperedLegGeo(): THREE.BufferGeometry {
-  const profile = [
-    new THREE.Vector2(0.001, 0.032),
-    new THREE.Vector2(0.068, 0.022),
-    new THREE.Vector2(0.077, -0.14),
-    new THREE.Vector2(0.064, -0.35),
-    new THREE.Vector2(0.057, -0.53),
-    new THREE.Vector2(0.048, -0.71),
-    new THREE.Vector2(0.001, -0.715),
-  ];
-  const geo = new THREE.LatheGeometry(profile, 10);
-  geo.scale(0.96, 1.0, 1.04);
-  return geo;
-}
-
-/**
- * Distinct rounded sculpted shoe with sole strictly grounded at local y = 0.000.
- * Attached at y = -0.78 inside a hip-pivot leg at y = 0.78 -> exact y = 0.000 ground contact.
- */
-function buildRoundedShoeGeo(): THREE.BufferGeometry {
-  const sole = new THREE.CylinderGeometry(0.052, 0.054, 0.022, 10);
-  sole.scale(1.0, 1.0, 2.05);
-  sole.translate(0, 0.011, 0.042);
-
-  const heel = new THREE.SphereGeometry(0.05, 8, 6);
-  heel.scale(0.98, 0.82, 1.15);
-  heel.translate(0, 0.048, -0.012);
-
-  const vamp = new THREE.SphereGeometry(0.051, 10, 7);
-  vamp.scale(0.98, 0.66, 1.72);
-  vamp.translate(0, 0.043, 0.056);
-
-  const merged = mergePlainGeometries([sole, heel, vamp]);
-  const pos = merged.attributes.position as THREE.BufferAttribute;
-  let minY = Infinity;
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    if (y < minY) minY = y;
-  }
-  if (Number.isFinite(minY) && Math.abs(minY) > 1e-6) {
-    merged.translate(0, -minY, 0);
-  }
-  return merged;
-}
-
-/**
- * Tapered coat sleeve authored from shoulder pivot y=0 down to wrist cuff y=-0.495.
- */
-function buildTaperedArmGeo(): THREE.BufferGeometry {
-  const profile = [
-    new THREE.Vector2(0.001, 0.032),
-    new THREE.Vector2(0.058, 0.018),
-    new THREE.Vector2(0.056, -0.14),
-    new THREE.Vector2(0.048, -0.28),
-    new THREE.Vector2(0.04, -0.49),
-    new THREE.Vector2(0.001, -0.495),
-  ];
-  return new THREE.LatheGeometry(profile, 8);
-}
-
-/**
- * Vertex-colored Montreal takeaway coffee cup (white paper cup + warm kraft sleeve + dome lid).
- */
-function buildMontrealCoffeeCupGeo(): THREE.BufferGeometry {
-  return mergeColoredGeometries([
-    makeColoredPart(new THREE.CylinderGeometry(0.041, 0.029, 0.122, 8), 0xf8fafc, {
-      pos: [0, 0, 0],
-    }),
-    makeColoredPart(new THREE.CylinderGeometry(0.039, 0.034, 0.054, 8), 0xb88652, {
-      pos: [0, -0.004, 0],
-    }),
-    makeColoredPart(new THREE.CylinderGeometry(0.044, 0.044, 0.018, 8), 0x1e242c, {
-      pos: [0, 0.068, 0],
-    }),
-  ]);
-}
-
-/**
- * Sculpted soft-edged crossbody tote bag + diagonal shoulder strap in upperBody local space.
- */
-function buildCrossbodyBagParts(): {
-  bagGeo: THREE.BufferGeometry;
-  strapGeo: THREE.BufferGeometry;
-} {
-  const bagCore = new THREE.BoxGeometry(0.095, 0.26, 0.25);
-  const bagBottom = new THREE.CylinderGeometry(0.048, 0.048, 0.25, 8);
-  bagBottom.rotateX(Math.PI / 2);
-  bagBottom.translate(0, -0.13, 0);
-  const bagGeo = mergePlainGeometries([bagCore, bagBottom]);
-
-  // Diagonal crossbody strap looping from left shoulder across chest/back to right hip bag
-  const strapCurve = new THREE.CatmullRomCurve3(
-    [
-      new THREE.Vector3(-0.14, 0.59, 0.02),
-      new THREE.Vector3(0.02, 0.34, 0.165),
-      new THREE.Vector3(0.22, 0.06, 0.04),
-      new THREE.Vector3(0.22, 0.04, -0.06),
-      new THREE.Vector3(0.04, 0.32, -0.165),
-      new THREE.Vector3(-0.14, 0.57, -0.04),
-    ],
-    true,
-  );
-  const strapGeo = new THREE.TubeGeometry(strapCurve, 22, 0.013, 5, true);
-  return { bagGeo, strapGeo };
 }
 
 /**
@@ -1154,19 +778,14 @@ function createMuralTexture(variant: number): THREE.CanvasTexture {
 }
 
 interface PedestrianAgent {
-  group: THREE.Group;
-  upperBody: THREE.Group;
-  headGroup: THREE.Group;
-  leftLeg: THREE.Group;
-  rightLeg: THREE.Group;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
-  tuque: THREE.Mesh;
-  cap: THREE.Mesh | null;
-  hair: THREE.Mesh;
-  hairHidesUnderHat: boolean;
-  alwaysTuque: boolean;
+  id: string;
+  seed: number;
+  plateauStyle: boolean;
   hasCup: boolean;
+  rig: RealisticHumanRig;
+  dog: ProceduralDogHandle | null;
+  dogPhase: number;
+  isJogging: boolean;
   seg: RoadSegmentIndex;
   t: number;
   dir: 1 | -1;
@@ -1177,6 +796,95 @@ interface PedestrianAgent {
   breathPhase: number;
   waveTimer: number;
   cooldownUntil: number;
+  /** Shared ID when walking as a side-by-side friendly pair; null when solo/jogging. */
+  pairId: number | null;
+  /** 0 = inner sidewalk friend, 1 = outer friend (~0.68m further from curb). */
+  pairRole: 0 | 1;
+  /** Extra outward lateral offset (0 for solo/inner, +0.68m for paired outer friend). */
+  pairLateralOffset: number;
+  chatPhase: number;
+  currX: number;
+  currZ: number;
+}
+
+interface RoadCrosserAgent {
+  id: string;
+  seed: number;
+  plateauStyle: boolean;
+  hasCup: boolean;
+  rig: RealisticHumanRig;
+  crosswalk: CrosswalkDef;
+  /** Parametric position across crosswalk: <0 or >1 is curb approach/exit; 0..1 is inside roadbed. */
+  t: number;
+  dir: 1 | -1;
+  state: 'approach' | 'waiting' | 'crossing';
+  speedMs: number;
+  walkPhase: number;
+  lookPhase: number;
+  waitDwell: number;
+  currX: number;
+  currZ: number;
+  currY: number;
+  currYaw: number;
+  lookYaw: number;
+}
+
+interface SeatedSpotDef {
+  x: number;
+  z: number;
+  rotY: number;
+  yOffset: number;
+  benchLen: number;
+  count: number;
+  addBench: boolean;
+  dogBreed?: DogBreed;
+}
+
+const SEATED_SPOTS: readonly SeatedSpotDef[] = [
+  // Downtown — Avenue McGill College plaza edge (visible from opening Downtown ride, verified clear of road!)
+  { x: -234.0, z: 316.0, rotY: 1.02, yOffset: 0.2, benchLen: 4.8, count: 3, addBench: true, dogBreed: 'french-bulldog' },
+  // McGill University — Lower Field & Roddick Gates lawn stone wall
+  { x: -612.0, z: 112.0, rotY: 0.65, yOffset: 0.12, benchLen: 5.4, count: 4, addBench: true, dogBreed: 'golden-retriever' },
+  { x: -662.0, z: 68.0, rotY: -0.4, yOffset: 0.12, benchLen: 4.4, count: 3, addBench: true, dogBreed: 'corgi' },
+  // Concordia University — Hall Building plaza edge (verified clear of building & REV bike lane!)
+  { x: -828.0, z: 884.0, rotY: 0.9, yOffset: 0.21, benchLen: 4.8, count: 3, addBench: true },
+  // Old Montreal — Place Jacques-Cartier & Rue Saint-Paul Est benches (verified clear of street edge!)
+  { x: 1166.0, z: -318.0, rotY: -1.1, yOffset: 0.2, benchLen: 4.6, count: 3, addBench: true, dogBreed: 'poodle' },
+  { x: 1178.0, z: -252.0, rotY: -0.8, yOffset: 0.2, benchLen: 3.6, count: 2, addBench: true, dogBreed: 'dachshund' },
+  // Old Port — Promenade & La Grande Roue boardwalk waterfront benches (dry deck!)
+  { x: 1416.0, z: -352.0, rotY: 1.3, yOffset: 0.14, benchLen: 4.8, count: 3, addBench: true, dogBreed: 'golden-retriever' },
+  { x: 1492.0, z: -340.0, rotY: -1.4, yOffset: 1.25, benchLen: 3.6, count: 2, addBench: true, dogBreed: 'shiba-inu' },
+  // Lachine Canal north emerald bank — sunny lounging & Huskies!
+  { x: 730.0, z: 1676.0, rotY: 2.35, yOffset: 0.06, benchLen: 4.4, count: 3, addBench: true, dogBreed: 'siberian-husky' },
+  { x: 454.0, z: 1894.0, rotY: 2.4, yOffset: 0.06, benchLen: 3.6, count: 2, addBench: true, dogBreed: 'border-collie' },
+];
+
+interface SeatedAgent {
+  seed: number;
+  plateauStyle: boolean;
+  hasPhone: boolean;
+  rig: RealisticHumanRig;
+  dog: ProceduralDogHandle | null;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  baseRotY: number;
+  phase: number;
+  poseVariant: number;
+  hasCup: boolean;
+  waveTimer: number;
+}
+
+interface ParkDogAgent {
+  id: string;
+  dog: ProceduralDogHandle;
+  centerX: number;
+  centerZ: number;
+  baseY: number;
+  orbitR: number;
+  speed: number;
+  phase: number;
+  seated: boolean;
 }
 
 interface SquirrelAgent {
@@ -1236,16 +944,9 @@ interface SquirrelInstancedAssets {
 }
 
 interface CrowdAgent {
-  group: THREE.Group;
-  upperBody: THREE.Group;
-  headGroup: THREE.Group;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
-  tuque: THREE.Mesh;
-  cap: THREE.Mesh | null;
-  hair: THREE.Mesh;
-  hairHidesUnderHat: boolean;
-  alwaysTuque: boolean;
+  seed: number;
+  plateauStyle: boolean;
+  rig: RealisticHumanRig;
   baseX: number;
   baseY: number;
   baseZ: number;
@@ -1258,19 +959,43 @@ interface CrowdAgent {
   waveTimer: number;
 }
 
-interface SculptedPersonRig {
-  group: THREE.Group;
-  upperBody: THREE.Group;
-  headGroup: THREE.Group;
-  leftLeg: THREE.Group;
-  rightLeg: THREE.Group;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
-  tuque: THREE.Mesh;
-  cap: THREE.Mesh | null;
-  hair: THREE.Mesh;
-  hairHidesUnderHat: boolean;
-  alwaysTuque: boolean;
+const TARGET_CROSSERS = 14;
+
+/** Toggle only the fallback human body children while keeping attached dog/leash visible. */
+function setHumanRigVisible(
+  rig: RealisticHumanRig,
+  dog: ProceduralDogHandle | null,
+  visible: boolean,
+): void {
+  if (!dog) {
+    rig.group.visible = visible;
+    return;
+  }
+  rig.group.visible = true;
+  for (let i = 0; i < rig.group.children.length; i++) {
+    const child = rig.group.children[i];
+    if (child === dog.group || child === dog.leashMesh) {
+      child.visible = true;
+    } else {
+      child.visible = visible;
+    }
+  }
+}
+
+function hashCrosswalkId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+/** Deterministic fallback walk signal when caller does not supply isWalkGreen. */
+function defaultWalkGreen(nowMs: number, cw: CrosswalkDef): boolean {
+  const phase = (hashCrosswalkId(cw.id) % 32) * 1000;
+  const cycle = ((nowMs + phase) % 32000 + 32000) % 32000;
+  return cycle < 18000;
 }
 
 export class MontrealSoulManager {
@@ -1278,40 +1003,20 @@ export class MontrealSoulManager {
   readonly muralGroup = new THREE.Group();
   readonly coneGroup = new THREE.Group();
   readonly pedGroup = new THREE.Group();
+  readonly crosserGroup = new THREE.Group();
   readonly squirrelGroup = new THREE.Group();
   readonly crowdGroup = new THREE.Group();
+  readonly seatedGroup = new THREE.Group();
+  readonly benchGroup = new THREE.Group();
+  readonly parkDogGroup = new THREE.Group();
 
   private readonly terrain: TerrainSampler;
   private readonly isLowQuality: boolean;
+  private readonly humanLib: HumanModelLibrary;
+  private readonly makeHumanCrowd: MumbaiCrowdBridge;
+  private readonly proceduralDogs: ProceduralDogBridge;
+  private readonly crowdSteering: YukaCrowdSteering;
   private readonly muralMats: THREE.MeshStandardMaterial[];
-  private readonly sharedPed: {
-    headGeo: THREE.BufferGeometry;
-    neckGeo: THREE.CylinderGeometry;
-    hairGeos: THREE.BufferGeometry[];
-    tuqueGeo: THREE.BufferGeometry;
-    capGeo: THREE.BufferGeometry;
-    torsoGeo: THREE.BufferGeometry;
-    limbGeo: THREE.BufferGeometry;
-    handGeo: THREE.SphereGeometry;
-    legGeo: THREE.BufferGeometry;
-    shoeGeo: THREE.BufferGeometry;
-    scarfGeo: THREE.TorusGeometry;
-    crossbodyBagGeo: THREE.BufferGeometry;
-    crossbodyStrapGeo: THREE.BufferGeometry;
-    dogBodyGeo: THREE.BoxGeometry;
-    dogHeadGeo: THREE.SphereGeometry;
-    cupGeo: THREE.BufferGeometry;
-    skinMats: THREE.MeshStandardMaterial[];
-    hairMats: THREE.MeshStandardMaterial[];
-    capMats: THREE.MeshStandardMaterial[];
-    pantsMats: THREE.MeshStandardMaterial[];
-    shoeMats: THREE.MeshStandardMaterial[];
-    bagMats: THREE.MeshStandardMaterial[];
-    dogMat: THREE.MeshStandardMaterial;
-    cupMat: THREE.MeshStandardMaterial;
-    coatMats: THREE.MeshStandardMaterial[];
-    scarfMats: THREE.MeshStandardMaterial[];
-  };
   private readonly squirrelAssets: SquirrelInstancedAssets;
   private readonly sharedCrowd: {
     lanyardGeo: THREE.TorusGeometry;
@@ -1320,18 +1025,28 @@ export class MontrealSoulManager {
     toteStrapGeo: THREE.TorusGeometry;
     drumBodyGeo: THREE.CylinderGeometry;
     drumHeadGeo: THREE.CylinderGeometry;
-    eveningCoatMats: THREE.MeshStandardMaterial[];
     lanyardMats: THREE.MeshStandardMaterial[];
     badgeMat: THREE.MeshStandardMaterial;
     toteMats: THREE.MeshStandardMaterial[];
     drumMat: THREE.MeshStandardMaterial;
     drumHeadMat: THREE.MeshStandardMaterial;
   };
+  private readonly benchStoneMat: THREE.MeshStandardMaterial;
+  private readonly benchWoodMat: THREE.MeshStandardMaterial;
   private readonly chunkMuralMeshes = new Map<string, THREE.Mesh[]>();
   private readonly conePositions: { x: number; z: number }[] = [];
   private peds: PedestrianAgent[] = [];
+  private crossers: RoadCrosserAgent[] = [];
+  private seated: SeatedAgent[] = [];
+  private parkDogs: ParkDogAgent[] = [];
   private squirrels: SquirrelAgent[] = [];
   private crowd: CrowdAgent[] = [];
+  private lastRoads: RoadSegmentIndex[] = [];
+  private steeringSyncBuf: SteeringSyncEntry[] = [];
+  private crossingPosBuf: Array<{ x: number; z: number }> = [];
+  private pedSpawnSeq = 0;
+  private crosserSeq = 0;
+  private pairSeq = 1;
 
   // Default Gentle Montreal mode: zero orange cones visible, warm greetings, zero scolding
   private realMontreal = false;
@@ -1351,25 +1066,9 @@ export class MontrealSoulManager {
   private readonly sqNormVec = new THREE.Vector3(0, 1, 0);
 
   private lastBubbleAt = 0;
+  private nextFriendlyGreetingAt = 0;
   private bubbleSeq = 0;
-  private lastSquirrelLineIdx = -1;
-  private lastHillShoutAt = 0;
-  private lastConeShoutAt = 0;
-  private lastSquirrelShoutAt = 0;
   private lastSquirrelChitterAt = 0;
-  private lastCultureShoutAt = 0;
-  private readonly cultureCategoryCooldowns: Record<CultureCategory, number> = {
-    canal: 0,
-    church: 0,
-    conference: 0,
-    nightlife: 0,
-  };
-  private readonly lastCultureLineByCategory: Record<CultureCategory, number> = {
-    canal: -1,
-    church: -1,
-    conference: -1,
-    nightlife: -1,
-  };
 
   constructor(terrain: TerrainSampler, opts?: MontrealSoulOptions) {
     this.terrain = terrain;
@@ -1393,58 +1092,12 @@ export class MontrealSoulManager {
         }),
     );
 
-    const coatColors = [
-      0x1e3a5f, // Montreal navy wool
-      0x8f2424, // Deep burgundy overcoat
-      0x2c5649, // Evergreen parka
-      0xba8238, // Warm camel coat
-      0x343f4f, // Charcoal blazer/jacket
-      0x5b3a78, // Aubergine wool
-      0x9e3053, // Berry trench
-      0x914624, // Rust autumn jacket
-    ];
-    const scarfColors = [0xd9465f, 0xe8ad38, 0x3b96c8, 0xf1ece2, 0x268b6d, 0xb85239];
-    const skinColors = [0xf2ccb0, 0xe4b594, 0xd0976e, 0xb2764c, 0x8c5636, 0x5d3724];
-    const hairColors = [0x1c1917, 0x3b2618, 0x6e351e, 0x8a6139, 0xc49c5a, 0x8e959e];
-    const capColors = [0x1d3557, 0x7f1d1d, 0x2a4d3e, 0x2b2d34];
-    const pantsColors = [0x1f2937, 0x273c5e, 0x5b4d3e, 0x2f3c33, 0x181c22];
-    const shoeColors = [0x181a1f, 0x634027, 0xe2e6eb, 0x451b21];
-    const bagColors = [0xe8dcc4, 0x2a3b4f, 0x6e4228, 0x2d4a3e];
-
-    const scarfGeo = new THREE.TorusGeometry(0.118, 0.036, 7, 14);
-    scarfGeo.rotateX(Math.PI / 2);
-    const handGeo = new THREE.SphereGeometry(0.039, 8, 6);
-    handGeo.scale(0.82, 1.18, 0.96);
-    const crossbody = buildCrossbodyBagParts();
-
-    this.sharedPed = {
-      headGeo: buildSculptedHeadGeo(),
-      neckGeo: new THREE.CylinderGeometry(0.048, 0.06, 0.115, 8),
-      hairGeos: buildSculptedHairGeos(),
-      tuqueGeo: buildSculptedTuqueGeo(),
-      capGeo: buildBaseballCapGeo(),
-      torsoGeo: buildSculptedTorsoGeo(),
-      limbGeo: buildTaperedArmGeo(),
-      handGeo,
-      legGeo: buildTaperedLegGeo(),
-      shoeGeo: buildRoundedShoeGeo(),
-      scarfGeo,
-      crossbodyBagGeo: crossbody.bagGeo,
-      crossbodyStrapGeo: crossbody.strapGeo,
-      dogBodyGeo: new THREE.BoxGeometry(0.24, 0.24, 0.52),
-      dogHeadGeo: new THREE.SphereGeometry(0.13, 6, 5),
-      cupGeo: buildMontrealCoffeeCupGeo(),
-      skinMats: skinColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.72 })),
-      hairMats: hairColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.82 })),
-      capMats: capColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.78 })),
-      pantsMats: pantsColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.88 })),
-      shoeMats: shoeColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.72 })),
-      bagMats: bagColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.84 })),
-      dogMat: new THREE.MeshStandardMaterial({ color: 0xb6814c, roughness: 0.85 }),
-      cupMat: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48 }),
-      coatMats: coatColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.78 })),
-      scarfMats: scarfColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.84 })),
-    };
+    this.humanLib = new HumanModelLibrary({ isLowQuality: this.isLowQuality });
+    this.makeHumanCrowd = new MumbaiCrowdBridge({ maxPeople: 180 });
+    this.proceduralDogs = new ProceduralDogBridge({ isLowQuality: this.isLowQuality });
+    this.crowdSteering = new YukaCrowdSteering();
+    this.benchStoneMat = new THREE.MeshStandardMaterial({ color: 0xc9c2b5, roughness: 0.86 });
+    this.benchWoodMat = new THREE.MeshStandardMaterial({ color: 0x7a5638, roughness: 0.78 });
 
     // 8-Draw-Call Instanced Chonky Montreal Squirrels (46 squirrels collapsed from 622 DCs -> 8 DCs!)
     const greyParts = buildSquirrelSubAssemblies('grey');
@@ -1569,7 +1222,6 @@ export class MontrealSoulManager {
     // Vibrant crowd accessories (nightlife eveningwear, conference lanyards/totes, Tam-Tams drums)
     const lanyardGeo = new THREE.TorusGeometry(0.155, 0.014, 6, 14);
     lanyardGeo.rotateX(Math.PI * 0.44);
-    const eveningColors = [0xc026d3, 0x2563eb, 0xd97706, 0x059669, 0xe11d48, 0x0d9488, 0x7c3aed, 0x1e293b];
     const lanyardColors = [0x0ea5e9, 0xf97316, 0x10b981, 0xec4899];
     const toteColors = [0xf5ebd6, 0x1e3a5f, 0x14532d, 0x9f1239];
     this.sharedCrowd = {
@@ -1579,7 +1231,6 @@ export class MontrealSoulManager {
       toteStrapGeo: new THREE.TorusGeometry(0.085, 0.012, 5, 10, Math.PI),
       drumBodyGeo: new THREE.CylinderGeometry(0.14, 0.095, 0.36, 10),
       drumHeadGeo: new THREE.CylinderGeometry(0.142, 0.142, 0.025, 10),
-      eveningCoatMats: eveningColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.65 })),
       lanyardMats: lanyardColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55 })),
       badgeMat: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 }),
       toteMats: toteColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 })),
@@ -1589,12 +1240,27 @@ export class MontrealSoulManager {
 
     // Default Gentle Montreal: zero orange construction cones visible until toggled ON
     this.coneGroup.visible = false;
+    // Hide random wall murals visually per user request while keeping HERO_MURALS API intact
+    this.muralGroup.visible = false;
 
-    this.root.add(this.muralGroup, this.coneGroup, this.pedGroup, this.squirrelGroup, this.crowdGroup);
+    this.root.add(
+      this.muralGroup,
+      this.coneGroup,
+      this.pedGroup,
+      this.crosserGroup,
+      this.squirrelGroup,
+      this.crowdGroup,
+      this.benchGroup,
+      this.seatedGroup,
+      this.parkDogGroup,
+      this.makeHumanCrowd.root,
+    );
     this.buildSignatureLandmarkMurals();
     this.buildOrangeConeClusters();
     this.buildChonkySquirrels();
     this.buildCrowdClusters();
+    this.buildSeatedLoungers();
+    this.buildParkDogs();
   }
 
   /**
@@ -1957,158 +1623,10 @@ export class MontrealSoulManager {
   }
 
   /**
-   * Build an organic articulated Montreal human character with sculpted tapered coat & collar,
-   * ovoid head, diverse skin tones, varied hair/knit tuque/baseball cap, tapered trouser legs
-   * with strictly grounded shoes at y = 0.000, and tapered swinging arms with sculpted hands.
-   */
-  private createSculptedPerson(opts: {
-    seed: number;
-    coatMat: THREE.MeshStandardMaterial;
-    scarfMat: THREE.MeshStandardMaterial;
-    includeScarf: boolean;
-    includeCrossbodyBag: boolean;
-    hasCup: boolean;
-    allowCap: boolean;
-  }): SculptedPersonRig {
-    const sp = this.sharedPed;
-    const { seed, coatMat, scarfMat, includeScarf, includeCrossbodyBag, hasCup, allowCap } = opts;
-
-    const skinMat = sp.skinMats[(seed * 5 + 1) % sp.skinMats.length];
-    const hairMat = sp.hairMats[(seed * 3 + 2) % sp.hairMats.length];
-    const pantsMat = sp.pantsMats[(seed * 7 + 3) % sp.pantsMats.length];
-    const shoeMat = sp.shoeMats[(seed * 11 + 1) % sp.shoeMats.length];
-    const hairIdx = (seed * 3) % sp.hairGeos.length;
-
-    const grp = new THREE.Group();
-    // Subtle organic human stature variation (0.94..1.05) — uniform scale from y=0 preserves exact shoe grounding
-    const heightScale = 0.94 + ((seed * 19) % 12) * 0.01;
-    grp.scale.setScalar(heightScale);
-
-    // Hip pivots at y = 0.78: tapered trouser leg + distinct rounded shoe strictly grounded at y = 0.000
-    const leftLeg = new THREE.Group();
-    leftLeg.position.set(-0.095, 0.78, 0);
-    const leftLegMesh = new THREE.Mesh(sp.legGeo, pantsMat);
-    const leftShoe = new THREE.Mesh(sp.shoeGeo, shoeMat);
-    leftShoe.position.set(0, -0.78, 0);
-    leftLeg.add(leftLegMesh, leftShoe);
-
-    const rightLeg = new THREE.Group();
-    rightLeg.position.set(0.095, 0.78, 0);
-    const rightLegMesh = new THREE.Mesh(sp.legGeo, pantsMat);
-    const rightShoe = new THREE.Mesh(sp.shoeGeo, shoeMat);
-    rightShoe.position.set(0, -0.78, 0);
-    rightLeg.add(rightLegMesh, rightShoe);
-
-    // Upper body pivots at pelvis/waist y = 0.78 for natural breathing, torso twist & groove sway
-    const upperBody = new THREE.Group();
-    upperBody.position.set(0, 0.78, 0);
-
-    const torso = new THREE.Mesh(sp.torsoGeo, coatMat);
-    torso.position.set(0, 0.3, 0);
-    torso.castShadow = !this.isLowQuality;
-    upperBody.add(torso);
-
-    const neck = new THREE.Mesh(sp.neckGeo, skinMat);
-    neck.position.set(0, 0.64, -0.006);
-    upperBody.add(neck);
-
-    if (includeScarf) {
-      const scarf = new THREE.Mesh(sp.scarfGeo, scarfMat);
-      scarf.position.set(0, 0.625, 0.004);
-      upperBody.add(scarf);
-    }
-
-    if (includeCrossbodyBag) {
-      const bagMat = sp.bagMats[(seed * 5) % sp.bagMats.length];
-      const bag = new THREE.Mesh(sp.crossbodyBagGeo, bagMat);
-      bag.position.set(0.22, 0.05, -0.02);
-      const strap = new THREE.Mesh(sp.crossbodyStrapGeo, bagMat);
-      upperBody.add(bag, strap);
-    }
-
-    // Shoulder pivots at (±0.228, 0.56, 0) inside upperBody (world local y = 1.34)
-    const leftArm = new THREE.Group();
-    leftArm.position.set(-0.228, 0.56, 0);
-    leftArm.rotation.z = -0.06;
-    const leftArmMesh = new THREE.Mesh(sp.limbGeo, coatMat);
-    const leftHand = new THREE.Mesh(sp.handGeo, skinMat);
-    leftHand.position.set(0, -0.525, 0.006);
-    leftArm.add(leftArmMesh, leftHand);
-
-    const rightArm = new THREE.Group();
-    rightArm.position.set(0.228, 0.56, 0);
-    rightArm.rotation.z = 0.06;
-    const rightArmMesh = new THREE.Mesh(sp.limbGeo, coatMat);
-    const rightHand = new THREE.Mesh(sp.handGeo, skinMat);
-    rightHand.position.set(0, -0.525, 0.006);
-    rightArm.add(rightArmMesh, rightHand);
-
-    if (hasCup) {
-      const cup = new THREE.Mesh(sp.cupGeo, sp.cupMat);
-      cup.position.set(0.008, -0.52, 0.065);
-      cup.rotation.x = 0.55;
-      leftArm.add(cup);
-      leftArm.rotation.x = -0.58;
-    }
-
-    upperBody.add(leftArm, rightArm);
-
-    // Sculpted ovoid head with varied hair, cozy knit tuque & optional baseball cap
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.78, 0);
-    const head = new THREE.Mesh(sp.headGeo, skinMat);
-    headGroup.add(head);
-
-    const hair = new THREE.Mesh(sp.hairGeos[hairIdx], hairMat);
-    headGroup.add(hair);
-
-    const alwaysTuque = seed % 5 === 1;
-    const hasCap = allowCap && !alwaysTuque && seed % 5 === 3;
-    const hairHidesUnderHat = hairIdx !== 1; // Bob hair peeks cleanly beneath tuques & caps
-
-    let cap: THREE.Mesh | null = null;
-    if (hasCap) {
-      const capMat = sp.capMats[seed % sp.capMats.length];
-      cap = new THREE.Mesh(sp.capGeo, capMat);
-      headGroup.add(cap);
-    }
-
-    const tuque = new THREE.Mesh(sp.tuqueGeo, scarfMat);
-    tuque.visible = alwaysTuque;
-    headGroup.add(tuque);
-
-    if (alwaysTuque) {
-      if (cap) cap.visible = false;
-      if (hairHidesUnderHat) hair.visible = false;
-    } else if (cap) {
-      if (hairHidesUnderHat) hair.visible = false;
-    }
-
-    upperBody.add(headGroup);
-    grp.add(leftLeg, rightLeg, upperBody);
-
-    return {
-      group: grp,
-      upperBody,
-      headGroup,
-      leftLeg,
-      rightLeg,
-      leftArm,
-      rightArm,
-      tuque,
-      cap,
-      hair,
-      hairHidesUnderHat,
-      alwaysTuque,
-    };
-  }
-
-  /**
    * Populate vibrant mingling & swaying Montreal crowd clusters across Quartier des Spectacles,
    * Saint-Laurent, Rue Crescent, Palais des congrès, Old Port Startupfest, Lachine Canal, and Tam-Tams.
    */
   private buildCrowdClusters(): void {
-    const sp = this.sharedPed;
     const sc = this.sharedCrowd;
     let personIdx = 0;
 
@@ -2118,16 +1636,16 @@ export class MontrealSoulManager {
         const dist = cluster.radius * (0.42 + ((i * 37 + personIdx * 13) % 10) * 0.058);
         const px = cluster.x + Math.cos(angle) * dist;
         const pz = cluster.z + Math.sin(angle) * dist;
-        const py = this.terrain.getHeight(px, pz) + cluster.yOffset;
-        // Face inward toward the mingling circle with slight organic variation
+        const rawGroundY = this.terrain.getHeight(px, pz);
+        if (isInOldPortWater(px, pz, rawGroundY)) continue;
+        const onIsland = Math.hypot(px - 1482.3, pz - -355.6) < 36;
+        const baseY = onIsland
+          ? Math.max(2.0, rawGroundY)
+          : isOnOldPortQuayDeck(px, pz)
+            ? Math.max(rawGroundY, OLD_PORT_QUAY_Y)
+            : rawGroundY;
+        const py = baseY + cluster.yOffset;
         const baseRotY = Math.atan2(cluster.x - px, cluster.z - pz) + (i % 2 === 0 ? 1 : -1) * 0.25;
-
-        const coatPool =
-          cluster.theme === 'festival' || cluster.theme === 'nightlife'
-            ? sc.eveningCoatMats
-            : sp.coatMats;
-        const coatMat = coatPool[personIdx % coatPool.length];
-        const scarfMat = sp.scarfMats[personIdx % sp.scarfMats.length];
 
         const hasDrum = cluster.theme === 'tamtams' && i < 2;
         const hasCup =
@@ -2136,38 +1654,37 @@ export class MontrealSoulManager {
             (cluster.theme === 'conference' && i % 2 === 1) ||
             (cluster.theme === 'nightlife' && i % 2 === 0));
 
-        const rig = this.createSculptedPerson({
-          seed: personIdx + 17,
-          coatMat,
-          scarfMat,
+        const seed = personIdx * 7 + 17;
+        const plateauStyle = cluster.z < -1700;
+        const rig = this.humanLib.createHuman({
+          seed,
           includeScarf: cluster.theme !== 'conference',
           includeCrossbodyBag: cluster.theme === 'canal' && i % 2 === 0,
           hasCup,
           allowCap: cluster.theme !== 'nightlife',
+          isEvening: cluster.theme === 'festival' || cluster.theme === 'nightlife',
+          plateauStyle,
         });
 
-        const { group: grp, upperBody, headGroup, leftArm, rightArm, tuque, cap, hair, hairHidesUnderHat, alwaysTuque } = rig;
-        grp.position.set(px, py, pz);
-        grp.rotation.y = baseRotY;
+        rig.group.position.set(px, py, pz);
+        rig.group.rotation.y = baseRotY;
 
         if (cluster.theme === 'conference') {
-          // Conference lanyard + crisp name badge on chest (in upperBody space)
           const lanyardMat = sc.lanyardMats[personIdx % sc.lanyardMats.length];
           const lanyard = new THREE.Mesh(sc.lanyardGeo, lanyardMat);
           lanyard.position.set(0, 0.56, 0.045);
           const badge = new THREE.Mesh(sc.badgeGeo, sc.badgeMat);
           badge.position.set(0, 0.36, 0.168);
-          upperBody.add(lanyard, badge);
+          rig.upperBody.add(lanyard, badge);
 
-          // Conference canvas tote bag hanging at side on alternating attendees
           if (i % 2 === 0) {
             const toteMat = sc.toteMats[personIdx % sc.toteMats.length];
             const tote = new THREE.Mesh(sc.toteGeo, toteMat);
-            tote.position.set(-0.06, -0.56, 0.02);
+            tote.position.set(-0.04, -0.32, 0.02);
             const strap = new THREE.Mesh(sc.toteStrapGeo, toteMat);
-            strap.position.set(-0.06, -0.4, 0.02);
+            strap.position.set(-0.04, -0.16, 0.02);
             strap.rotation.y = Math.PI / 2;
-            leftArm.add(tote, strap);
+            rig.leftElbow.add(tote, strap);
           }
         }
 
@@ -2178,21 +1695,14 @@ export class MontrealSoulManager {
           const drumHead = new THREE.Mesh(sc.drumHeadGeo, sc.drumHeadMat);
           drumHead.position.set(0, 1.02, 0.38);
           drumHead.rotation.x = 0.22;
-          grp.add(drumBody, drumHead);
+          rig.group.add(drumBody, drumHead);
         }
 
-        this.crowdGroup.add(grp);
+        this.crowdGroup.add(rig.group);
         this.crowd.push({
-          group: grp,
-          upperBody,
-          headGroup,
-          leftArm,
-          rightArm,
-          tuque,
-          cap,
-          hair,
-          hairHidesUnderHat,
-          alwaysTuque,
+          seed,
+          plateauStyle,
+          rig,
           baseX: px,
           baseY: py,
           baseZ: pz,
@@ -2210,101 +1720,309 @@ export class MontrealSoulManager {
   }
 
   /**
-   * Populate lively sculpted Montreal pedestrians (some with takeaway coffee, crossbody totes,
-   * or walking cute little dogs!) concentrated right along sidewalks within 8m–145m of the rider!
+   * Build seated lounging Montrealers on low dressed-limestone benches & ledges
+   * (modeled on the Cambridge reference screenshot — checking phones, leaning back,
+   * chatting, with companion dogs sitting happily beside them).
+   */
+  private buildSeatedLoungers(): void {
+    let seq = 0;
+    const benchGeoCache = new Map<string, THREE.BoxGeometry>();
+    const getBox = (w: number, h: number, d: number) => {
+      const k = `${w}_${h}_${d}`;
+      let g = benchGeoCache.get(k);
+      if (!g) {
+        g = new THREE.BoxGeometry(w, h, d);
+        benchGeoCache.set(k, g);
+      }
+      return g;
+    };
+
+    for (const spot of SEATED_SPOTS) {
+      const rawY = this.terrain.getHeight(spot.x, spot.z);
+      if (isInOldPortWater(spot.x, spot.z, rawY)) continue;
+      const onIsland = Math.hypot(spot.x - 1482.3, spot.z - -355.6) < 36;
+      const baseY =
+        (onIsland
+          ? Math.max(2.0, rawY)
+          : isOnOldPortQuayDeck(spot.x, spot.z)
+            ? Math.max(rawY, OLD_PORT_QUAY_Y)
+            : rawY) + spot.yOffset;
+
+      if (spot.addBench) {
+        const bGrp = new THREE.Group();
+        bGrp.position.set(spot.x, baseY, spot.z);
+        bGrp.rotation.y = spot.rotY;
+        const base = new THREE.Mesh(getBox(spot.benchLen, 0.44, 0.62), this.benchStoneMat);
+        base.position.set(0, 0.22, -0.04);
+        base.castShadow = !this.isLowQuality;
+        base.receiveShadow = true;
+        const top = new THREE.Mesh(getBox(spot.benchLen + 0.16, 0.08, 0.72), this.benchWoodMat);
+        top.position.set(0, 0.45, -0.02);
+        top.castShadow = !this.isLowQuality;
+        bGrp.add(base, top);
+        this.benchGroup.add(bGrp);
+      }
+
+      const cosR = Math.cos(spot.rotY);
+      const sinR = Math.sin(spot.rotY);
+      const span = Math.max(1.2, spot.benchLen - 1.1);
+
+      for (let i = 0; i < spot.count; i++) {
+        const localX = spot.count === 1 ? 0 : -span * 0.5 + (i / (spot.count - 1)) * span;
+        const px = spot.x + localX * cosR;
+        const pz = spot.z - localX * sinR;
+        const poseVariant = (seq + i) % 3;
+        const hasCup = poseVariant === 2 && i % 2 === 0;
+        const seed = seq * 19 + 101;
+        const plateauStyle = spot.z < -1700;
+        const hasPhone = poseVariant === 0;
+        const rig = this.humanLib.createHuman({
+          seed,
+          hasPhone,
+          hasCup,
+          allowCap: true,
+          plateauStyle,
+        });
+        this.humanLib.applySeatedPose(rig, poseVariant);
+        rig.group.position.set(px, baseY, pz);
+        rig.group.rotation.y = spot.rotY + ((i % 2 === 0 ? 1 : -1) * 0.12);
+
+        let dog: ProceduralDogHandle | null = null;
+        if (spot.dogBreed && i === 0) {
+          dog = this.proceduralDogs.createDogMesh(spot.dogBreed, seq);
+          dog.group.position.set(0.68, 0, 0.48);
+          dog.group.rotation.y = 0.25;
+          this.proceduralDogs.animate(dog, 0, 0, true);
+          rig.group.add(dog.group);
+        }
+
+        this.seatedGroup.add(rig.group);
+        this.seated.push({
+          seed,
+          plateauStyle,
+          hasPhone,
+          rig,
+          dog,
+          baseX: px,
+          baseY,
+          baseZ: pz,
+          baseRotY: spot.rotY,
+          phase: seq * 1.17,
+          poseVariant,
+          hasCup,
+          waveTimer: 0,
+        });
+        seq++;
+      }
+    }
+  }
+
+  /**
+   * Populate lively playful dogs of varied breeds around McGill, Old Port, Place Jacques-Cartier
+   * & Lachine Canal parks (zero water entry!).
+   */
+  private buildParkDogs(): void {
+    const spots: Array<{ x: number; z: number; breed: DogBreed; yOff: number; orbitR: number; seated: boolean }> = [
+      { x: -636, z: 96, breed: 'golden-retriever', yOff: 0.12, orbitR: 1.5, seated: false },
+      { x: -644, z: 92, breed: 'corgi', yOff: 0.12, orbitR: 1.1, seated: false },
+      { x: 1158, z: -308, breed: 'french-bulldog', yOff: 0.2, orbitR: 0, seated: true },
+      { x: 1419, z: -360, breed: 'poodle', yOff: 0.14, orbitR: 1.2, seated: false },
+      { x: 1484, z: -338, breed: 'shiba-inu', yOff: 1.25, orbitR: 0, seated: true },
+      { x: 1270, z: 26, breed: 'border-collie', yOff: 0.14, orbitR: 1.6, seated: false },
+      { x: 724, z: 1682, breed: 'siberian-husky', yOff: 0.06, orbitR: 1.4, seated: false },
+      { x: -1432, z: -1106, breed: 'dachshund', yOff: 0.09, orbitR: 1.0, seated: false },
+    ];
+    spots.forEach((s, idx) => {
+      const rawY = this.terrain.getHeight(s.x, s.z);
+      if (isInOldPortWater(s.x, s.z, rawY)) return;
+      const onIsland = Math.hypot(s.x - 1482.3, s.z - -355.6) < 36;
+      const baseY =
+        (onIsland
+          ? Math.max(2.0, rawY)
+          : isOnOldPortQuayDeck(s.x, s.z)
+            ? Math.max(rawY, OLD_PORT_QUAY_Y)
+            : rawY) + s.yOff;
+      const dog = this.proceduralDogs.createDogMesh(s.breed, idx + 3);
+      dog.group.position.set(s.x, baseY, s.z);
+      this.parkDogGroup.add(dog.group);
+      this.parkDogs.push({
+        id: `pdog-${idx}`,
+        dog,
+        centerX: s.x,
+        centerZ: s.z,
+        baseY,
+        orbitR: s.orbitR,
+        speed: 0.55 + (idx % 3) * 0.2,
+        phase: idx * 1.1,
+        seated: s.seated,
+      });
+    });
+  }
+
+  /**
+   * Populate lively realistic Montreal pedestrians (~22% energetic joggers, ~30% walking
+   * diverse dog breeds on leashes!) concentrated along sidewalks within 8m–145m of the rider.
    */
   syncPedestrians(roads: RoadSegmentIndex[], riderX: number, riderZ: number): void {
-    const TARGET = 30;
+    const TARGET = 40;
+    this.lastRoads = roads;
     if (roads.length === 0) return;
 
     for (let i = this.peds.length - 1; i >= 0; i--) {
       const p = this.peds[i];
-      if (Math.hypot(p.group.position.x - riderX, p.group.position.z - riderZ) > 190) {
-        this.pedGroup.remove(p.group);
+      if (Math.hypot(p.rig.group.position.x - riderX, p.rig.group.position.z - riderZ) > 190) {
+        this.crowdSteering.removeAgent(p.id);
+        this.pedGroup.remove(p.rig.group);
         this.peds.splice(i, 1);
       }
     }
 
     const nearbyRoads = roads.filter((r) => {
-      if (r.kind === 0) return false;
+      if (r.kind === 0 || r.kind >= 4) return false;
       const mx = (r.x1 + r.x2) * 0.5;
       const mz = (r.z1 + r.z2) * 0.5;
       const d = Math.hypot(mx - riderX, mz - riderZ);
-      return d >= 8 && d <= 145 && Math.hypot(r.x2 - r.x1, r.z2 - r.z1) > 12;
+      if (d < 8 || d > 145 || Math.hypot(r.x2 - r.x1, r.z2 - r.z1) <= 12) return false;
+      for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+        const sx = r.x1 + (r.x2 - r.x1) * f;
+        const sz = r.z1 + (r.z2 - r.z1) * f;
+        if (isInOldPortWater(sx, sz, this.terrain.getHeight(sx, sz))) return false;
+      }
+      return true;
     });
     if (nearbyRoads.length === 0) return;
 
-    const sp = this.sharedPed;
     let guard = 0;
-    while (this.peds.length < TARGET && guard++ < 60) {
+    while (this.peds.length < TARGET && guard++ < 70) {
       const seg = nearbyRoads[Math.floor(Math.random() * nearbyRoads.length)];
-      const idx = this.peds.length;
-      const seed = idx + Math.floor(Math.abs(seg.x1 + seg.z1));
-      const coatMat = sp.coatMats[seed % sp.coatMats.length];
-      const scarfMat = sp.scarfMats[seed % sp.scarfMats.length];
-      const hasCup = idx % 3 === 0;
-      const includeCrossbodyBag = !hasCup && idx % 3 === 1;
+      const dx = seg.x2 - seg.x1;
+      const dz = seg.z2 - seg.z1;
+      const len = Math.max(1, Math.hypot(dx, dz));
+      const segRightX = -dz / len;
+      const segRightZ = dx / len;
+      const segWidth = (seg as RoadSegmentIndex & { widthM?: number }).widthM ?? 9;
+      const sideOffset = segWidth * 0.5 + 1.5;
+      const tInit = Math.random();
+      const midX = seg.x1 + dx * tInit;
+      const midZ = seg.z1 + dz * tInit;
+      let sideSign: 1 | -1 = Math.random() > 0.5 ? 1 : -1;
+      const cand1X = midX + segRightX * (sideOffset * sideSign);
+      const cand1Z = midZ + segRightZ * (sideOffset * sideSign);
+      if (isInOldPortWater(cand1X, cand1Z, this.terrain.getHeight(cand1X, cand1Z))) {
+        sideSign = (sideSign * -1) as 1 | -1;
+        const cand2X = midX + segRightX * (sideOffset * sideSign);
+        const cand2Z = midZ + segRightZ * (sideOffset * sideSign);
+        if (isInOldPortWater(cand2X, cand2Z, this.terrain.getHeight(cand2X, cand2Z))) continue;
+      }
 
-      const rig = this.createSculptedPerson({
+      const seq = this.pedSpawnSeq++;
+      const seed = seq * 13 + Math.floor(Math.abs(seg.x1 + seg.z1));
+      const isPlateau = seg.z1 < -1700 || seg.z2 < -1700;
+      const isJogging = seq % 9 === 1 || seq % 9 === 5; // ~22% energetic joggers!
+      const canPair = !isJogging && this.peds.length + 2 <= TARGET && seq % 20 < 7; // ~35% of non-jogging walkers walk in friendly pairs!
+      const hasDog = !isJogging && !canPair && seq % 10 < 3; // ~30% walking diverse breeds on leashes!
+      const hasCup = !isJogging && !hasDog && seq % 3 === 0;
+      const includeCrossbodyBag = !isJogging && !hasCup && seq % 3 === 1;
+      const sharedDir: 1 | -1 = Math.random() > 0.5 ? 1 : -1;
+      const sharedSpeedMs = isJogging ? 2.6 + Math.random() * 0.7 : 1.15 + Math.random() * 0.45;
+      const baseWalkPhase = Math.random() * Math.PI * 2;
+      const sharedChatPhase = Math.random() * Math.PI * 2;
+
+      const pairOuterX = midX + segRightX * ((sideOffset + 0.68) * sideSign);
+      const pairOuterZ = midZ + segRightZ * ((sideOffset + 0.68) * sideSign);
+      const spawnAsPair =
+        canPair && !isInOldPortWater(pairOuterX, pairOuterZ, this.terrain.getHeight(pairOuterX, pairOuterZ));
+      const pairId = spawnAsPair ? this.pairSeq++ : null;
+
+      const rig = this.humanLib.createHuman({
         seed,
-        coatMat,
-        scarfMat,
-        includeScarf: idx % 4 !== 2,
+        forceAthleisure: isJogging,
+        includeScarf: !isJogging && seq % 4 !== 2,
         includeCrossbodyBag,
         hasCup,
         allowCap: true,
+        plateauStyle: isPlateau,
       });
 
-      const {
-        group: grp,
-        upperBody,
-        headGroup,
-        leftLeg,
-        rightLeg,
-        leftArm,
-        rightArm,
-        tuque,
-        cap,
-        hair,
-        hairHidesUnderHat,
-        alwaysTuque,
-      } = rig;
-
-      if (idx % 5 === 0) {
-        const dogBody = new THREE.Mesh(sp.dogBodyGeo, sp.dogMat);
-        dogBody.position.set(0.55, 0.14, 0.45);
-        const dogHead = new THREE.Mesh(sp.dogHeadGeo, sp.dogMat);
-        dogHead.position.set(0.55, 0.28, 0.72);
-        grp.add(dogBody, dogHead);
+      let dog: ProceduralDogHandle | null = null;
+      if (hasDog) {
+        const breed = DOG_BREEDS[seq % DOG_BREEDS.length];
+        dog = this.proceduralDogs.createDogMesh(breed, seq);
+        dog.group.position.set(0.56, 0, 0.58);
+        rig.group.add(dog.group);
+        // Attach slender leather leash from owner's right hand to dog's collar
+        this.proceduralDogs.attachLeash(rig.group, dog, new THREE.Vector3(0.22, 0.88, 0.24));
       }
 
-      this.pedGroup.add(grp);
+      this.pedGroup.add(rig.group);
 
       this.peds.push({
-        group: grp,
-        upperBody,
-        headGroup,
-        leftLeg,
-        rightLeg,
-        leftArm,
-        rightArm,
-        tuque,
-        cap,
-        hair,
-        hairHidesUnderHat,
-        alwaysTuque,
+        id: `ped-${seq}`,
+        seed,
+        plateauStyle: isPlateau,
         hasCup,
+        rig,
+        dog,
+        dogPhase: Math.random() * Math.PI * 2,
+        isJogging,
         seg,
-        t: Math.random(),
-        dir: Math.random() > 0.5 ? 1 : -1,
-        speedMs: 1.1 + Math.random() * 0.45,
-        sideSign: Math.random() > 0.5 ? 1 : -1,
+        t: tInit,
+        dir: sharedDir,
+        speedMs: sharedSpeedMs,
+        sideSign,
         sidestep: 0,
-        walkPhase: Math.random() * Math.PI * 2,
+        walkPhase: baseWalkPhase,
         breathPhase: Math.random() * Math.PI * 2,
         waveTimer: 0,
         cooldownUntil: 0,
+        pairId,
+        pairRole: 0,
+        pairLateralOffset: 0,
+        chatPhase: sharedChatPhase,
+        currX: cand1X,
+        currZ: cand1Z,
       });
+
+      if (spawnAsPair) {
+        const seq2 = this.pedSpawnSeq++;
+        const seed2 = seq2 * 13 + 7 + Math.floor(Math.abs(seg.x2 + seg.z2));
+        const hasCup2 = seq2 % 3 === 0;
+        const rig2 = this.humanLib.createHuman({
+          seed: seed2,
+          includeScarf: seq2 % 4 !== 1,
+          includeCrossbodyBag: !hasCup2 && seq2 % 2 === 0,
+          hasCup: hasCup2,
+          allowCap: true,
+          plateauStyle: isPlateau,
+        });
+        this.pedGroup.add(rig2.group);
+        this.peds.push({
+          id: `ped-${seq2}`,
+          seed: seed2,
+          plateauStyle: isPlateau,
+          hasCup: hasCup2,
+          rig: rig2,
+          dog: null,
+          dogPhase: 0,
+          isJogging: false,
+          seg,
+          t: tInit,
+          dir: sharedDir,
+          speedMs: sharedSpeedMs,
+          sideSign,
+          sidestep: 0,
+          walkPhase: baseWalkPhase + 0.65 + Math.random() * 0.65,
+          breathPhase: Math.random() * Math.PI * 2,
+          waveTimer: 0,
+          cooldownUntil: 0,
+          pairId,
+          pairRole: 1,
+          pairLateralOffset: 0.68,
+          chatPhase: sharedChatPhase + 0.9,
+          currX: pairOuterX,
+          currZ: pairOuterZ,
+        });
+      }
     }
   }
 
@@ -2316,7 +2034,7 @@ export class MontrealSoulManager {
     let nearest: PedestrianAgent | null = null;
     let bestD = 36;
     for (const p of this.peds) {
-      const d = Math.hypot(p.group.position.x - riderX, p.group.position.z - riderZ);
+      const d = Math.hypot(p.rig.group.position.x - riderX, p.rig.group.position.z - riderZ);
       if (d < bestD) {
         bestD = d;
         nearest = p;
@@ -2331,6 +2049,11 @@ export class MontrealSoulManager {
         c.waveTimer = 2.4;
       }
     }
+    for (const s of this.seated) {
+      if (Math.hypot(s.baseX - riderX, s.baseZ - riderZ) < 22) {
+        s.waveTimer = 2.4;
+      }
+    }
     const pool = this.realMontreal ? SCOLD_BELL_LINES : WARM_BELL_LINES;
     const [fr, en] = pool[this.bubbleSeq++ % pool.length];
     this.lastBubbleAt = now;
@@ -2338,8 +2061,124 @@ export class MontrealSoulManager {
   }
 
   /**
-   * Animate walking Montrealers, 46 instanced chonky squirrels & crowd clusters, and return
-   * a fresh French speech bubble (plus optional 18m squirrel chitter cue callback) if triggered.
+   * Return world positions of road-crossing pedestrians currently inside the roadbed
+   * so vehicle traffic can yield smoothly.
+   */
+  getCrossingPedestrians(): ReadonlyArray<{ x: number; z: number }> {
+    return this.crossingPosBuf;
+  }
+
+  private deriveFallbackCrosswalks(riderX: number, riderZ: number): CrosswalkDef[] {
+    const out: CrosswalkDef[] = [];
+    for (let i = 0; i < this.lastRoads.length && out.length < 18; i++) {
+      const r = this.lastRoads[i];
+      if (r.kind === 0 || r.kind >= 4) continue;
+      const dx = r.x2 - r.x1;
+      const dz = r.z2 - r.z1;
+      const len = Math.hypot(dx, dz);
+      if (len < 16) continue;
+      const d = Math.hypot(r.x1 - riderX, r.z1 - riderZ);
+      if (d < 10 || d > 135) continue;
+      const dirX = dx / len;
+      const dirZ = dz / len;
+      const rightX = -dirZ;
+      const rightZ = dirX;
+      const widthM = (r as RoadSegmentIndex & { widthM?: number }).widthM ?? 9;
+      const halfSpan = widthM * 0.5 + 0.8;
+      const cx = r.x1 + dirX * 2.2;
+      const cz = r.z1 + dirZ * 2.2;
+      if (isInOldPortWater(cx, cz, this.terrain.getHeight(cx, cz))) continue;
+      out.push({
+        id: `auto-cw-${i}`,
+        x1: cx - rightX * halfSpan,
+        z1: cz - rightZ * halfSpan,
+        x2: cx + rightX * halfSpan,
+        z2: cz + rightZ * halfSpan,
+        dirX,
+        dirZ,
+      });
+    }
+    return out;
+  }
+
+  private syncRoadCrossers(
+    crosswalks: ReadonlyArray<CrosswalkDef>,
+    riderX: number,
+    riderZ: number,
+  ): void {
+    for (let i = this.crossers.length - 1; i >= 0; i--) {
+      const c = this.crossers[i];
+      if (Math.hypot(c.currX - riderX, c.currZ - riderZ) > 180) {
+        this.crosserGroup.remove(c.rig.group);
+        this.crossers.splice(i, 1);
+      }
+    }
+    if (crosswalks.length === 0) return;
+
+    const nearby = crosswalks.filter((cw) => {
+      const mx = (cw.x1 + cw.x2) * 0.5;
+      const mz = (cw.z1 + cw.z2) * 0.5;
+      const d = Math.hypot(mx - riderX, mz - riderZ);
+      return d <= 155 && Math.hypot(cw.x2 - cw.x1, cw.z2 - cw.z1) >= 4.0;
+    });
+    if (nearby.length === 0) return;
+
+    let guard = 0;
+    while (this.crossers.length < TARGET_CROSSERS && guard++ < 28) {
+      const cw = nearby[this.crosserSeq % nearby.length];
+      const seq = this.crosserSeq++;
+      const seed = 4001 + seq * 29;
+      const mx = (cw.x1 + cw.x2) * 0.5;
+      const mz = (cw.z1 + cw.z2) * 0.5;
+      if (isInOldPortWater(mx, mz, this.terrain.getHeight(mx, mz))) continue;
+      const plateauStyle = mz < -1700;
+      const hasCup = seq % 4 === 1;
+      const rig = this.humanLib.createHuman({
+        seed,
+        includeScarf: seq % 3 !== 0,
+        hasCup,
+        allowCap: true,
+        plateauStyle,
+      });
+      const dir: 1 | -1 = seq % 2 === 0 ? 1 : -1;
+      const startT = dir === 1 ? -0.14 : 1.14;
+      const startX = cw.x1 + (cw.x2 - cw.x1) * startT;
+      const startZ = cw.z1 + (cw.z2 - cw.z1) * startT;
+      const rawY = this.terrain.getHeight(startX, startZ);
+      const startY =
+        (isOnOldPortQuayDeck(startX, startZ) ? Math.max(rawY, OLD_PORT_QUAY_Y) : rawY) + 0.14;
+      const yaw = Math.atan2((cw.x2 - cw.x1) * dir, (cw.z2 - cw.z1) * dir);
+      rig.group.position.set(startX, startY, startZ);
+      rig.group.rotation.y = yaw;
+      this.crosserGroup.add(rig.group);
+
+      this.crossers.push({
+        id: `crosser-${seq}`,
+        seed,
+        plateauStyle,
+        hasCup,
+        rig,
+        crosswalk: cw,
+        t: startT,
+        dir,
+        state: 'approach',
+        speedMs: 1.32 + (seq % 5) * 0.08,
+        walkPhase: (seq * 1.13) % (Math.PI * 2),
+        lookPhase: (seq * 2.07) % (Math.PI * 2),
+        waitDwell: 0,
+        currX: startX,
+        currZ: startZ,
+        currY: startY,
+        currYaw: yaw,
+        lookYaw: 0,
+      });
+    }
+  }
+
+  /**
+   * Animate walking Montrealers, road-crossing pedestrians, 46 instanced chonky squirrels &
+   * crowd clusters, and return a fresh French speech bubble (plus optional 18m squirrel chitter
+   * cue callback) if triggered.
    */
   step(params: {
     dt: number;
@@ -2356,6 +2195,8 @@ export class MontrealSoulManager {
     listenerZ?: number;
     listenerHeadingRad?: number;
     listenerAltitudeM?: number;
+    crosswalks?: ReadonlyArray<CrosswalkDef>;
+    isWalkGreen?: (x: number, z: number, dirX: number, dirZ: number) => boolean;
     onSquirrelChitter?: (cue: SquirrelChitterCue) => void;
   }): FrenchBubble | null {
     const {
@@ -2373,6 +2214,8 @@ export class MontrealSoulManager {
       listenerZ,
       listenerHeadingRad = 0,
       listenerAltitudeM = 0,
+      crosswalks,
+      isWalkGreen,
       onSquirrelChitter,
     } = params;
     let triggered: FrenchBubble | null = null;
@@ -2387,6 +2230,52 @@ export class MontrealSoulManager {
     };
 
     const t = now * 0.001;
+    if (this.nextFriendlyGreetingAt === 0) {
+      this.nextFriendlyGreetingAt = now + 18000 + Math.random() * 14000;
+    }
+
+    const useMakeHuman = this.makeHumanCrowd.isReady;
+    if (useMakeHuman) {
+      this.makeHumanCrowd.beginFrame();
+    }
+
+    // 1. Update Yuka steering anchors for sidewalk walkers & playful park dogs.
+    this.steeringSyncBuf.length = 0;
+    for (let i = 0; i < this.peds.length; i++) {
+      const p = this.peds[i];
+      if (!Number.isFinite(p.currX) || !Number.isFinite(p.currZ)) continue;
+      this.steeringSyncBuf.push({
+        id: p.id,
+        x: p.currX,
+        z: p.currZ,
+        kind: 'pedestrian',
+        radius: p.pairId !== null ? 0.72 : 1.1,
+        maxOffset: p.pairId !== null ? 0.45 : 0.9,
+        maxSpeed: p.isJogging ? 1.8 : 1.25,
+      });
+    }
+    for (let i = 0; i < this.parkDogs.length; i++) {
+      const pd = this.parkDogs[i];
+      if (pd.seated || pd.orbitR <= 0) continue;
+      const ang = t * pd.speed + pd.phase;
+      this.steeringSyncBuf.push({
+        id: pd.id,
+        x: pd.centerX + Math.cos(ang) * pd.orbitR,
+        z: pd.centerZ + Math.sin(ang) * pd.orbitR,
+        kind: 'dog',
+        radius: 0.9,
+        maxOffset: 1.15,
+        maxSpeed: 1.6,
+        wanderWeight: 0.22,
+      });
+    }
+    this.crowdSteering.sync(this.steeringSyncBuf);
+    this.crowdSteering.step(dt, riderX, riderZ, 3.8);
+
+    const lx = listenerX ?? riderX;
+    const lz = listenerZ ?? riderZ;
+    const crowdRefX = lx;
+    const crowdRefZ = lz;
 
     for (const p of this.peds) {
       const dx = p.seg.x2 - p.seg.x1;
@@ -2409,57 +2298,140 @@ export class MontrealSoulManager {
       const targetStep = p.waveTimer > 0 ? 1.15 : 0;
       p.sidestep += (targetStep - p.sidestep) * Math.min(1, dt * 6);
       const segWidth = (p.seg as RoadSegmentIndex & { widthM?: number }).widthM ?? 9;
-      const sideOffset = segWidth * 0.5 + 1.5 + p.sidestep;
-      const px = p.seg.x1 + dx * p.t + segRightX * (sideOffset * p.sideSign);
-      const pz = p.seg.z1 + dz * p.t + segRightZ * (sideOffset * p.sideSign);
-      const py = this.terrain.getHeight(px, pz) + 0.22;
+      const laneClear = p.seg.kind === 4 ? 0.8 : 0;
+      const sideOffset = segWidth * 0.5 + 1.5 + laneClear + p.pairLateralOffset + p.sidestep;
+      const anchorX = p.seg.x1 + dx * p.t + segRightX * (sideOffset * p.sideSign);
+      const anchorZ = p.seg.z1 + dz * p.t + segRightZ * (sideOffset * p.sideSign);
+      p.currX = anchorX;
+      p.currZ = anchorZ;
 
-      // Distance-synchronized natural stride phase + biomechanical mid-stance bounce (shoes stay >= ground!)
-      p.walkPhase += p.speedMs * dt * 3.2;
-      const strideSin = Math.sin(p.walkPhase);
-      const stride = strideSin * 0.44;
-      const walkBob = (1 - Math.abs(strideSin)) * 0.022;
-      const breath = Math.sin(t * 2.1 + p.breathPhase) * 0.007;
+      const steer = this.crowdSteering.getOffset(p.id);
+      let px = anchorX + steer.dx;
+      let pz = anchorZ + steer.dz;
+      let rawGroundY = this.terrain.getHeight(px, pz);
+      if (isInOldPortWater(px, pz, rawGroundY)) {
+        px = anchorX;
+        pz = anchorZ;
+        rawGroundY = this.terrain.getHeight(px, pz);
+        if (isInOldPortWater(px, pz, rawGroundY)) {
+          p.sideSign *= -1;
+          px = p.seg.x1 + dx * p.t + segRightX * (sideOffset * p.sideSign);
+          pz = p.seg.z1 + dz * p.t + segRightZ * (sideOffset * p.sideSign);
+          rawGroundY = this.terrain.getHeight(px, pz);
+          if (isInOldPortWater(px, pz, rawGroundY)) {
+            p.rig.group.visible = false;
+            p.dir *= -1;
+            continue;
+          }
+        }
+      }
+      const py =
+        (isOnOldPortQuayDeck(px, pz) ? Math.max(rawGroundY, OLD_PORT_QUAY_Y) : rawGroundY) + 0.14;
 
-      p.group.position.set(px, py, pz);
-      const showTuque = isSnowing || p.alwaysTuque;
-      p.tuque.visible = showTuque;
-      if (p.cap) p.cap.visible = !showTuque;
-      if (p.hairHidesUnderHat) p.hair.visible = !showTuque && !p.cap;
+      p.walkPhase += p.speedMs * dt * (p.isJogging ? 3.5 : 3.2);
+      p.rig.group.position.set(px, py, pz);
 
       const distToRider = Math.hypot(px - riderX, pz - riderZ);
+      const waving = p.waveTimer > 0;
+      let yaw: number;
+      let lookYaw: number;
+      let nod: number;
 
-      // Smooth articulated hip swing + subtle torso counter-twist & breathing bounce
-      p.leftLeg.rotation.x = stride;
-      p.rightLeg.rotation.x = -stride;
-      p.upperBody.position.y = 0.78 + walkBob + breath;
-      p.upperBody.rotation.y = -stride * 0.14;
-      p.upperBody.rotation.z = strideSin * 0.022;
-      p.leftArm.rotation.x = p.hasCup ? -0.58 + stride * 0.1 : -stride * 0.6;
-
-      if (p.waveTimer > 0) {
+      if (waving) {
         p.waveTimer = Math.max(0, p.waveTimer - dt);
-        // Face rider: warm friendly wave in Gentle mode, dramatic scolding wave in Real Montreal
-        p.group.rotation.y = Math.atan2(riderX - px, riderZ - pz);
-        p.upperBody.rotation.y = 0;
-        p.headGroup.rotation.y = Math.sin(now * 0.008) * 0.1;
-        p.headGroup.rotation.x = -0.05;
-        p.rightArm.rotation.x = this.realMontreal
-          ? -2.4 + Math.sin(now * 0.025) * 0.45
-          : -2.05 + Math.sin(now * 0.015) * 0.28;
+        yaw = Math.atan2(riderX - px, riderZ - pz);
+        lookYaw = Math.sin(now * 0.008) * 0.1;
+        nod = -0.05;
+      } else if (p.pairId !== null) {
+        yaw = Math.atan2(fwdX, fwdZ);
+        const towardPartnerSign = p.pairRole === 0 ? -p.sideSign * p.dir : p.sideSign * p.dir;
+        const chatWave = Math.sin(t * 0.85 + p.chatPhase);
+        const chatEnvelope = Math.max(0, chatWave);
+        lookYaw =
+          towardPartnerSign * chatEnvelope * 0.42 + Math.sin(t * 1.4 + p.breathPhase) * 0.06;
+        nod = Math.sin(p.walkPhase * 2) * 0.025 + chatEnvelope * 0.03;
       } else {
-        p.group.rotation.y = Math.atan2(fwdX, fwdZ);
-        p.headGroup.rotation.y = Math.sin(t * 0.9 + p.breathPhase) * 0.12;
-        p.headGroup.rotation.x = Math.sin(p.walkPhase * 2) * 0.025;
-        p.rightArm.rotation.x = stride * 0.6;
+        yaw = Math.atan2(fwdX, fwdZ);
+        lookYaw = Math.sin(t * 0.9 + p.breathPhase) * 0.12;
+        nod = Math.sin(p.walkPhase * 2) * 0.025;
+      }
+      p.rig.group.rotation.y = yaw;
+
+      let submitted = false;
+      if (useMakeHuman && distToRider <= 145) {
+        const spec: CrowdPersonSpec = {
+          x: px,
+          y: py,
+          z: pz,
+          yaw,
+          seed: p.seed,
+          walkPhase: p.walkPhase,
+          speedMs: p.speedMs,
+          sitting: false,
+          waving,
+          hasCup: p.hasCup,
+          plateauStyle: p.plateauStyle,
+          lookYaw,
+          nod,
+        };
+        submitted = this.makeHumanCrowd.submitPerson(spec);
       }
 
-      // Trigger warm greetings (Gentle) or spicy French scolding (Real Montreal) near pedestrians
-      const closePass = distToRider < 13 && speedKmh > 9;
+      setHumanRigVisible(p.rig, p.dog, !submitted);
+
+      if (!submitted) {
+        const showTuque = isSnowing || p.rig.alwaysTuque;
+        p.rig.tuque.visible = showTuque;
+        if (p.rig.cap) p.rig.cap.visible = !showTuque;
+        if (p.rig.hairHidesUnderHat) p.rig.hair.visible = !showTuque && !p.rig.cap;
+
+        this.humanLib.applyGaitPose(p.rig, p.walkPhase, p.isJogging, {
+          waving,
+          realMontreal: this.realMontreal,
+          hasLeashHand: Boolean(p.dog),
+          timeMs: now,
+        });
+
+        if (waving) {
+          p.rig.upperBody.rotation.y = 0;
+          p.rig.headGroup.rotation.y = lookYaw;
+          p.rig.headGroup.rotation.x = nod;
+        } else if (p.pairId !== null) {
+          const chatWave = Math.sin(t * 0.85 + p.chatPhase);
+          const chatEnvelope = Math.max(0, chatWave);
+          p.rig.headGroup.rotation.y = lookYaw;
+          p.rig.headGroup.rotation.x = nod;
+          if (!p.dog && chatEnvelope > 0.35) {
+            const gesture = Math.sin(t * 3.8 + p.chatPhase) * 0.18 * chatEnvelope;
+            p.rig.rightShoulder.rotation.x = -0.32 + gesture;
+            p.rig.rightElbow.rotation.x = -0.62 - Math.abs(gesture) * 0.25;
+          }
+        } else {
+          p.rig.headGroup.rotation.y = lookYaw;
+          p.rig.headGroup.rotation.x = nod;
+        }
+      }
+
+      if (p.dog) {
+        p.dogPhase += p.speedMs * dt * 4.4;
+        this.proceduralDogs.animate(p.dog, p.dogPhase, Math.min(1, p.speedMs / 1.5), false);
+      }
+
+      // Randomly and rarely (every 28–48s), a friendly Canadian local waves and says hi!
+      const closePass = distToRider < 10.5 && speedKmh > 1.5;
       const bellNear = bellJustRung && distToRider < 28;
-      if ((bellNear || closePass) && now > p.cooldownUntil && now - this.lastBubbleAt > 5200 && !triggered) {
-        p.waveTimer = 2.4;
-        p.cooldownUntil = now + 18000;
+      const allowRandomHi =
+        now >= this.nextFriendlyGreetingAt && Math.random() < 0.35;
+      if (
+        !triggered &&
+        now > p.cooldownUntil &&
+        ((bellNear && now - this.lastBubbleAt > 3500) || (closePass && allowRandomHi))
+      ) {
+        p.waveTimer = 2.8;
+        p.cooldownUntil = now + 24000;
+        if (!bellNear) {
+          this.nextFriendlyGreetingAt = now + 28000 + Math.random() * 20000;
+        }
         const pool = bellNear
           ? this.realMontreal
             ? SCOLD_BELL_LINES
@@ -2468,21 +2440,152 @@ export class MontrealSoulManager {
             ? SNOW_LINES
             : isRaining
               ? RAIN_LINES
-              : this.realMontreal && speedKmh > 17
-                ? SCOLD_BELL_LINES
-                : isNight
-                  ? this.realMontreal
-                    ? REAL_NIGHT_LINES
-                    : WARM_NIGHT_LINES
-                  : this.realMontreal
-                    ? REAL_CHATTER_LINES
-                    : WARM_CHATTER_LINES;
+              : isNight
+                ? this.realMontreal
+                  ? REAL_NIGHT_LINES
+                  : WARM_NIGHT_LINES
+                : this.realMontreal
+                  ? REAL_CHATTER_LINES
+                  : WARM_CHATTER_LINES;
         triggered = emitBubble(pool, 'pedestrian');
       }
     }
 
-    const lx = listenerX ?? riderX;
-    const lz = listenerZ ?? riderZ;
+    // 2. Road-crossing pedestrians (12–16 active) obeying crosswalk walk signals.
+    const activeCrosswalks =
+      crosswalks && crosswalks.length > 0
+        ? crosswalks
+        : this.deriveFallbackCrosswalks(riderX, riderZ);
+    this.syncRoadCrossers(activeCrosswalks, riderX, riderZ);
+    this.crossingPosBuf.length = 0;
+
+    for (let i = 0; i < this.crossers.length; i++) {
+      const c = this.crossers[i];
+      const cw = c.crosswalk;
+      const cdx = cw.x2 - cw.x1;
+      const cdz = cw.z2 - cw.z1;
+      const cwLen = Math.max(1, Math.hypot(cdx, cdz));
+      const midX = (cw.x1 + cw.x2) * 0.5;
+      const midZ = (cw.z1 + cw.z2) * 0.5;
+      const green = isWalkGreen
+        ? isWalkGreen(midX, midZ, cw.dirX, cw.dirZ)
+        : defaultWalkGreen(now, cw);
+
+      let movingSpeed = 0;
+      if (c.state === 'approach') {
+        movingSpeed = c.speedMs * 0.85;
+        c.t += (c.dir * movingSpeed * dt) / cwLen;
+        if (c.dir === 1 && c.t >= 0) {
+          c.t = 0;
+          c.state = green ? 'crossing' : 'waiting';
+          c.waitDwell = 0;
+        } else if (c.dir === -1 && c.t <= 1) {
+          c.t = 1;
+          c.state = green ? 'crossing' : 'waiting';
+          c.waitDwell = 0;
+        }
+      } else if (c.state === 'waiting') {
+        c.waitDwell += dt;
+        movingSpeed = 0;
+        // Look left and right politely at traffic while waiting for the walk signal.
+        c.lookYaw = Math.sin(t * 1.45 + c.lookPhase) * 0.58;
+        if (green) {
+          c.state = 'crossing';
+          c.lookYaw = 0;
+        }
+      } else {
+        // Once inside the roadbed, always finish crossing smoothly (slightly brisker if light turned red).
+        movingSpeed = green ? c.speedMs : c.speedMs * 1.24;
+        c.t += (c.dir * movingSpeed * dt) / cwLen;
+        c.lookYaw = Math.sin(t * 1.1 + c.lookPhase) * 0.14;
+        if (c.dir === 1 && c.t >= 1.14) {
+          c.t = 1.14;
+          c.dir = -1;
+          c.state = 'approach';
+        } else if (c.dir === -1 && c.t <= -0.14) {
+          c.t = -0.14;
+          c.dir = 1;
+          c.state = 'approach';
+        }
+      }
+
+      const cx = cw.x1 + cdx * c.t;
+      const cz = cw.z1 + cdz * c.t;
+      const rawGroundY = this.terrain.getHeight(cx, cz);
+      const inRoadbed = c.state === 'crossing' && c.t > 0.04 && c.t < 0.96;
+      const cy =
+        (isOnOldPortQuayDeck(cx, cz) ? Math.max(rawGroundY, OLD_PORT_QUAY_Y) : rawGroundY) +
+        (inRoadbed ? 0.05 : 0.14);
+      const yaw = Math.atan2(cdx * c.dir, cdz * c.dir);
+
+      c.currX = cx;
+      c.currZ = cz;
+      c.currY = cy;
+      c.currYaw = yaw;
+      if (movingSpeed > 0.05) {
+        c.walkPhase += movingSpeed * dt * 3.3;
+      }
+
+      if (inRoadbed) {
+        this.crossingPosBuf.push({ x: cx, z: cz });
+      }
+
+      c.rig.group.position.set(cx, cy, cz);
+      c.rig.group.rotation.y = yaw;
+
+      const distSq = (cx - crowdRefX) ** 2 + (cz - crowdRefZ) ** 2;
+      if (distSq > 145 * 145) {
+        c.rig.group.visible = false;
+        continue;
+      }
+
+      let submitted = false;
+      if (useMakeHuman) {
+        submitted = this.makeHumanCrowd.submitPerson({
+          x: cx,
+          y: cy,
+          z: cz,
+          yaw,
+          seed: c.seed,
+          walkPhase: c.walkPhase,
+          speedMs: movingSpeed,
+          sitting: false,
+          waving: false,
+          hasCup: c.hasCup,
+          plateauStyle: c.plateauStyle,
+          lookYaw: c.lookYaw,
+          nod: movingSpeed > 0.05 ? Math.sin(c.walkPhase * 2) * 0.025 : 0,
+        });
+      }
+
+      c.rig.group.visible = !submitted;
+      if (!submitted) {
+        const showTuque = isSnowing || c.rig.alwaysTuque;
+        c.rig.tuque.visible = showTuque;
+        if (c.rig.cap) c.rig.cap.visible = !showTuque;
+        if (c.rig.hairHidesUnderHat) c.rig.hair.visible = !showTuque && !c.rig.cap;
+        if (movingSpeed > 0.05) {
+          this.humanLib.applyGaitPose(c.rig, c.walkPhase, false, {
+            waving: false,
+            realMontreal: this.realMontreal,
+            timeMs: now,
+          });
+        } else {
+          const breath = Math.sin(t * 2.0 + c.lookPhase) * 0.008;
+          c.rig.upperBody.position.y = 0.8 + breath;
+          c.rig.pelvisMesh.position.y = 0.8 + breath;
+          c.rig.leftHip.rotation.x = 0;
+          c.rig.rightHip.rotation.x = 0;
+          c.rig.leftKnee.rotation.x = 0;
+          c.rig.rightKnee.rotation.x = 0;
+          c.rig.leftShoulder.rotation.x = -0.06;
+          c.rig.rightShoulder.rotation.x = c.hasCup ? -0.35 : -0.06;
+          c.rig.leftElbow.rotation.x = -0.15;
+          c.rig.rightElbow.rotation.x = c.hasCup ? -0.58 : -0.15;
+        }
+        c.rig.headGroup.rotation.y = c.lookYaw;
+      }
+    }
 
     // Animate 46 instanced chonky Montreal squirrels (distance-culled to 135m, zero per-frame allocations)
     let closestSquirrel: SquirrelAgent | null = null;
@@ -2681,150 +2784,296 @@ export class MontrealSoulManager {
       });
     }
 
-    if (
-      !triggered &&
-      closestSquirrel &&
-      now - this.lastSquirrelShoutAt > 18000 &&
-      now - this.lastBubbleAt > 6500
-    ) {
-      closestSquirrel.cooldownUntil = now + 45000;
-      this.lastSquirrelShoutAt = now;
-      let lineIdx: number;
-      if (closestSquirrel.hasBagel && this.lastSquirrelLineIdx !== 2) {
-        lineIdx = 2;
-      } else {
-        lineIdx = (this.lastSquirrelLineIdx + 1) % SQUIRREL_LINES.length;
-        if (!closestSquirrel.hasBagel && lineIdx === 2) {
-          lineIdx = 3;
-        }
-      }
-      this.lastSquirrelLineIdx = lineIdx;
-      const [fr, en] = SQUIRREL_LINES[lineIdx];
-      this.lastBubbleAt = now;
-      triggered = { id: `mtl-${++this.bubbleSeq}`, fr, en, speaker: 'squirrel', createdAt: now };
-    }
+    // Unprompted squirrel quote spam disabled (cute animations + spatial chitter audio remain!)
+    void closestSquirrel;
 
-    // Animate vibrant nightlife, conference, canal & Tam-Tams crowd clusters
+    // Animate vibrant nightlife, conference, canal & Tam-Tams crowd clusters (with distance culling)
     for (const c of this.crowd) {
-      const dist = Math.hypot(c.baseX - riderX, c.baseZ - riderZ);
-      if (dist > 165) continue;
-
-      const showTuque = isSnowing || c.alwaysTuque;
-      c.tuque.visible = showTuque;
-      if (c.cap) c.cap.visible = !showTuque;
-      if (c.hairHidesUnderHat) c.hair.visible = !showTuque && !c.cap;
-
-      // Subtle organic breathing rise on upper body (keeps grounded shoes strictly planted at y = 0!)
-      const breath = Math.sin(t * 2.0 + c.phase) * 0.008;
-      c.upperBody.position.y = 0.78 + breath;
+      const dx = c.baseX - crowdRefX;
+      const dz = c.baseZ - crowdRefZ;
+      const distSq = dx * dx + dz * dz;
+      const visible = distSq <= 135 * 135;
+      if (!visible) {
+        c.rig.group.visible = false;
+        continue;
+      }
+      const dist = Math.sqrt(distSq);
 
       if (bellJustRung && dist < 24) {
         c.waveTimer = 2.4;
+      } else if (
+        !triggered &&
+        dist < 10.0 &&
+        c.waveTimer <= 0 &&
+        now >= this.nextFriendlyGreetingAt &&
+        Math.random() < 0.35
+      ) {
+        c.waveTimer = 2.8;
+        this.nextFriendlyGreetingAt = now + 28000 + Math.random() * 20000;
+        const pool = isSnowing
+          ? SNOW_LINES
+          : isRaining
+            ? RAIN_LINES
+            : isNight
+              ? WARM_NIGHT_LINES
+              : WARM_CHATTER_LINES;
+        triggered = emitBubble(pool, 'pedestrian');
       }
 
-      if (c.waveTimer > 0) {
+      const waving = c.waveTimer > 0;
+      let lookYaw = 0;
+      let nod = 0;
+      let sipLift = 0;
+
+      if (waving) {
         c.waveTimer = Math.max(0, c.waveTimer - dt);
         const faceRider = Math.atan2(riderX - c.baseX, riderZ - c.baseZ);
         const diff = Math.atan2(Math.sin(faceRider - c.currentRotY), Math.cos(faceRider - c.currentRotY));
         c.currentRotY += diff * Math.min(1, dt * 6);
-        c.group.rotation.y = c.currentRotY;
-        c.upperBody.rotation.z = 0;
-        c.headGroup.rotation.y = Math.sin(now * 0.008 + c.phase) * 0.1;
-        c.headGroup.rotation.x = -0.04;
-        c.rightArm.rotation.x = -2.35 + Math.sin(now * 0.022 + c.phase) * 0.4;
-        c.leftArm.rotation.x = c.hasCup ? -0.58 : -0.15;
+        lookYaw = Math.sin(now * 0.008 + c.phase) * 0.1;
+        nod = -0.04;
+      } else {
+        const backDiff = Math.atan2(Math.sin(c.baseRotY - c.currentRotY), Math.cos(c.baseRotY - c.currentRotY));
+        c.currentRotY += backDiff * Math.min(1, dt * 3);
+
+        const cyclistDist = Math.hypot(riderX - c.baseX, riderZ - c.baseZ);
+        let cyclistGlanceYaw = 0;
+        if (cyclistDist < 17 && speedKmh > 2) {
+          const rel = Math.atan2(riderX - c.baseX, riderZ - c.baseZ) - c.currentRotY;
+          const clampedRel = Math.max(-0.55, Math.min(0.55, Math.atan2(Math.sin(rel), Math.cos(rel))));
+          const glanceBlend = Math.max(0, Math.sin(t * 0.7 + c.phase)) * (1 - cyclistDist / 17);
+          cyclistGlanceYaw = clampedRel * glanceBlend;
+        }
+        if (c.hasCup && !c.hasDrum) {
+          const sipCycle = ((t * 0.16 + c.phase * 0.37) % 1 + 1) % 1;
+          if (sipCycle > 0.76 && sipCycle < 0.94) {
+            sipLift = Math.sin(((sipCycle - 0.76) / 0.18) * Math.PI);
+          }
+        }
+        lookYaw = Math.sin(t * 1.1 + c.phase) * 0.16 + cyclistGlanceYaw;
+        nod = Math.sin(t * 2.4 + c.phase) * 0.04 - sipLift * 0.14;
+      }
+
+      let submitted = false;
+      if (useMakeHuman && !c.hasDrum) {
+        submitted = this.makeHumanCrowd.submitPerson({
+          x: c.baseX,
+          y: c.baseY,
+          z: c.baseZ,
+          yaw: c.currentRotY,
+          seed: c.seed,
+          walkPhase: 0,
+          speedMs: 0,
+          sitting: false,
+          waving,
+          hasCup: c.hasCup,
+          plateauStyle: c.plateauStyle,
+          lookYaw,
+          nod,
+          sip: sipLift,
+        });
+      }
+
+      c.rig.group.visible = !submitted;
+      if (submitted) continue;
+
+      const showTuque = isSnowing || c.rig.alwaysTuque;
+      c.rig.tuque.visible = showTuque;
+      if (c.rig.cap) c.rig.cap.visible = !showTuque;
+      if (c.rig.hairHidesUnderHat) c.rig.hair.visible = !showTuque && !c.rig.cap;
+
+      const breath = Math.sin(t * 2.0 + c.phase) * 0.008;
+      c.rig.upperBody.position.y = 0.8 + breath;
+      c.rig.pelvisMesh.position.y = 0.8 + breath;
+      c.rig.group.rotation.y = c.currentRotY;
+
+      if (waving) {
+        c.rig.upperBody.rotation.z = 0;
+        c.rig.headGroup.rotation.y = lookYaw;
+        c.rig.headGroup.rotation.x = nod;
+        c.rig.rightShoulder.rotation.x = -2.2 + Math.sin(now * 0.022 + c.phase) * 0.32;
+        c.rig.rightElbow.rotation.x = -0.35;
+        c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 : -0.15;
+        c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 : -0.22;
         continue;
       }
 
-      const backDiff = Math.atan2(Math.sin(c.baseRotY - c.currentRotY), Math.cos(c.baseRotY - c.currentRotY));
-      c.currentRotY += backDiff * Math.min(1, dt * 3);
-      c.group.rotation.y = c.currentRotY;
+      const shiftYaw = Math.sin(t * 0.65 + c.phase * 1.3) * 0.11;
+      c.rig.upperBody.rotation.y = shiftYaw;
 
       if (c.theme === 'festival' || c.theme === 'nightlife') {
-        // Grooving & swaying to Quartier des Spectacles / Saint-Laurent / Crescent beats
         const groove = Math.sin(t * 4.2 + c.phase);
-        c.upperBody.rotation.z = groove * 0.065;
-        c.upperBody.position.y = 0.78 + Math.abs(groove) * 0.018 + breath;
-        c.headGroup.rotation.x = Math.abs(groove) * 0.08;
-        c.headGroup.rotation.y = groove * 0.14;
-        c.rightArm.rotation.x = -0.85 - Math.abs(groove) * 0.55;
-        c.leftArm.rotation.x = c.hasCup ? -0.58 + groove * 0.12 : -0.45 + groove * 0.35;
+        c.rig.upperBody.rotation.z = groove * 0.065;
+        c.rig.upperBody.position.y = 0.8 + Math.abs(groove) * 0.018 + breath;
+        c.rig.headGroup.rotation.x = Math.abs(groove) * 0.08 - sipLift * 0.14;
+        c.rig.headGroup.rotation.y = groove * 0.14 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
+        c.rig.rightShoulder.rotation.x = -0.78 - Math.abs(groove) * 0.45;
+        c.rig.rightElbow.rotation.x = -0.65;
+        c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 + groove * 0.08 - sipLift * 0.62 : -0.4 + groove * 0.28;
+        c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.5;
       } else if (c.theme === 'tamtams') {
         const beat = Math.sin(t * 5.2 + c.phase);
-        c.upperBody.rotation.z = Math.sin(t * 2.6 + c.phase) * 0.055;
-        c.headGroup.rotation.x = Math.abs(beat) * 0.09;
-        c.headGroup.rotation.y = Math.sin(t * 1.3 + c.phase) * 0.16;
+        c.rig.upperBody.rotation.z = Math.sin(t * 2.6 + c.phase) * 0.055;
+        c.rig.headGroup.rotation.x = Math.abs(beat) * 0.09 - sipLift * 0.14;
+        c.rig.headGroup.rotation.y = Math.sin(t * 1.3 + c.phase) * 0.16 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
         if (c.hasDrum) {
-          c.leftArm.rotation.x = -0.78 + beat * 0.24;
-          c.rightArm.rotation.x = -0.78 - beat * 0.24;
+          c.rig.leftShoulder.rotation.x = -0.65 + beat * 0.22;
+          c.rig.leftElbow.rotation.x = -0.65;
+          c.rig.rightShoulder.rotation.x = -0.65 - beat * 0.22;
+          c.rig.rightElbow.rotation.x = -0.65;
         } else {
-          c.rightArm.rotation.x = -0.7 + beat * 0.35;
-          c.leftArm.rotation.x = c.hasCup ? -0.58 : -0.4 - beat * 0.25;
+          c.rig.rightShoulder.rotation.x = -0.62 + beat * 0.3;
+          c.rig.rightElbow.rotation.x = -0.5;
+          c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 - sipLift * 0.62 : -0.36 - beat * 0.2;
+          c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.4;
         }
       } else if (c.theme === 'conference') {
-        // Lively networking & demo-day pitch gestures
         const talk = Math.sin(t * 2.8 + c.phase);
-        c.upperBody.rotation.z = Math.sin(t * 1.4 + c.phase) * 0.025;
-        c.headGroup.rotation.y = Math.sin(t * 1.6 + c.phase) * 0.18;
-        c.headGroup.rotation.x = Math.sin(t * 3.2 + c.phase) * 0.04;
-        c.rightArm.rotation.x = -0.55 + talk * 0.28;
-        c.leftArm.rotation.x = c.hasCup ? -0.58 : -0.12 + talk * 0.08;
+        c.rig.upperBody.rotation.z = Math.sin(t * 1.4 + c.phase) * 0.025;
+        c.rig.headGroup.rotation.y = Math.sin(t * 1.6 + c.phase) * 0.18 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
+        c.rig.headGroup.rotation.x = Math.sin(t * 3.2 + c.phase) * 0.04 - sipLift * 0.14;
+        c.rig.rightShoulder.rotation.x = -0.45 + talk * 0.24;
+        c.rig.rightElbow.rotation.x = -0.62;
+        c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 - sipLift * 0.62 : -0.12 + talk * 0.08;
+        c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.26;
       } else {
-        // Relaxed Lachine Canal lounging & chatting
         const sway = Math.sin(t * 1.7 + c.phase);
-        c.upperBody.rotation.z = sway * 0.03;
-        c.headGroup.rotation.y = Math.sin(t * 0.9 + c.phase) * 0.2;
-        c.headGroup.rotation.x = sway * 0.03;
-        c.rightArm.rotation.x = -0.22 + sway * 0.18;
-        c.leftArm.rotation.x = c.hasCup ? -0.58 + sway * 0.08 : -0.15;
+        c.rig.upperBody.rotation.z = sway * 0.03;
+        c.rig.headGroup.rotation.y = Math.sin(t * 0.9 + c.phase) * 0.2 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
+        c.rig.headGroup.rotation.x = sway * 0.03 - sipLift * 0.14;
+        c.rig.rightShoulder.rotation.x = -0.22 + sway * 0.16;
+        c.rig.rightElbow.rotation.x = -0.34;
+        c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 + sway * 0.06 - sipLift * 0.62 : -0.15;
+        c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.25;
       }
     }
 
-    // Check proximity to authentic Montreal cultural hotspots (Canal, Churches, Conferences, Nightlife)
-    if (!triggered && now - this.lastCultureShoutAt > 20000 && now - this.lastBubbleAt > 7500) {
-      for (const spot of CULTURAL_HOTSPOTS) {
-        if (now < this.cultureCategoryCooldowns[spot.category]) continue;
-        if (Math.hypot(spot.x - riderX, spot.z - riderZ) < spot.radius) {
-          const pool = CULTURE_LINES[spot.category];
-          const prevIdx = this.lastCultureLineByCategory[spot.category];
-          const lineIdx =
-            spot.preferredLineIdx !== undefined && prevIdx !== spot.preferredLineIdx % pool.length
-              ? spot.preferredLineIdx % pool.length
-              : (prevIdx + 1) % pool.length;
-          this.lastCultureLineByCategory[spot.category] = lineIdx;
-          const [fr, en] = pool[lineIdx];
-          this.cultureCategoryCooldowns[spot.category] = now + 45000;
-          this.lastCultureShoutAt = now;
-          this.lastBubbleAt = now;
-          triggered = { id: `mtl-${++this.bubbleSeq}`, fr, en, speaker: 'culture', createdAt: now };
-          break;
+    // Animate seated lounging locals (distance-culled) & companion dogs
+    for (const s of this.seated) {
+      const distSq = (s.baseX - crowdRefX) ** 2 + (s.baseZ - crowdRefZ) ** 2;
+      const visible = distSq <= 140 * 140;
+      if (!visible) {
+        s.rig.group.visible = false;
+        continue;
+      }
+
+      if (bellJustRung && distSq < 22 * 22) {
+        s.waveTimer = 2.4;
+      }
+      const waving = s.waveTimer > 0;
+      let sipLift = 0;
+      let lookYaw = 0;
+      let nod = 0;
+
+      if (waving) {
+        s.waveTimer = Math.max(0, s.waveTimer - dt);
+        const rel = Math.atan2(riderX - s.baseX, riderZ - s.baseZ) - s.baseRotY;
+        const clampedRel = Math.max(-0.7, Math.min(0.7, Math.atan2(Math.sin(rel), Math.cos(rel))));
+        lookYaw = clampedRel + Math.sin(t * 2 + s.phase) * 0.1;
+        nod = -0.05;
+      } else {
+        if (s.hasCup) {
+          const sipCycle = ((t * 0.15 + s.phase * 0.41) % 1 + 1) % 1;
+          if (sipCycle > 0.72 && sipCycle < 0.92) {
+            sipLift = Math.sin(((sipCycle - 0.72) / 0.2) * Math.PI);
+          }
         }
-      }
-    }
-
-    // Check proximity to iconic Montreal orange cones (Real Montreal mode ONLY)
-    if (
-      this.realMontreal &&
-      this.coneGroup.visible &&
-      !triggered &&
-      now - this.lastConeShoutAt > 24000 &&
-      now - this.lastBubbleAt > 7500
-    ) {
-      for (const c of this.conePositions) {
-        if (Math.hypot(c.x - riderX, c.z - riderZ) < 16) {
-          this.lastConeShoutAt = now;
-          triggered = emitBubble(CONE_LINES, 'cone');
-          break;
+        const cyclistDist = Math.hypot(riderX - s.baseX, riderZ - s.baseZ);
+        let cyclistGlance = 0;
+        if (cyclistDist < 15 && speedKmh > 2) {
+          const rel = Math.atan2(riderX - s.baseX, riderZ - s.baseZ) - s.baseRotY;
+          const clampedRel = Math.max(-0.52, Math.min(0.52, Math.atan2(Math.sin(rel), Math.cos(rel))));
+          cyclistGlance = clampedRel * Math.max(0, Math.sin(t * 0.8 + s.phase)) * (1 - cyclistDist / 15);
         }
+        lookYaw = Math.sin(t * 0.7 + s.phase) * 0.18 + cyclistGlance;
+        nod =
+          s.poseVariant === 0
+            ? 0.24 + Math.sin(t * 1.4 + s.phase) * 0.04
+            : Math.sin(t * 0.9 + s.phase) * 0.03 - sipLift * 0.15;
+      }
+
+      let submitted = false;
+      if (useMakeHuman) {
+        submitted = this.makeHumanCrowd.submitPerson({
+          x: s.baseX,
+          y: s.baseY,
+          z: s.baseZ,
+          yaw: s.baseRotY,
+          seed: s.seed,
+          walkPhase: 0,
+          speedMs: 0,
+          sitting: true,
+          waving,
+          hasPhone: s.hasPhone,
+          hasCup: s.hasCup,
+          plateauStyle: s.plateauStyle,
+          lookYaw,
+          nod,
+          sip: sipLift,
+        });
+      }
+
+      setHumanRigVisible(s.rig, s.dog, !submitted);
+
+      if (!submitted) {
+        const showTuque = isSnowing || s.rig.alwaysTuque;
+        s.rig.tuque.visible = showTuque;
+        if (s.rig.cap) s.rig.cap.visible = !showTuque;
+        if (s.rig.hairHidesUnderHat) s.rig.hair.visible = !showTuque && !s.rig.cap;
+
+        const breath = Math.sin(t * 1.8 + s.phase) * 0.006;
+        s.rig.upperBody.position.y = 0.47 + breath;
+        s.rig.upperBody.rotation.y = Math.sin(t * 0.48 + s.phase) * 0.08;
+        s.rig.upperBody.rotation.z = Math.sin(t * 0.62 + s.phase * 0.8) * 0.024;
+
+        if (waving) {
+          s.rig.rightShoulder.rotation.x = -2.0 + Math.sin(now * 0.018 + s.phase) * 0.28;
+          s.rig.rightElbow.rotation.x = -0.35;
+        } else if (s.hasCup) {
+          s.rig.leftShoulder.rotation.x = -0.42 - sipLift * 0.56;
+          s.rig.leftElbow.rotation.x = -0.85 - sipLift * 0.42;
+        } else if (s.poseVariant === 2) {
+          s.rig.rightShoulder.rotation.x = -0.48 + Math.sin(t * 2.1 + s.phase) * 0.08;
+        }
+        s.rig.headGroup.rotation.y = lookYaw;
+        s.rig.headGroup.rotation.x = nod;
+      }
+
+      if (s.dog) {
+        this.proceduralDogs.animate(s.dog, t * 2.2 + s.phase, 0, true);
       }
     }
 
-    // Check Mount Royal climb encouragement
-    if (!triggered && gradePct >= 6 && speedKmh > 5 && now - this.lastHillShoutAt > 28000 && now - this.lastBubbleAt > 8000) {
-      this.lastHillShoutAt = now;
-      triggered = emitBubble(HILL_LINES, 'hill');
+    if (useMakeHuman) {
+      this.makeHumanCrowd.endFrame();
     }
 
+    // Animate playful park & plaza dogs (with Yuka steering separation/wander)
+    for (const pd of this.parkDogs) {
+      const distSq = (pd.centerX - crowdRefX) ** 2 + (pd.centerZ - crowdRefZ) ** 2;
+      const visible = distSq <= 140 * 140;
+      pd.dog.group.visible = visible;
+      if (!visible) continue;
+      if (pd.seated || pd.orbitR <= 0) {
+        this.proceduralDogs.animate(pd.dog, t * 2.4 + pd.phase, 0, true);
+      } else {
+        const ang = t * pd.speed + pd.phase;
+        const steer = this.crowdSteering.getOffset(pd.id);
+        let x = pd.centerX + Math.cos(ang) * pd.orbitR + steer.dx;
+        let z = pd.centerZ + Math.sin(ang) * pd.orbitR + steer.dz;
+        if (isInOldPortWater(x, z, this.terrain.getHeight(x, z))) {
+          x = pd.centerX + Math.cos(ang) * pd.orbitR;
+          z = pd.centerZ + Math.sin(ang) * pd.orbitR;
+        }
+        pd.dog.group.position.set(x, pd.baseY, z);
+        pd.dog.group.rotation.y = Math.atan2(-Math.sin(ang), Math.cos(ang));
+        this.proceduralDogs.animate(pd.dog, t * 7.2 + pd.phase, 1.0, false);
+      }
+    }
+
+    // Unprompted ambient quote popups (cultural hotspots, cones, hill shouts) disabled
+    // so the screen stays clean and peaceful except for rare friendly Canadian greetings!
+    void gradePct;
     return triggered;
   }
 
@@ -2864,36 +3113,29 @@ export class MontrealSoulManager {
       m.dispose();
     }
 
-    // Dispose shared pedestrian geometries & materials
-    const sp = this.sharedPed;
-    sp.headGeo.dispose();
-    sp.neckGeo.dispose();
-    for (const g of sp.hairGeos) g.dispose();
-    sp.tuqueGeo.dispose();
-    sp.capGeo.dispose();
-    sp.torsoGeo.dispose();
-    sp.limbGeo.dispose();
-    sp.handGeo.dispose();
-    sp.legGeo.dispose();
-    sp.shoeGeo.dispose();
-    sp.scarfGeo.dispose();
-    sp.crossbodyBagGeo.dispose();
-    sp.crossbodyStrapGeo.dispose();
-    sp.dogBodyGeo.dispose();
-    sp.dogHeadGeo.dispose();
-    sp.cupGeo.dispose();
-    for (const m of sp.skinMats) m.dispose();
-    for (const m of sp.hairMats) m.dispose();
-    for (const m of sp.capMats) m.dispose();
-    for (const m of sp.pantsMats) m.dispose();
-    for (const m of sp.shoeMats) m.dispose();
-    for (const m of sp.bagMats) m.dispose();
-    sp.dogMat.dispose();
-    sp.cupMat.dispose();
-    for (const m of sp.coatMats) m.dispose();
-    for (const m of sp.scarfMats) m.dispose();
+    // Dispose realistic humans, crowd bridge, procedural dogs, steering, benches & crossers
+    this.makeHumanCrowd.dispose();
+    this.proceduralDogs.dispose();
+    this.crowdSteering.dispose();
+    this.humanLib.dispose();
+    this.benchStoneMat.dispose();
+    this.benchWoodMat.dispose();
+    const benchGeos = new Set<THREE.BufferGeometry>();
+    this.benchGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.geometry) benchGeos.add(obj.geometry);
+    });
+    for (const g of benchGeos) g.dispose();
+    this.benchGroup.clear();
+    this.seated = [];
+    this.seatedGroup.clear();
+    this.parkDogs = [];
+    this.parkDogGroup.clear();
     this.peds = [];
     this.pedGroup.clear();
+    this.crossers = [];
+    this.crosserGroup.clear();
+    this.crossingPosBuf.length = 0;
+    this.steeringSyncBuf.length = 0;
 
     // Dispose all 8 squirrel InstancedMeshes, merged geometries, materials & textures
     const sq = this.squirrelAssets;
@@ -2934,7 +3176,6 @@ export class MontrealSoulManager {
     sc.toteStrapGeo.dispose();
     sc.drumBodyGeo.dispose();
     sc.drumHeadGeo.dispose();
-    for (const m of sc.eveningCoatMats) m.dispose();
     for (const m of sc.lanyardMats) m.dispose();
     sc.badgeMat.dispose();
     for (const m of sc.toteMats) m.dispose();

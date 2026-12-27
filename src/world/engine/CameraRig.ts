@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import CameraControls from 'camera-controls';
 import type { BikeViewMode, MotionPolicy } from '../types';
 import {
   resolveCircleOBBCollision,
@@ -8,6 +9,16 @@ import {
   type VehicleCollider,
 } from '../collision';
 import { isOldMontrealCobbles, normalizeAngleRad } from '../neighborhoods';
+
+let cameraControlsInstalled = false;
+function ensureCameraControlsInstalled(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (!cameraControlsInstalled) {
+    CameraControls.install({ THREE });
+    cameraControlsInstalled = true;
+  }
+  return true;
+}
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -205,6 +216,7 @@ export interface CameraRigOptions {
   initialMode?: BikeViewMode;
   motionPolicy?: Partial<MotionPolicy>;
   viewportWidthPx?: number;
+  domElement?: HTMLElement;
 }
 
 export interface CameraRigUpdateInput {
@@ -275,6 +287,7 @@ const DECEL_LOG_RATE = -1000 * Math.log(LOOK_DECELERATION_RATE);
  */
 export class CameraRig {
   private readonly camera: THREE.PerspectiveCamera;
+  private readonly orbitControls: CameraControls | null;
   private currentMode: BikeViewMode;
   private motionPolicy: MotionPolicy;
   private viewportWidthPx: number;
@@ -366,6 +379,23 @@ export class CameraRig {
     this.curFov = computeBaseFov(camera.aspect || 16 / 9);
     this.camera.fov = this.curFov;
     this.camera.updateProjectionMatrix();
+
+    // Optional browser-only CameraControls enhancement for smooth Orbit damping & swoops
+    if (opts.domElement && ensureCameraControlsInstalled()) {
+      const cc = new CameraControls(this.camera, opts.domElement);
+      cc.enabled = false; // CameraRig owns pointer events; cc drives damped interpolation
+      cc.smoothTime = 0.25;
+      cc.draggingSmoothTime = 0.14;
+      cc.minDistance = ORBIT_RADIUS_MIN;
+      cc.maxDistance = ORBIT_RADIUS_MAX;
+      this.orbitControls = cc;
+    } else {
+      this.orbitControls = null;
+    }
+  }
+
+  dispose(): void {
+    this.orbitControls?.dispose();
   }
 
   get mode(): BikeViewMode {
@@ -1104,9 +1134,40 @@ export class CameraRig {
       this.curFov = this.stepFov(this.curFov, targetFov, dt);
     }
 
-    // 4. Write pose to Three.js PerspectiveCamera
-    this.camera.position.copy(this.curPos);
-    this.camera.lookAt(this.curLook);
+    // 4. Write pose to Three.js PerspectiveCamera (optionally smoothed via camera-controls in Orbit)
+    if (
+      this.orbitControls &&
+      this.currentMode === 'orbit' &&
+      !this.snapNextFrame &&
+      !this.motionPolicy.reducedMotion
+    ) {
+      this.orbitControls.smoothTime = this.isDragging ? 0.14 : 0.25;
+      this.orbitControls.draggingSmoothTime = 0.14;
+      void this.orbitControls.setLookAt(
+        this.curPos.x,
+        this.curPos.y,
+        this.curPos.z,
+        this.curLook.x,
+        this.curLook.y,
+        this.curLook.z,
+        true,
+      );
+      this.orbitControls.update(dt);
+    } else {
+      this.camera.position.copy(this.curPos);
+      this.camera.lookAt(this.curLook);
+      if (this.orbitControls) {
+        void this.orbitControls.setLookAt(
+          this.curPos.x,
+          this.curPos.y,
+          this.curPos.z,
+          this.curLook.x,
+          this.curLook.y,
+          this.curLook.z,
+          false,
+        );
+      }
+    }
 
     let projDirty = false;
     if (Math.abs(this.camera.aspect - aspect) > 1e-4) {

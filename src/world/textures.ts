@@ -206,8 +206,10 @@ export function createCalibratedPbrDiffTexture(
 export interface MoodUpdateOptions {
   isNight: boolean;
   isGolden: boolean;
+  isBlueHour?: boolean;
   snowFactor: number;
   isRain?: boolean;
+  season?: 'spring' | 'summer' | 'autumn' | 'winter';
 }
 
 export interface ArchitecturalMaterialSet {
@@ -693,16 +695,63 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
   // is set (and `material.envMap === null`), so specular vs matte separation relies on calibrated
   // `roughness` and `metalness`: crisp reflective curtain-wall glass (2) & F1/office charcoal (5)
   // vs warm matte brick/greystone/stucco/brownstone masonry (0, 1, 3, 4).
-  const wallMaterials = dayTextures.map(
-    (tex, idx) =>
-      new THREE.MeshStandardMaterial({
-        map: tex,
-        vertexColors: true, // Enables real Overture facade_color & per-building architectural tinting!
-        roughness: idx === 2 ? 0.10 : idx === 5 ? 0.16 : 0.92,
-        metalness: idx === 2 ? 0.30 : idx === 5 ? 0.24 : 0.0,
-        envMapIntensity: idx === 2 || idx === 5 ? 1.35 : 0.55,
-      }),
-  );
+  // Lightweight world-space parallax interior room-depth shader on building walls
+  const facadeInteriorUniforms = {
+    uInteriorGlow: { value: 0.0 },
+  };
+  const wallMaterials = dayTextures.map((tex, idx) => {
+    const m = new THREE.MeshStandardMaterial({
+      map: tex,
+      vertexColors: true, // Enables real Overture facade_color & per-building architectural tinting!
+      roughness: idx === 2 ? 0.10 : idx === 5 ? 0.16 : 0.90,
+      metalness: idx === 2 ? 0.34 : idx === 5 ? 0.24 : 0.0,
+      envMapIntensity: idx === 2 || idx === 5 ? 1.55 : 0.52,
+    });
+    m.customProgramCacheKey = () => `mtl-facade-interior-v3-${idx}`;
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uInteriorGlow = facadeInteriorUniforms.uInteriorGlow;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vFacWorld;\nvarying vec3 vFacNorm;')
+        .replace(
+          '#include <worldpos_vertex>',
+          '#include <worldpos_vertex>\nvFacWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFacNorm = normalize(mat3(modelMatrix) * normal);',
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uInteriorGlow;
+varying vec3 vFacWorld;
+varying vec3 vFacNorm;
+float facHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+if (abs(vFacNorm.y) < 0.35 && uInteriorGlow > 0.01) {
+  vec2 horiz = abs(vFacNorm.x) > abs(vFacNorm.z) ? vFacWorld.zy : vFacWorld.xy;
+  // Subtle room-by-room depth parallax shift using view vector
+  vec3 viewDirW = normalize(cameraPosition - vFacWorld);
+  vec2 cell = floor(horiz * vec2(0.28, 0.27));
+  vec2 f = fract(horiz * vec2(0.28, 0.27));
+  float roomSeed = facHash(cell);
+  // Window opening mask with recessed lintel/blinds shading
+  float inWin = step(0.18, f.x) * step(f.x, 0.82) * step(0.22, f.y) * step(f.y, 0.84);
+  float blind = step(roomSeed * 0.65 + 0.25, f.y);
+  float parallaxShift = clamp((viewDirW.y * 0.28 + 0.12), -0.35, 0.35);
+  float ceiling = smoothstep(0.68 + parallaxShift * 0.25, 0.84, f.y);
+  // Warm amber apartments/offices vs cool monitor/blue office rooms
+  float isLit = step(0.42, roomSeed);
+  vec3 warmRoom = mix(vec3(0.95, 0.66, 0.34), vec3(1.0, 0.84, 0.56), ceiling);
+  vec3 coolOffice = vec3(0.62, 0.78, 0.96);
+  vec3 roomCol = roomSeed > 0.82 ? coolOffice : warmRoom;
+  roomCol *= (0.55 + 0.45 * (1.0 - blind * 0.45));
+  totalEmissiveRadiance += roomCol * inWin * isLit * uInteriorGlow * 0.52;
+}`,
+        );
+    };
+    return m;
+  });
 
   const storefrontMat = new THREE.MeshStandardMaterial({
     map: storeDayTex,
@@ -757,16 +806,58 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
       );
   };
 
+  // Road asphalt with world-space rain puddle roughness breakup
+  const roadPuddleUniforms = { uRainWet: { value: 0.0 } };
   const roadMat = new THREE.MeshStandardMaterial({
     map: roadTex,
     color: 0xffffff,
     roughness: 0.92,
     metalness: 0.0,
-    envMapIntensity: 0.45,
+    envMapIntensity: 0.48,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  roadMat.customProgramCacheKey = () => 'mtl-road-puddle-v3';
+  roadMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRainWet = roadPuddleUniforms.uRainWet;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRoadWorld;')
+      .replace(
+        '#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\nvRoadWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uRainWet;
+varying vec3 vRoadWorld;
+float rdHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float rdNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(rdHash(i), rdHash(i + vec2(1.0, 0.0)), f.x),
+             mix(rdHash(i + vec2(0.0, 1.0)), rdHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+if (uRainWet > 0.01) {
+  float puddle = smoothstep(0.46, 0.72, rdNoise(vRoadWorld.xz * 0.14) * 0.7 + rdNoise(vRoadWorld.xz * 0.42) * 0.3);
+  roughnessFactor = mix(roughnessFactor, 0.07, puddle * uRainWet);
+}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+if (uRainWet > 0.01) {
+  float puddleD = smoothstep(0.46, 0.72, rdNoise(vRoadWorld.xz * 0.14) * 0.7 + rdNoise(vRoadWorld.xz * 0.42) * 0.3);
+  diffuseColor.rgb *= mix(1.0, 0.62, puddleD * uRainWet * 0.65);
+}`,
+      );
+  };
 
   const parkPathMat = new THREE.MeshStandardMaterial({
     map: parkPathTex,
@@ -1068,10 +1159,10 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
         const turf = createCalibratedPbrDiffTexture(tex.image as CanvasImageSource, {
           repeatX: 4,
           repeatY: 4,
-          targetMean: 0.88,
-          contrast: 0.82,
-          chromaKeep: 0.22,
-          greenBias: 4,
+          targetMean: 0.64,
+          contrast: 0.88,
+          chromaKeep: 0.68,
+          greenBias: 5,
         });
         if (turf) {
           pbrDisposables.push(turf);
@@ -1263,7 +1354,17 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
     roofSnowUniforms.uRoofSnowColor.value.setHex(isNight ? 0x6c7c8f : 0xf0f4f8);
     roofSnowUniforms.uRoofSnowMix.value = snowClamped * 0.82;
 
-    // Road asphalt: wet Montreal rain glints realistically via crisp low roughness under scene.environment
+    // Road asphalt: wet Montreal rain glints realistically via crisp low roughness + puddles under scene.environment
+    roadPuddleUniforms.uRainWet.value = rainActive ? 1.0 : 0.0;
+    facadeInteriorUniforms.uInteriorGlow.value = isNight
+      ? 1.0
+      : latestMood.isBlueHour
+        ? 0.92
+        : isGolden
+          ? 0.48
+          : rainActive
+            ? 0.22
+            : 0.0;
     tmpBase.setHex(isNight ? 0x586274 : rainActive ? 0x7c8694 : isGolden ? 0xffe6cf : 0xffffff);
     tmpBlend.setHex(isNight ? 0x6b7a8c : 0xcfd9e3);
     tmpBase.lerp(tmpBlend, snowClamped * 0.85);
@@ -1300,15 +1401,40 @@ export function createArchitecturalMaterials(): ArchitecturalMaterialSet {
     crosswalkMat.roughness = rainActive ? 0.32 : 0.80;
     crosswalkMat.envMapIntensity = rainActive ? 0.85 : 0.55;
 
-    // Parks, Mount Royal Woods & Foliage
-    tmpBase.setHex(isNight ? 0x22362a : rainActive ? 0x6e9968 : isGolden ? 0x90ad6e : 0x88b377);
+    // Parks, Mount Royal Woods & Foliage (season-aware!)
+    const season = latestMood.season ?? 'summer';
+    const parkBaseHex = isNight
+      ? season === 'autumn'
+        ? 0x2c2419
+        : 0x1d3023
+      : rainActive
+        ? season === 'autumn'
+          ? 0x5c5b34
+          : 0x456b3d
+        : isGolden
+          ? season === 'autumn'
+            ? 0x806a38
+            : 0x5e7d40
+          : season === 'autumn'
+            ? 0x6c6e37
+            : season === 'spring'
+              ? 0x5c9145
+              : 0x487a3b;
+    tmpBase.setHex(parkBaseHex);
     tmpBlend.setHex(isNight ? 0x5e7184 : 0xeaf1f7);
-    tmpBase.lerp(tmpBlend, snowClamped * 0.82);
+    tmpBase.lerp(tmpBlend, snowClamped * 0.85);
     parkMat.color.copy(tmpBase);
 
-    tmpBase.setHex(isNight ? 0x1a2c22 : rainActive ? 0x52784b : isGolden ? 0x708e58 : 0x67945c);
+    const forestBaseHex = isNight
+      ? 0x16261d
+      : rainActive
+        ? 0x355432
+        : season === 'autumn'
+          ? 0x544b2a
+          : 0x386130;
+    tmpBase.setHex(forestBaseHex);
     tmpBlend.setHex(isNight ? 0x4f6478 : 0xdbe6ef);
-    tmpBase.lerp(tmpBlend, snowClamped * 0.72);
+    tmpBase.lerp(tmpBlend, snowClamped * 0.78);
     forestMat.color.copy(tmpBase);
 
     tmpBase.setHex(isNight ? 0x475c4f : rainActive ? 0xcadbd0 : isGolden ? 0xf5d8b2 : 0xffffff);

@@ -15,7 +15,7 @@ export interface VehicleCollider {
   halfL: number;
   vx?: number;
   vz?: number;
-  kind: 'bus' | 'taxi' | 'van' | 'car' | 'snowplow';
+  kind: 'bus' | 'taxi' | 'van' | 'car' | 'snowplow' | 'police';
 }
 
 export interface CollisionPush {

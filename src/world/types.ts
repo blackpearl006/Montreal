@@ -1,7 +1,16 @@
 import type { FrenchBubble } from './montrealSoul';
 
 export type Locale = 'en' | 'fr';
-export type WorldMood = 'drift' | 'day' | 'golden' | 'snow' | 'rain' | 'night' | 'live';
+export type WorldMood =
+  | 'drift'
+  | 'day'
+  | 'golden'
+  | 'blue-hour'
+  | 'snow'
+  | 'rain'
+  | 'night'
+  | 'live';
+export type WorldSeason = 'spring' | 'summer' | 'autumn' | 'winter';
 export type CameraMode = 'handlebars' | 'chase' | 'orbit' | 'drone' | 'stroll';
 export type BikeViewMode = CameraMode;
 export type QualityTier = 'high' | 'medium' | 'low';
@@ -411,6 +420,14 @@ export interface NeighborhoodSpot {
   moodHint?: WorldMood;
 }
 
+export interface ActiveRouteInfo {
+  label: string;
+  remainingM: number;
+  turnSide: -1 | 0 | 1;
+  turnDistM: number;
+  isTour: boolean;
+}
+
 export interface RideHudSnapshot {
   x: number;
   z: number;
@@ -431,8 +448,10 @@ export interface RideHudSnapshot {
   speechBubble: FrenchBubble | null;
   driftPhaseEn: string;
   driftPhaseFr: string;
+  season?: WorldSeason;
   unlockedMoments: TourMomentId[];
   wayfinder?: WayfinderState | null;
+  activeRoute?: ActiveRouteInfo | null;
   qualityTier?: QualityTier;
   isSnowing?: boolean;
   effectiveWeatherEn?: string;
@@ -441,11 +460,90 @@ export interface RideHudSnapshot {
   cameraTargetXZ?: { x: number; z: number };
 }
 
+export interface MontrealMomentDef {
+  id: string;
+  titleEn: string;
+  titleFr: string;
+  spotId: string;
+  mood: WorldMood;
+  season: WorldSeason;
+  viewMode?: CameraMode;
+}
+
+export const MONTREAL_MOMENTS: readonly MontrealMomentDef[] = [
+  {
+    id: 'vieux-port-blue-hour',
+    titleEn: 'Old Port Blue Hour',
+    titleFr: 'Vieux-Port heure bleue',
+    spotId: 'la-grande-roue',
+    mood: 'blue-hour',
+    season: 'summer',
+    viewMode: 'orbit',
+  },
+  {
+    id: 'autumn-mcgill',
+    titleEn: 'Autumn at McGill',
+    titleFr: 'Automne à McGill',
+    spotId: 'mcgill',
+    mood: 'golden',
+    season: 'autumn',
+    viewMode: 'chase',
+  },
+  {
+    id: 'ste-catherine-rush',
+    titleEn: 'Ste-Catherine Rush',
+    titleFr: 'Ste-Catherine animée',
+    spotId: 'desjardins',
+    mood: 'golden',
+    season: 'summer',
+    viewMode: 'handlebars',
+  },
+  {
+    id: 'snow-plateau',
+    titleEn: 'Snow on the Plateau',
+    titleFr: 'Neige sur le Plateau',
+    spotId: 'plateau',
+    mood: 'snow',
+    season: 'winter',
+    viewMode: 'chase',
+  },
+  {
+    id: 'concordia-campus',
+    titleEn: 'Concordia Campus',
+    titleFr: 'Campus Concordia',
+    spotId: 'concordia',
+    mood: 'day',
+    season: 'autumn',
+    viewMode: 'chase',
+  },
+  {
+    id: 'old-mtl-st-paul',
+    titleEn: 'Old Montreal St-Paul',
+    titleFr: 'Rue Saint-Paul Est',
+    spotId: 'old-montreal',
+    mood: 'golden',
+    season: 'autumn',
+    viewMode: 'stroll',
+  },
+];
+
 export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
   {
+    id: 'mount-royal',
+    nameEn: 'Mount Royal · Chemin Olmsted',
+    nameFr: 'Mont-Royal · Chemin Olmsted',
+    shortEn: 'Mount Royal',
+    shortFr: 'Mont-Royal',
+    subtitleEn: 'Panoramic showcase overlook facing Place Ville Marie & downtown skyline',
+    subtitleFr: 'Panorama surplombant la Place Ville Marie et le centre-ville',
+    x: -1105.7,
+    z: -879.3,
+    headingDeg: 139.6,
+  },
+  {
     id: 'downtown',
-    nameEn: 'Downtown · McGill College',
-    nameFr: 'Centre-ville · McGill College',
+    nameEn: 'Downtown · Ste-Catherine & McGill',
+    nameFr: 'Centre-ville · Ste-Catherine',
     shortEn: 'Downtown',
     shortFr: 'Centre-ville',
     x: -201.6,
@@ -453,11 +551,60 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     headingDeg: 304.4,
   },
   {
+    id: 'la-grande-roue',
+    nameEn: 'Old Port · La Grande Roue',
+    nameFr: 'Vieux-Port · La Grande Roue',
+    shortEn: 'Grande Roue',
+    shortFr: 'Grande Roue',
+    subtitleEn: '60 m Ferris wheel on water island, footbridge, Christmas tree & tickets',
+    subtitleFr: 'Grande roue de 60 m sur l’eau, passerelle, sapin de Noël et billetterie',
+    x: 1386.9,
+    z: -392.6,
+    headingDeg: 111.0,
+    moodHint: 'blue-hour',
+  },
+  {
+    id: 'desjardins',
+    nameEn: 'Sainte-Catherine · Place des Arts & Esplanade',
+    nameFr: 'Sainte-Catherine · Place des Arts & Esplanade',
+    shortEn: 'Ste-Catherine',
+    shortFr: 'Ste-Catherine',
+    subtitleEn: '3-tower complex, glass atrium & Sainte-Catherine shops',
+    subtitleFr: 'Complexe à 3 tours, atrium vitré et boutiques Ste-Catherine',
+    x: 156.9,
+    z: -264.7,
+    headingDeg: 31.5,
+  },
+  {
+    id: 'mcgill',
+    nameEn: 'McGill University · Roddick Gates',
+    nameFr: 'Université McGill · Portail Roddick',
+    shortEn: 'McGill',
+    shortFr: 'McGill',
+    subtitleEn: 'Greystone Arts Building, autumn maples & campus crowds',
+    subtitleFr: 'Pavillon des Arts en pierre grise, érables et étudiants',
+    x: -547.2,
+    z: 176.4,
+    headingDeg: 304.6,
+  },
+  {
+    id: 'concordia',
+    nameEn: 'Concordia · Hall, EV & JMSB',
+    nameFr: 'Concordia · Pavillons H, EV & MB',
+    shortEn: 'Concordia',
+    shortFr: 'Concordia',
+    subtitleEn: 'Guy-Concordia student hub, De Maisonneuve & bakeries',
+    subtitleFr: 'Carrefour étudiant Guy-Concordia, boulangeries et cafés',
+    x: -818.5,
+    z: 889.1,
+    headingDeg: 215.0,
+  },
+  {
     id: 'murals',
-    nameEn: 'Saint-Laurent · Murals & Cafés',
-    nameFr: 'Saint-Laurent · Murales & Cafés',
-    shortEn: 'Murals',
-    shortFr: 'Murales',
+    nameEn: 'Saint-Laurent · Cafés & Boutiques',
+    nameFr: 'Saint-Laurent · Cafés & Boutiques',
+    shortEn: 'St-Laurent',
+    shortFr: 'St-Laurent',
     x: -229.7,
     z: -906.6,
     headingDeg: 302.9,
@@ -476,24 +623,30 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     moodHint: 'golden',
   },
   {
-    id: 'old-montreal',
-    nameEn: 'Old Montreal · Notre-Dame',
-    nameFr: 'Vieux-Montréal · Notre-Dame',
-    shortEn: 'Old Montreal',
-    shortFr: 'Vieux-Mtl',
-    x: 696.2,
-    z: 371.2,
-    headingDeg: 27.1,
+    id: 'old-port-science',
+    nameEn: 'Old Port · Science Centre & Skyline',
+    nameFr: 'Vieux-Port · Centre des sciences',
+    shortEn: 'Old Port',
+    shortFr: 'Vieux-Port',
+    subtitleEn: 'IMAX®TELUS, Voiles en Voiles, Bungee, Habitat 67 & Biosphère views',
+    subtitleFr: 'IMAX®TELUS, Voiles en Voiles, Bungee, Habitat 67 et Biosphère',
+    x: 1218.0,
+    z: 22.0,
+    headingDeg: 18.0,
+    moodHint: 'golden',
   },
   {
-    id: 'mount-royal',
-    nameEn: 'Mount Royal · Chemin Olmsted',
-    nameFr: 'Mont-Royal · Chemin Olmsted',
-    shortEn: 'Mount Royal',
-    shortFr: 'Mont-Royal',
-    x: -1105.7,
-    z: -879.3,
-    headingDeg: 139.6,
+    id: 'old-montreal',
+    nameEn: 'Old Montreal · Rue Saint-Paul Est',
+    nameFr: 'Vieux-Montréal · Rue Saint-Paul Est',
+    shortEn: 'Old Montreal',
+    shortFr: 'Vieux-Mtl',
+    subtitleEn: 'Cobblestones, Christmas garlands, Québec flags & European cafés',
+    subtitleFr: 'Pavés, guirlandes de Noël, drapeaux du Québec et cafés',
+    x: 1174.4,
+    z: -185.8,
+    headingDeg: 210.0,
+    moodHint: 'golden',
   },
   {
     id: 'plateau',
