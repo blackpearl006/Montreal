@@ -58,15 +58,15 @@ npm run build      # Production static bundle in dist/
 ## References, Open Data & Attribution
 
 ### Open Data & 3D City Models
-- **Ville de Montréal — Données ouvertes**: [*Maquette numérique 3D (Bâtiments LOD2 avec textures)*](https://donnees.montreal.ca/) — **CC-BY 4.0** (`donnees.montreal.ca`; opt-in experimental aerial photo-wall pipeline via `scripts/build_lod2_chunks.py` & `?lod2=1`, excluded from the default GitHub Pages bundle for fast load & sharp eye-level PBR facades)
-- **Overture Maps Foundation & OpenStreetMap**: [Overture Maps Foundation](https://overturemaps.org/) & [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (**ODbL**) — 3D building footprints, road/REV cycling network, cafés & parks
+- **Ville de Montréal — Données ouvertes**: [*Maquette numérique 3D (Bâtiments LOD2)*](https://donnees.montreal.ca/) — **CC-BY 4.0** (`donnees.montreal.ca`; streamed binary LOD2 geometry via `scripts/build_lod2_chunks.py` with procedural Montreal PBR facades)
+- **Overture Maps Foundation & OpenStreetMap**: [Overture Maps Foundation](https://overturemaps.org/) & [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (**ODbL**) — 3D building footprints, heights, road/REV cycling network, cafés & parks
 - **Live Bike Availability**: [BIXI Montréal GBFS Open Data](https://gbfs.velobixi.com/)
-- **STM Metro Network**: Société de transport de Montréal (**GTFS** open data)
-- **Live Weather**: [Open-Meteo](https://open-meteo.com/)
+- **STM Metro Network**: [Société de transport de Montréal](https://www.stm.info/) (**GTFS** open data)
+- **Live Weather**: [Open-Meteo](https://open-meteo.com/) (**CC-BY 4.0**)
 
-### Scanned PBR Textures & HDRI Sky — Poly Haven (**CC0 1.0**)
-All 10 real-world scanned PBR surface sets (`diffuse`, `normal`, `roughness`) plus the 1K HDRI sky (`kloofendal_48d_partly_cloudy_puresky`) are sourced from [Poly Haven](https://polyhaven.com/) (`polyhaven.com`) under **CC0 1.0 Public Domain**:
-- `kloofendal_48d_partly_cloudy_puresky_1k.hdr` (IBL sky reflections)
+### Scanned PBR Textures & HDRI Skies — Poly Haven (**CC0 1.0**)
+All real-world scanned PBR surface sets (`diffuse`, `normal`, `roughness`) plus the 1K HDRI sky (`kloofendal_48d_partly_cloudy_puresky`) are sourced from [Poly Haven](https://polyhaven.com/) under **CC0 1.0 Public Domain**:
+- `kloofendal_48d_partly_cloudy_puresky_1k.hdr` by Greg Zaal & Jarod Guest (IBL sky reflections)
 - `asphalt_02` (Montreal streets + rain puddle sheen)
 - `cobblestone_floor_04` (Old Montreal cobbles)
 - `rocky_trail` (Chemin Olmsted crushed limestone)
@@ -78,8 +78,19 @@ All 10 real-world scanned PBR surface sets (`diffuse`, `normal`, `roughness`) pl
 - `pine_bark` (Mount Royal conifers)
 - `castle_wall_slates` (heritage roofs)
 
-### Creative & Technical Inspirations
-- [OpenCities](https://github.com/william-wei-zhu/opencities) — **MIT License** *(fast 2D-outline hover picking pattern, gold highlight shell & place card UX)*
+### 3D Models, Crowds & Motion
+- [**terminum-labs/boris-bikes**](https://github.com/terminum-labs/boris-bikes) — **MIT License** *(baked vehicle decoder & meshes, MakeHuman GPU-skinned crowd pipeline, poses, and structured credits architecture adapted for right-hand Montreal streets)*
+- [**Generic passenger car pack**](https://sketchfab.com/3d-models/20f9af9b8a404d5cb022ac6fe87f21f5) by **Comrade1280** (via boris-bikes baked vehicles) — **CC-BY 4.0** *(saloon, hatchback, and SUV meshes split into paint, glass, trim, and wheels)*
+- [**MakeHuman / MPFB2**](https://github.com/makehumancommunity/mpfb2) by the **MakeHuman Community** — **CC0 1.0** *(realistic adult human base meshes, body/face morph targets, and GPU skinning weights)*
+- [**100STYLE Locomotion Dataset**](https://www.ianmason.com/100style/) by **Ian Mason, Sebastian Starke, Taku Komura** (*Real-Time Style Modelling of Human Locomotion*, 2022) — **CC-BY 4.0** *(stylized human walking cycles & gait variety)*
+- [**majidmanzarpour/threejs-procedural-animals**](https://github.com/majidmanzarpour/threejs-procedural-animals) — **MIT License** *(procedural dog sculpting & IK locomotion reference)*
+- [**Parthgit0/mumbai-darshan**](https://github.com/Parthgit0/mumbai-darshan) — **MIT License** *(road-following Dijkstra routing & guided Auto-Ride pattern)*
+
+### Rendering, Controls & Creative Inspirations
+- [**Three.js**](https://threejs.org/) — **MIT License** *(WebGL 3D engine & PBR pipeline)*
+- [**yomotsu/camera-controls**](https://github.com/yomotsu/camera-controls) — **MIT License** *(SmoothDamp spring-damped camera inertia & transitions)*
+- [**OpenCities**](https://github.com/william-wei-zhu/opencities) — **MIT License** *(fast 2D-outline hover picking pattern, gold highlight shell & place card UX)*
+- **Montreal Landmark Reference Photographs**: [Wikimedia Commons](https://commons.wikimedia.org/) & open public Montreal references (**CC-BY 4.0**)
 - [Virtua.City — Montréal](https://virtua.city/canada/montreal) *(golden-hour/blue-hour mood, seasonal Montreal palette & curated moments inspiration)*
 - [ridecambridge.com](https://ridecambridge.com/) — Ride Around Cambridge *(architecture, automated robot-cyclist QA & ultra-realistic v2 inspiration)*
 - [ridearoundsf.com](https://ridearoundsf.com/) — Ride Around San Francisco

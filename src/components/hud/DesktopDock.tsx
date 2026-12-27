@@ -2,6 +2,8 @@ import { memo, useEffect, useRef, type KeyboardEvent } from 'react';
 import {
   Bell,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Eye,
   Footprints,
@@ -22,6 +24,7 @@ import {
   type HudViewportProfile,
   type RideActions,
 } from './types';
+import { useHorizontalScrollHints } from './useHorizontalScrollHints';
 
 export interface DesktopDockProps {
   locale: Locale;
@@ -86,6 +89,7 @@ export const DesktopDock = memo(function DesktopDock({
   const viewMenuOpen = activeOverlay === 'view';
   const viewTriggerRef = useRef<HTMLButtonElement | null>(null);
   const prevOverlayRef = useRef<HudOverlay>(activeOverlay);
+  const desktopPlacesScroll = useHorizontalScrollHints(activeSpotId, 24);
 
   const focusCls = isDark
     ? 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#60a5fa]'
@@ -134,26 +138,69 @@ export const DesktopDock = memo(function DesktopDock({
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <nav
           aria-label={locale === 'fr' ? 'Quartiers de Montréal' : 'Montreal neighborhoods'}
-          style={{ touchAction: 'pan-x', WebkitOverflowScrolling: 'touch' }}
-          className={`pointer-events-auto places-scroll-fade flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-full p-1 thin-scroll ${glassClass}`}
+          className={`pointer-events-auto flex min-w-0 items-center rounded-full p-1 ${glassClass}`}
         >
-          {MONTREAL_SPOTS.map((spot) => {
-            const active = activeSpotId === spot.id;
-            return (
-              <button
-                key={spot.id}
-                type="button"
-                onClick={() => actions.jumpSpot(spot)}
-                aria-current={active ? 'location' : undefined}
-                style={{ touchAction: 'pan-x' }}
-                className={`apple-btn shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 text-[11px] font-medium ${controlBtnHeight} ${focusCls} ${
-                  active ? 'bg-[#0071e3] text-white' : hoverCls
-                }`}
-              >
-                {locale === 'fr' ? spot.shortFr : spot.shortEn}
-              </button>
-            );
-          })}
+          {desktopPlacesScroll.canScrollLeft && (
+            <button
+              type="button"
+              onClick={() => desktopPlacesScroll.nudge(-1)}
+              aria-label={
+                locale === 'fr'
+                  ? 'Défiler les quartiers vers la gauche'
+                  : 'Scroll neighborhoods left'
+              }
+              style={{ touchAction: 'manipulation' }}
+              className={`apple-btn flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full ${focusCls} ${hoverCls}`}
+            >
+              <ChevronLeft className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+            </button>
+          )}
+
+          <div
+            ref={desktopPlacesScroll.scrollerRef}
+            style={{
+              touchAction: 'pan-x',
+              WebkitOverflowScrolling: 'touch',
+              maskImage: desktopPlacesScroll.maskImage,
+              WebkitMaskImage: desktopPlacesScroll.maskImage,
+            }}
+            className="thin-scroll flex min-w-0 items-center gap-0.5 overflow-x-auto"
+          >
+            {MONTREAL_SPOTS.map((spot) => {
+              const active = activeSpotId === spot.id;
+              return (
+                <button
+                  key={spot.id}
+                  data-spot-id={spot.id}
+                  type="button"
+                  onClick={() => actions.jumpSpot(spot)}
+                  aria-current={active ? 'location' : undefined}
+                  style={{ touchAction: 'pan-x' }}
+                  className={`apple-btn shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 text-[11px] font-medium ${controlBtnHeight} ${focusCls} ${
+                    active ? 'bg-[#0071e3] text-white' : hoverCls
+                  }`}
+                >
+                  {locale === 'fr' ? spot.shortFr : spot.shortEn}
+                </button>
+              );
+            })}
+          </div>
+
+          {desktopPlacesScroll.canScrollRight && (
+            <button
+              type="button"
+              onClick={() => desktopPlacesScroll.nudge(1)}
+              aria-label={
+                locale === 'fr'
+                  ? 'Défiler les quartiers vers la droite'
+                  : 'Scroll neighborhoods right'
+              }
+              style={{ touchAction: 'manipulation' }}
+              className={`apple-btn flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full ${focusCls} ${hoverCls}`}
+            >
+              <ChevronRight className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+            </button>
+          )}
         </nav>
 
         {hasAnyTouch && requestTouchControls && (
