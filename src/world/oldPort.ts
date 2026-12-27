@@ -515,6 +515,7 @@ export class MontrealOldPort {
     if (bannerTex) this.track(bannerTex);
 
     // Continuous charcoal-slate waterfront promenade (21 m wide shifted waterward — zero bleed onto Rue de la Commune!)
+    // Each slab slopes smoothly from its x1 terrain height to its x2 terrain height (no steps or floating decks).
     for (let i = 0; i < PROMENADE_PATH.length - 1; i++) {
       const [x1, z1] = PROMENADE_PATH[i];
       const [x2, z2] = PROMENADE_PATH[i + 1];
@@ -529,32 +530,59 @@ export class MontrealOldPort {
       const mz = (z1 + z2) * 0.5 + nz * shiftSign * 4.5;
       const len = segLen + 10;
       const rotY = Math.atan2(dx, dz);
-      const segTopY = Math.max(
-        OLD_PORT_QUAY_Y,
-        sampleGroundY(x1, z1) + 0.16,
-        sampleGroundY(mx, mz) + 0.16,
-        sampleGroundY(x2, z2) + 0.16,
-      );
-      const slab = this.addQuaySlab(mx, mz, 21, len, rotY, paveMat, seawallMat, segTopY);
+      const y1 = sampleGroundY(x1, z1) + 0.12;
+      const y2 = sampleGroundY(x2, z2) + 0.12;
+      const deckYAt = (oz: number): number => {
+        const t = segLen > 1e-4 ? Math.max(0, Math.min(1, oz / segLen + 0.5)) : 0.5;
+        return y1 + (y2 - y1) * t + i * 0.002;
+      };
+      const slab = new THREE.Group();
+      slab.position.set(mx, 0, mz);
+      slab.rotation.y = rotY;
+      const bottomY = -1.6;
+      const wallGeo = this.track(new THREE.BoxGeometry(21, 1, len));
+      const wallPos = wallGeo.attributes.position as THREE.BufferAttribute;
+      for (let v = 0; v < wallPos.count; v++) {
+        const vy = wallPos.getY(v);
+        const vz = wallPos.getZ(v);
+        wallPos.setY(v, vy > 0 ? deckYAt(vz) - 0.14 : bottomY);
+      }
+      wallGeo.computeVertexNormals();
+      const wallMesh = new THREE.Mesh(wallGeo, seawallMat);
+      wallMesh.receiveShadow = true;
+      const capGeo = this.track(new THREE.BoxGeometry(21.5, 0.28, len + 0.5));
+      const capPos = capGeo.attributes.position as THREE.BufferAttribute;
+      for (let v = 0; v < capPos.count; v++) {
+        const vy = capPos.getY(v);
+        const vz = capPos.getZ(v);
+        const top = deckYAt(vz);
+        capPos.setY(v, vy > 0 ? top : top - 0.28);
+      }
+      capGeo.computeVertexNormals();
+      const capMesh = new THREE.Mesh(capGeo, paveMat);
+      capMesh.receiveShadow = true;
+      slab.add(wallMesh, capMesh);
+      this.group.add(slab);
 
       // Bollards, warm globe lampposts with solid 3D VIEUX-PORT banners & wooden benches
       const steps = Math.max(3, Math.floor(len / 34));
       for (let s = 0; s <= steps; s++) {
         const oz = -len * 0.42 + (s / steps) * len * 0.84;
+        const propY = deckYAt(oz);
         const bollard = new THREE.Mesh(bollardGeo, steelMat);
-        bollard.position.set(9.2, segTopY + 0.45, oz);
+        bollard.position.set(9.2, propY + 0.45, oz);
         slab.add(bollard);
 
         if (s % 2 === 0) {
           const pole = new THREE.Mesh(poleGeo, steelMat);
-          pole.position.set(7.6, segTopY + 2.1, oz);
+          pole.position.set(7.6, propY + 2.1, oz);
           const globe = new THREE.Mesh(globeGeo, this.lampGlowMat);
-          globe.position.set(7.6, segTopY + 4.3, oz);
+          globe.position.set(7.6, propY + 4.3, oz);
           slab.add(pole, globe);
-          this.addSolidSignBox(slab, bannerTex, 0.62, 1.55, 0.14, 8.0, segTopY + 3.05, oz, 0, 0x0284c7, true);
+          this.addSolidSignBox(slab, bannerTex, 0.62, 1.55, 0.14, 8.0, propY + 3.05, oz, 0, 0x0284c7, true);
         } else {
           const bench = new THREE.Mesh(benchGeo, woodMat);
-          bench.position.set(5.8, segTopY + 0.25, oz);
+          bench.position.set(5.8, propY + 0.25, oz);
           slab.add(bench);
         }
       }

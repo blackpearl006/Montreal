@@ -12,9 +12,21 @@ export interface StreetFurnitureRoadInput {
   widthM?: number;
 }
 
+export interface BusStopEntry {
+  x: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+  segId: string;
+  side: 1 | -1;
+}
+
+export type BusStopIndex = readonly BusStopEntry[];
+
 interface ChunkFurnitureEntry {
   group: THREE.Group;
   disposables: { dispose: () => void }[];
+  busStops: BusStopEntry[];
 }
 
 interface VertexSegRef {
@@ -282,6 +294,8 @@ export class StreetFurnitureManager {
   readonly root = new THREE.Group();
   private readonly terrain: TerrainSampler;
   private readonly chunks = new Map<string, ChunkFurnitureEntry>();
+  private busStopsCache: BusStopEntry[] = [];
+  private busStopsDirty = false;
 
   // Shared geometries, materials, and textures across all active chunks
   private readonly poleGeo: THREE.BufferGeometry;
@@ -1142,6 +1156,7 @@ export class StreetFurnitureManager {
     const hydrantPlacements: { x: number; z: number; rotY: number }[] = [];
     const benchPlacements: { x: number; z: number; rotY: number }[] = [];
     const shelterPlacements: { x: number; z: number; rotY: number }[] = [];
+    const chunkBusStops: BusStopEntry[] = [];
 
     const tooCloseToCorner = (x: number, z: number, minDist: number): boolean => {
       for (let i = 0; i < corners.length; i++) {
@@ -1202,12 +1217,13 @@ export class StreetFurnitureManager {
       const side = nextRand() < 0.5 ? 1 : -1;
 
       // Authentic STM bus shelter on arterial & collector sidewalks (kind 1 || 2, >= 42m spacing)
+      // Placed consistently on the right-hand side for the segment's travel direction (ux, uz)
       if (
         (r.kind === 1 || r.kind === 2) &&
         shelterPlacements.length < MAX_BUS_SHELTERS_PER_CHUNK &&
         len >= 28
       ) {
-        const sSide = nextRand() < 0.5 ? 1 : -1;
+        const sSide: 1 = 1;
         const st = 0.30 + nextRand() * 0.40;
         const sLat = (widthM * 0.5 + 2.45) * sSide;
         const sx = r.x1 + dx * st + nx * sLat;
@@ -1219,6 +1235,14 @@ export class StreetFurnitureManager {
           shelterPlacements.every((s) => Math.hypot(sx - s.x, sz - s.z) >= BUS_SHELTER_MIN_SPACING_M)
         ) {
           shelterPlacements.push({ x: sx, z: sz, rotY: sRotY });
+          chunkBusStops.push({
+            x: sx,
+            z: sz,
+            dirX: ux,
+            dirZ: uz,
+            segId: `${chunkKey}:${i}`,
+            side: sSide,
+          });
         }
       }
 
@@ -1322,13 +1346,36 @@ export class StreetFurnitureManager {
 
     if (group.children.length > 0) {
       this.root.add(group);
-      this.chunks.set(chunkKey, { group, disposables });
+      this.chunks.set(chunkKey, { group, disposables, busStops: chunkBusStops });
+      if (chunkBusStops.length > 0) {
+        this.busStopsDirty = true;
+      }
     }
+  }
+
+  /**
+   * Return a cached read-only index of all STM bus shelters across currently loaded chunks.
+   */
+  getBusStops(): BusStopIndex {
+    if (this.busStopsDirty) {
+      const merged: BusStopEntry[] = [];
+      for (const entry of this.chunks.values()) {
+        for (let i = 0; i < entry.busStops.length; i++) {
+          merged.push(entry.busStops[i]);
+        }
+      }
+      this.busStopsCache = merged;
+      this.busStopsDirty = false;
+    }
+    return this.busStopsCache;
   }
 
   removeChunkFurniture(chunkKey: string): void {
     const entry = this.chunks.get(chunkKey);
     if (!entry) return;
+    if (entry.busStops.length > 0) {
+      this.busStopsDirty = true;
+    }
     this.root.remove(entry.group);
     for (const d of entry.disposables) d.dispose();
     entry.group.clear();
@@ -1339,6 +1386,8 @@ export class StreetFurnitureManager {
     for (const key of Array.from(this.chunks.keys())) {
       this.removeChunkFurniture(key);
     }
+    this.busStopsCache = [];
+    this.busStopsDirty = false;
     this.poleGeo.dispose();
     this.poleMat.dispose();
     this.arretGeo.dispose();

@@ -6,9 +6,31 @@ import { sampleLachineCanalCopingY } from './lachineCanal';
 import { computeStereoPan } from './ambientZones';
 import { HumanModelLibrary, type RealisticHumanRig } from './humanModels';
 import { DOG_BREEDS, type DogBreed } from './dogModels';
-import { MumbaiCrowdBridge, type CrowdPersonSpec } from './external/MumbaiCrowdBridge';
+import { MumbaiCrowdBridge, stride, type CrowdPersonSpec } from './external/MumbaiCrowdBridge';
 import { ProceduralDogBridge, type ProceduralDogHandle } from './external/ProceduralDogBridge';
 import { YukaCrowdSteering, type SteeringSyncEntry } from './external/YukaCrowdSteering';
+import { HERO_MONTREAL_SHOPS } from './montrealShops';
+import {
+  SidewalkGraph,
+  Y_OFF_CROSSWALK,
+  Y_OFF_SIDEWALK,
+  blendCurbOffset,
+  cornerAdjustedSpeed,
+  evaluateCornerArc,
+  rotateYawCapped,
+  sampleSidewalkEdgePoint,
+  type SidewalkEdge,
+  type SidewalkPoint,
+  type SidewalkRouteStep,
+} from './people/sidewalkGraph';
+
+export interface PedestrianStats {
+  count: number;
+  meanSpeed: number;
+  meanCyclesPerMetre: number;
+  maxFootSlip: number;
+  meanDistanceTravelled: number;
+}
 
 export interface CrosswalkDef {
   id: string;
@@ -218,26 +240,26 @@ interface CrowdClusterDef {
 }
 
 const CROWD_CLUSTERS: CrowdClusterDef[] = [
-  // Quartier des Spectacles / Complexe Desjardins & Place des Arts plaza — lively festival/office crowd
-  { x: 109, z: -311, count: 7, radius: 7.0, theme: 'festival', yOffset: 0.21 },
-  { x: 168, z: -262, count: 5, radius: 5.5, theme: 'conference', yOffset: 0.21 },
-  { x: 242, z: -288, count: 6, radius: 7.2, theme: 'conference', yOffset: 0.21 },
+  // Quartier des Spectacles / Complexe Desjardins & Place des Arts plaza — lively festival/daytime crowd
+  { x: 109, z: -311, count: 7, radius: 7.0, theme: 'festival', yOffset: Y_OFF_SIDEWALK },
+  { x: 168, z: -262, count: 5, radius: 5.5, theme: 'festival', yOffset: Y_OFF_SIDEWALK },
+  { x: 242, z: -288, count: 6, radius: 7.2, theme: 'canal', yOffset: Y_OFF_SIDEWALK },
   // Rue Sainte-Catherine Ouest commercial corridor (Eaton/McGill -> Peel)
-  { x: -186, z: 271, count: 6, radius: 5.6, theme: 'nightlife', yOffset: 0.21 },
-  { x: -298, z: 440, count: 6, radius: 5.8, theme: 'nightlife', yOffset: 0.21 },
-  { x: -404, z: 590, count: 5, radius: 5.4, theme: 'nightlife', yOffset: 0.21 },
-  // McGill University (Roddick Gates & Lower Field student crowds!)
-  { x: -565, z: 148, count: 6, radius: 6.8, theme: 'conference', yOffset: 0.16 },
-  { x: -640, z: 95, count: 7, radius: 8.8, theme: 'canal', yOffset: 0.12 },
-  { x: -702, z: 42, count: 5, radius: 6.5, theme: 'conference', yOffset: 0.14 },
+  { x: -186, z: 271, count: 6, radius: 5.6, theme: 'nightlife', yOffset: Y_OFF_SIDEWALK },
+  { x: -298, z: 440, count: 6, radius: 5.8, theme: 'nightlife', yOffset: Y_OFF_SIDEWALK },
+  { x: -404, z: 590, count: 5, radius: 5.4, theme: 'nightlife', yOffset: Y_OFF_SIDEWALK },
+  // McGill University (Roddick Gates shifted (+40, -32) to match (-537.3, 123.5) & Lower Field student crowds)
+  { x: -525, z: 116, count: 6, radius: 6.8, theme: 'canal', yOffset: 0.16 },
+  { x: -600, z: 63, count: 7, radius: 8.8, theme: 'canal', yOffset: 0.12 },
+  { x: -662, z: 10, count: 5, radius: 6.5, theme: 'canal', yOffset: 0.14 },
   // Concordia University (Hall Building lawn plaza, EV & JMSB — strictly off green REV bike lane!)
-  { x: -846, z: 874, count: 6, radius: 5.0, theme: 'conference', yOffset: 0.21 },
-  { x: -790, z: 970, count: 5, radius: 6.0, theme: 'festival', yOffset: 0.21 },
-  { x: -835, z: 1055, count: 5, radius: 6.2, theme: 'conference', yOffset: 0.21 },
+  { x: -846, z: 874, count: 6, radius: 5.0, theme: 'canal', yOffset: Y_OFF_SIDEWALK },
+  { x: -790, z: 970, count: 5, radius: 6.0, theme: 'festival', yOffset: Y_OFF_SIDEWALK },
+  { x: -835, z: 1055, count: 5, radius: 6.2, theme: 'canal', yOffset: Y_OFF_SIDEWALK },
   // Old Montreal — Place Jacques-Cartier & Rue Saint-Paul Est bustling crowds!
-  { x: 1154.7, z: -311.2, count: 8, radius: 8.6, theme: 'festival', yOffset: 0.20 },
-  { x: 1188, z: -242, count: 6, radius: 6.5, theme: 'nightlife', yOffset: 0.20 },
-  { x: 1138, z: -146, count: 5, radius: 5.8, theme: 'nightlife', yOffset: 0.20 },
+  { x: 1154.7, z: -311.2, count: 8, radius: 8.6, theme: 'festival', yOffset: Y_OFF_SIDEWALK },
+  { x: 1188, z: -242, count: 6, radius: 6.5, theme: 'nightlife', yOffset: Y_OFF_SIDEWALK },
+  { x: 1138, z: -146, count: 5, radius: 5.8, theme: 'nightlife', yOffset: Y_OFF_SIDEWALK },
   // La Grande Roue de Montréal / Old Port boardwalk — safely ON the dry wooden island pier (never in water!)
   { x: 1480.0, z: -342.0, count: 6, radius: 4.0, theme: 'festival', yOffset: 1.25 },
   { x: 1485.0, z: -335.0, count: 4, radius: 3.4, theme: 'canal', yOffset: 1.25 },
@@ -250,11 +272,11 @@ const CROWD_CLUSTERS: CrowdClusterDef[] = [
   // Plage de l'Horloge (Clock Tower Beach) visitors
   { x: 1668.0, z: -685.0, count: 6, radius: 8.0, theme: 'canal', yOffset: 0.14 },
   // Boulevard Saint-Laurent & Rue Crescent — nightlife revelers outside clubs/patios
-  { x: -468, z: -944, count: 5, radius: 4.0, theme: 'nightlife', yOffset: 0.21 },
-  { x: -648, z: 789, count: 5, radius: 4.0, theme: 'nightlife', yOffset: 0.21 },
-  // Palais des congrès & Old Port Startupfest — conference attendees with lanyards/totes
-  { x: 624, z: 66, count: 4, radius: 4.0, theme: 'conference', yOffset: 0.21 },
-  { x: 1275, z: 248, count: 4, radius: 3.8, theme: 'conference', yOffset: 0.21 },
+  { x: -468, z: -944, count: 5, radius: 4.0, theme: 'nightlife', yOffset: Y_OFF_SIDEWALK },
+  { x: -648, z: 789, count: 5, radius: 4.0, theme: 'nightlife', yOffset: Y_OFF_SIDEWALK },
+  // Palais des congrès & Mila/Startupfest — the only 2 conference clusters with lanyards/totes
+  { x: 624, z: 66, count: 4, radius: 4.0, theme: 'conference', yOffset: Y_OFF_SIDEWALK },
+  { x: 1275, z: 248, count: 4, radius: 3.8, theme: 'conference', yOffset: Y_OFF_SIDEWALK },
   // Lachine Canal grassy banks — relaxed Montrealers on verified dry north emerald strip
   { x: 448.0, z: 1900.0, count: 4, radius: 4.0, theme: 'canal', yOffset: 0.06 },
   { x: 726.0, z: 1682.0, count: 4, radius: 4.0, theme: 'canal', yOffset: 0.06 },
@@ -779,19 +801,37 @@ function createMuralTexture(variant: number): THREE.CanvasTexture {
 
 interface PedestrianAgent {
   id: string;
+  steeringId: string;
   seed: number;
   plateauStyle: boolean;
   hasCup: boolean;
-  rig: RealisticHumanRig;
+  includeScarf: boolean;
+  includeCrossbodyBag: boolean;
+  /** Lazily created ONLY when MakeHuman cannot render this agent. */
+  rig: RealisticHumanRig | null;
   dog: ProceduralDogHandle | null;
+  leashMesh: THREE.Mesh | null;
+  dogX: number;
+  dogZ: number;
+  dogY: number;
+  dogYaw: number;
+  dogVelX: number;
+  dogVelZ: number;
   dogPhase: number;
   isJogging: boolean;
   seg: RoadSegmentIndex;
+  edge: SidewalkEdge | null;
+  route: SidewalkRouteStep[];
+  routeIdx: number;
+  state: 'walking' | 'idle' | 'crossing';
+  idleTimer: number;
   t: number;
   dir: 1 | -1;
   speedMs: number;
+  actualSpeedMs: number;
   sideSign: 1 | -1;
   sidestep: number;
+  /** Normalized [0, 1) full two-step stride cycle matching MakeHuman. */
   walkPhase: number;
   breathPhase: number;
   waveTimer: number;
@@ -805,6 +845,26 @@ interface PedestrianAgent {
   chatPhase: number;
   currX: number;
   currZ: number;
+  currY: number;
+  yaw: number;
+  velX: number;
+  velZ: number;
+  distTravelled: number;
+  cyclesAccum: number;
+  lastFootSlip: number;
+  lastMoveDist: number;
+  lastCyclesPerMetre: number;
+  /** Crossing transition when stepping across a road at an intersection. */
+  crossT: number;
+  crossLen: number;
+  crossFromX: number;
+  crossFromZ: number;
+  crossToX: number;
+  crossToZ: number;
+  crossNextEdge: SidewalkEdge | null;
+  crossNextDir: 1 | -1;
+  crossNextSide: 1 | -1;
+  crossWaiting: boolean;
 }
 
 interface RoadCrosserAgent {
@@ -812,13 +872,16 @@ interface RoadCrosserAgent {
   seed: number;
   plateauStyle: boolean;
   hasCup: boolean;
-  rig: RealisticHumanRig;
+  includeScarf: boolean;
+  /** Lazily created ONLY when MakeHuman cannot render this agent. */
+  rig: RealisticHumanRig | null;
   crosswalk: CrosswalkDef;
   /** Parametric position across crosswalk: <0 or >1 is curb approach/exit; 0..1 is inside roadbed. */
   t: number;
   dir: 1 | -1;
   state: 'approach' | 'waiting' | 'crossing';
   speedMs: number;
+  /** Normalized [0, 1) full two-step stride cycle matching MakeHuman. */
   walkPhase: number;
   lookPhase: number;
   waitDwell: number;
@@ -843,9 +906,9 @@ interface SeatedSpotDef {
 const SEATED_SPOTS: readonly SeatedSpotDef[] = [
   // Downtown — Avenue McGill College plaza edge (visible from opening Downtown ride, verified clear of road!)
   { x: -234.0, z: 316.0, rotY: 1.02, yOffset: 0.2, benchLen: 4.8, count: 3, addBench: true, dogBreed: 'french-bulldog' },
-  // McGill University — Lower Field & Roddick Gates lawn stone wall
-  { x: -612.0, z: 112.0, rotY: 0.65, yOffset: 0.12, benchLen: 5.4, count: 4, addBench: true, dogBreed: 'golden-retriever' },
-  { x: -662.0, z: 68.0, rotY: -0.4, yOffset: 0.12, benchLen: 4.4, count: 3, addBench: true, dogBreed: 'corgi' },
+  // McGill University — Lower Field & Roddick Gates lawn stone wall (shifted +40, -32)
+  { x: -572.0, z: 80.0, rotY: 0.65, yOffset: 0.12, benchLen: 5.4, count: 4, addBench: true, dogBreed: 'golden-retriever' },
+  { x: -622.0, z: 36.0, rotY: -0.4, yOffset: 0.12, benchLen: 4.4, count: 3, addBench: true, dogBreed: 'corgi' },
   // Concordia University — Hall Building plaza edge (verified clear of building & REV bike lane!)
   { x: -828.0, z: 884.0, rotY: 0.9, yOffset: 0.21, benchLen: 4.8, count: 3, addBench: true },
   // Old Montreal — Place Jacques-Cartier & Rue Saint-Paul Est benches (verified clear of street edge!)
@@ -863,7 +926,8 @@ interface SeatedAgent {
   seed: number;
   plateauStyle: boolean;
   hasPhone: boolean;
-  rig: RealisticHumanRig;
+  /** Lazily created ONLY when MakeHuman cannot render this agent. */
+  rig: RealisticHumanRig | null;
   dog: ProceduralDogHandle | null;
   baseX: number;
   baseY: number;
@@ -944,9 +1008,11 @@ interface SquirrelInstancedAssets {
 }
 
 interface CrowdAgent {
+  idx: number;
   seed: number;
   plateauStyle: boolean;
-  rig: RealisticHumanRig;
+  /** Lazily created ONLY when MakeHuman cannot render this agent (eager for drummers). */
+  rig: RealisticHumanRig | null;
   baseX: number;
   baseY: number;
   baseZ: number;
@@ -957,30 +1023,11 @@ interface CrowdAgent {
   hasCup: boolean;
   hasDrum: boolean;
   waveTimer: number;
+  lanyardSlot: number;
+  hasTote: boolean;
 }
 
 const TARGET_CROSSERS = 14;
-
-/** Toggle only the fallback human body children while keeping attached dog/leash visible. */
-function setHumanRigVisible(
-  rig: RealisticHumanRig,
-  dog: ProceduralDogHandle | null,
-  visible: boolean,
-): void {
-  if (!dog) {
-    rig.group.visible = visible;
-    return;
-  }
-  rig.group.visible = true;
-  for (let i = 0; i < rig.group.children.length; i++) {
-    const child = rig.group.children[i];
-    if (child === dog.group || child === dog.leashMesh) {
-      child.visible = true;
-    } else {
-      child.visible = visible;
-    }
-  }
-}
 
 function hashCrosswalkId(id: string): number {
   let h = 2166136261;
@@ -1016,6 +1063,8 @@ export class MontrealSoulManager {
   private readonly makeHumanCrowd: MumbaiCrowdBridge;
   private readonly proceduralDogs: ProceduralDogBridge;
   private readonly crowdSteering: YukaCrowdSteering;
+  private readonly sidewalkGraph = new SidewalkGraph();
+  private readonly shopPois: SidewalkPoint[];
   private readonly muralMats: THREE.MeshStandardMaterial[];
   private readonly squirrelAssets: SquirrelInstancedAssets;
   private readonly sharedCrowd: {
@@ -1069,6 +1118,11 @@ export class MontrealSoulManager {
   private nextFriendlyGreetingAt = 0;
   private bubbleSeq = 0;
   private lastSquirrelChitterAt = 0;
+  private readonly tmpHandPos = new THREE.Vector3();
+  private readonly tmpCollarPos = new THREE.Vector3();
+  private readonly tmpRigVec = new THREE.Vector3();
+  private readonly pairLeaderMap = new Map<number, PedestrianAgent>();
+  private readonly pairSteeringSet = new Set<string>();
 
   constructor(terrain: TerrainSampler, opts?: MontrealSoulOptions) {
     this.terrain = terrain;
@@ -1096,6 +1150,7 @@ export class MontrealSoulManager {
     this.makeHumanCrowd = new MumbaiCrowdBridge({ maxPeople: 180 });
     this.proceduralDogs = new ProceduralDogBridge({ isLowQuality: this.isLowQuality });
     this.crowdSteering = new YukaCrowdSteering();
+    this.shopPois = HERO_MONTREAL_SHOPS.map((s) => ({ x: s.x, z: s.z }));
     this.benchStoneMat = new THREE.MeshStandardMaterial({ color: 0xc9c2b5, roughness: 0.86 });
     this.benchWoodMat = new THREE.MeshStandardMaterial({ color: 0x7a5638, roughness: 0.78 });
 
@@ -1622,12 +1677,114 @@ export class MontrealSoulManager {
     a.shadowInst.setMatrixAt(s.shadowIdx, this.sqShadowMat);
   }
 
+  private sampleDeckY(x: number, z: number, yOffset: number): number {
+    const rawGroundY = this.terrain.getHeight(x, z);
+    const baseY = isOnOldPortQuayDeck(x, z) ? Math.max(rawGroundY, OLD_PORT_QUAY_Y) : rawGroundY;
+    return baseY + yOffset;
+  }
+
+  private ensurePedRig(p: PedestrianAgent): RealisticHumanRig {
+    if (p.rig) return p.rig;
+    const rig = this.humanLib.createHuman({
+      seed: p.seed,
+      forceAthleisure: p.isJogging,
+      includeScarf: p.includeScarf,
+      includeCrossbodyBag: p.includeCrossbodyBag,
+      hasCup: p.hasCup,
+      allowCap: true,
+      plateauStyle: p.plateauStyle,
+    });
+    this.pedGroup.add(rig.group);
+    p.rig = rig;
+    return rig;
+  }
+
+  private ensureCrosserRig(c: RoadCrosserAgent): RealisticHumanRig {
+    if (c.rig) return c.rig;
+    const rig = this.humanLib.createHuman({
+      seed: c.seed,
+      includeScarf: c.includeScarf,
+      hasCup: c.hasCup,
+      allowCap: true,
+      plateauStyle: c.plateauStyle,
+    });
+    this.crosserGroup.add(rig.group);
+    c.rig = rig;
+    return rig;
+  }
+
+  private ensureCrowdRig(c: CrowdAgent): RealisticHumanRig {
+    if (c.rig) return c.rig;
+    const sc = this.sharedCrowd;
+    const rig = this.humanLib.createHuman({
+      seed: c.seed,
+      includeScarf: c.theme !== 'conference',
+      includeCrossbodyBag: c.theme === 'canal' && c.idx % 2 === 0,
+      hasCup: c.hasCup,
+      allowCap: c.theme !== 'nightlife',
+      isEvening: c.theme === 'festival' || c.theme === 'nightlife',
+      plateauStyle: c.plateauStyle,
+    });
+    rig.group.position.set(c.baseX, c.baseY, c.baseZ);
+    rig.group.rotation.y = c.currentRotY;
+
+    if (c.theme === 'conference') {
+      const lanyardMat = sc.lanyardMats[c.lanyardSlot % sc.lanyardMats.length];
+      const lanyard = new THREE.Mesh(sc.lanyardGeo, lanyardMat);
+      lanyard.position.set(0, 0.56, 0.045);
+      const badge = new THREE.Mesh(sc.badgeGeo, sc.badgeMat);
+      badge.position.set(0, 0.36, 0.168);
+      rig.upperBody.add(lanyard, badge);
+
+      if (c.hasTote) {
+        const toteMat = sc.toteMats[c.lanyardSlot % sc.toteMats.length];
+        const tote = new THREE.Mesh(sc.toteGeo, toteMat);
+        tote.position.set(-0.04, -0.32, 0.02);
+        const strap = new THREE.Mesh(sc.toteStrapGeo, toteMat);
+        strap.position.set(-0.04, -0.16, 0.02);
+        strap.rotation.y = Math.PI / 2;
+        rig.leftElbow.add(tote, strap);
+      }
+    }
+
+    if (c.hasDrum) {
+      const drumBody = new THREE.Mesh(sc.drumBodyGeo, sc.drumMat);
+      drumBody.position.set(0, 0.84, 0.34);
+      drumBody.rotation.x = 0.22;
+      const drumHead = new THREE.Mesh(sc.drumHeadGeo, sc.drumHeadMat);
+      drumHead.position.set(0, 1.02, 0.38);
+      drumHead.rotation.x = 0.22;
+      rig.group.add(drumBody, drumHead);
+    }
+
+    this.crowdGroup.add(rig.group);
+    c.rig = rig;
+    return rig;
+  }
+
+  private ensureSeatedRig(s: SeatedAgent): RealisticHumanRig {
+    if (s.rig) return s.rig;
+    const rig = this.humanLib.createHuman({
+      seed: s.seed,
+      hasPhone: s.hasPhone,
+      hasCup: s.hasCup,
+      allowCap: true,
+      plateauStyle: s.plateauStyle,
+    });
+    this.humanLib.applySeatedPose(rig, s.poseVariant);
+    rig.group.position.set(s.baseX, s.baseY, s.baseZ);
+    rig.group.rotation.y = s.baseRotY;
+    this.seatedGroup.add(rig.group);
+    s.rig = rig;
+    return rig;
+  }
+
   /**
    * Populate vibrant mingling & swaying Montreal crowd clusters across Quartier des Spectacles,
-   * Saint-Laurent, Rue Crescent, Palais des congrès, Old Port Startupfest, Lachine Canal, and Tam-Tams.
+   * Saint-Laurent, Rue Crescent, Palais des congrès, Mila/Startupfest, Lachine Canal, and Tam-Tams.
+   * Fallback primitive rigs are created lazily ONLY when MakeHuman cannot render them (except drummers).
    */
   private buildCrowdClusters(): void {
-    const sc = this.sharedCrowd;
     let personIdx = 0;
 
     for (const cluster of CROWD_CLUSTERS) {
@@ -1656,53 +1813,11 @@ export class MontrealSoulManager {
 
         const seed = personIdx * 7 + 17;
         const plateauStyle = cluster.z < -1700;
-        const rig = this.humanLib.createHuman({
-          seed,
-          includeScarf: cluster.theme !== 'conference',
-          includeCrossbodyBag: cluster.theme === 'canal' && i % 2 === 0,
-          hasCup,
-          allowCap: cluster.theme !== 'nightlife',
-          isEvening: cluster.theme === 'festival' || cluster.theme === 'nightlife',
-          plateauStyle,
-        });
-
-        rig.group.position.set(px, py, pz);
-        rig.group.rotation.y = baseRotY;
-
-        if (cluster.theme === 'conference') {
-          const lanyardMat = sc.lanyardMats[personIdx % sc.lanyardMats.length];
-          const lanyard = new THREE.Mesh(sc.lanyardGeo, lanyardMat);
-          lanyard.position.set(0, 0.56, 0.045);
-          const badge = new THREE.Mesh(sc.badgeGeo, sc.badgeMat);
-          badge.position.set(0, 0.36, 0.168);
-          rig.upperBody.add(lanyard, badge);
-
-          if (i % 2 === 0) {
-            const toteMat = sc.toteMats[personIdx % sc.toteMats.length];
-            const tote = new THREE.Mesh(sc.toteGeo, toteMat);
-            tote.position.set(-0.04, -0.32, 0.02);
-            const strap = new THREE.Mesh(sc.toteStrapGeo, toteMat);
-            strap.position.set(-0.04, -0.16, 0.02);
-            strap.rotation.y = Math.PI / 2;
-            rig.leftElbow.add(tote, strap);
-          }
-        }
-
-        if (hasDrum) {
-          const drumBody = new THREE.Mesh(sc.drumBodyGeo, sc.drumMat);
-          drumBody.position.set(0, 0.84, 0.34);
-          drumBody.rotation.x = 0.22;
-          const drumHead = new THREE.Mesh(sc.drumHeadGeo, sc.drumHeadMat);
-          drumHead.position.set(0, 1.02, 0.38);
-          drumHead.rotation.x = 0.22;
-          rig.group.add(drumBody, drumHead);
-        }
-
-        this.crowdGroup.add(rig.group);
-        this.crowd.push({
+        const agent: CrowdAgent = {
+          idx: i,
           seed,
           plateauStyle,
-          rig,
+          rig: null,
           baseX: px,
           baseY: py,
           baseZ: pz,
@@ -1713,16 +1828,21 @@ export class MontrealSoulManager {
           hasCup,
           hasDrum,
           waveTimer: 0,
-        });
+          lanyardSlot: personIdx,
+          hasTote: cluster.theme === 'conference' && i % 2 === 0,
+        };
+        if (hasDrum) {
+          this.ensureCrowdRig(agent);
+        }
+        this.crowd.push(agent);
         personIdx++;
       }
     }
   }
 
   /**
-   * Build seated lounging Montrealers on low dressed-limestone benches & ledges
-   * (modeled on the Cambridge reference screenshot — checking phones, leaning back,
-   * chatting, with companion dogs sitting happily beside them).
+   * Build seated lounging Montrealers on low dressed-limestone benches & ledges.
+   * Fallback primitive rigs are created lazily ONLY when MakeHuman cannot render them.
    */
   private buildSeatedLoungers(): void {
     let seq = 0;
@@ -1776,37 +1896,31 @@ export class MontrealSoulManager {
         const seed = seq * 19 + 101;
         const plateauStyle = spot.z < -1700;
         const hasPhone = poseVariant === 0;
-        const rig = this.humanLib.createHuman({
-          seed,
-          hasPhone,
-          hasCup,
-          allowCap: true,
-          plateauStyle,
-        });
-        this.humanLib.applySeatedPose(rig, poseVariant);
-        rig.group.position.set(px, baseY, pz);
-        rig.group.rotation.y = spot.rotY + ((i % 2 === 0 ? 1 : -1) * 0.12);
+        const rotY = spot.rotY + ((i % 2 === 0 ? 1 : -1) * 0.12);
 
         let dog: ProceduralDogHandle | null = null;
         if (spot.dogBreed && i === 0) {
           dog = this.proceduralDogs.createDogMesh(spot.dogBreed, seq);
-          dog.group.position.set(0.68, 0, 0.48);
-          dog.group.rotation.y = 0.25;
+          const dx = 0.68;
+          const dz = 0.48;
+          const dCos = Math.cos(rotY);
+          const dSin = Math.sin(rotY);
+          dog.group.position.set(px + dx * dCos + dz * dSin, baseY, pz - dx * dSin + dz * dCos);
+          dog.group.rotation.y = rotY + 0.25;
           this.proceduralDogs.animate(dog, 0, 0, true);
-          rig.group.add(dog.group);
+          this.seatedGroup.add(dog.group);
         }
 
-        this.seatedGroup.add(rig.group);
         this.seated.push({
           seed,
           plateauStyle,
           hasPhone,
-          rig,
+          rig: null,
           dog,
           baseX: px,
           baseY,
           baseZ: pz,
-          baseRotY: spot.rotY,
+          baseRotY: rotY,
           phase: seq * 1.17,
           poseVariant,
           hasCup,
@@ -1823,9 +1937,10 @@ export class MontrealSoulManager {
    */
   private buildParkDogs(): void {
     const spots: Array<{ x: number; z: number; breed: DogBreed; yOff: number; orbitR: number; seated: boolean }> = [
-      { x: -636, z: 96, breed: 'golden-retriever', yOff: 0.12, orbitR: 1.5, seated: false },
-      { x: -644, z: 92, breed: 'corgi', yOff: 0.12, orbitR: 1.1, seated: false },
-      { x: 1158, z: -308, breed: 'french-bulldog', yOff: 0.2, orbitR: 0, seated: true },
+      // McGill Lower Field dogs shifted (+40, -32) to match moved Roddick Gates
+      { x: -596, z: 64, breed: 'golden-retriever', yOff: 0.12, orbitR: 1.5, seated: false },
+      { x: -604, z: 60, breed: 'corgi', yOff: 0.12, orbitR: 1.1, seated: false },
+      { x: 1158, z: -308, breed: 'french-bulldog', yOff: Y_OFF_SIDEWALK, orbitR: 0, seated: true },
       { x: 1419, z: -360, breed: 'poodle', yOff: 0.14, orbitR: 1.2, seated: false },
       { x: 1484, z: -338, breed: 'shiba-inu', yOff: 1.25, orbitR: 0, seated: true },
       { x: 1270, z: 26, breed: 'border-collie', yOff: 0.14, orbitR: 1.6, seated: false },
@@ -1860,115 +1975,206 @@ export class MontrealSoulManager {
   }
 
   /**
+   * Expose live pedestrian gait & locomotion metrics for QA verification.
+   */
+  getPedestrianStats(): PedestrianStats {
+    const count = this.peds.length;
+    if (count === 0) {
+      return {
+        count: 0,
+        meanSpeed: 0,
+        meanCyclesPerMetre: 0,
+        maxFootSlip: 0,
+        meanDistanceTravelled: 0,
+      };
+    }
+    let speedSum = 0;
+    let cpmSum = 0;
+    let cpmCount = 0;
+    let maxSlip = 0;
+    let distSum = 0;
+
+    for (let i = 0; i < count; i++) {
+      const p = this.peds[i];
+      speedSum += p.actualSpeedMs;
+      distSum += p.distTravelled;
+      if (p.lastMoveDist > 1e-4 && p.lastCyclesPerMetre > 0) {
+        cpmSum += p.lastCyclesPerMetre;
+        cpmCount++;
+      }
+      if (p.lastFootSlip > maxSlip) maxSlip = p.lastFootSlip;
+    }
+
+    return {
+      count,
+      meanSpeed: speedSum / count,
+      meanCyclesPerMetre: cpmCount > 0 ? cpmSum / cpmCount : 0,
+      maxFootSlip: maxSlip,
+      meanDistanceTravelled: distSum / count,
+    };
+  }
+
+  private removePedestrianAt(index: number): void {
+    const p = this.peds[index];
+    if (p.rig) {
+      this.pedGroup.remove(p.rig.group);
+      p.rig = null;
+    }
+    if (p.dog) {
+      this.pedGroup.remove(p.dog.group);
+      p.dog = null;
+    }
+    if (p.leashMesh) {
+      this.pedGroup.remove(p.leashMesh);
+      p.leashMesh = null;
+    }
+    if (p.pairId === null) {
+      this.crowdSteering.removeAgent(p.steeringId);
+    }
+    this.peds.splice(index, 1);
+  }
+
+  private planNewPedestrianRoute(p: PedestrianAgent, startNodeId: number, avoidEdgeId?: number): void {
+    const route = this.sidewalkGraph.planRouteFromNode(startNodeId, {
+      minDistM: 150,
+      maxDistM: 400,
+      pois: this.shopPois,
+      avoidEdgeId,
+    });
+    if (route.length > 0) {
+      p.route = route;
+      p.routeIdx = 0;
+    } else {
+      p.route = [];
+      p.routeIdx = 0;
+    }
+  }
+
+  /**
    * Populate lively realistic Montreal pedestrians (~22% energetic joggers, ~30% walking
-   * diverse dog breeds on leashes!) concentrated along sidewalks within 8m–145m of the rider.
+   * diverse dog breeds on leashes!) routed across the real connected sidewalk graph.
+   * Fallback primitive rigs are created lazily ONLY when MakeHuman cannot render an agent.
    */
   syncPedestrians(roads: RoadSegmentIndex[], riderX: number, riderZ: number): void {
     const TARGET = 40;
     this.lastRoads = roads;
     if (roads.length === 0) return;
 
+    this.sidewalkGraph.rebuildIfNeeded(roads, (x, z) =>
+      isInOldPortWater(x, z, this.terrain.getHeight(x, z)),
+    );
+
     for (let i = this.peds.length - 1; i >= 0; i--) {
       const p = this.peds[i];
-      if (Math.hypot(p.rig.group.position.x - riderX, p.rig.group.position.z - riderZ) > 190) {
-        this.crowdSteering.removeAgent(p.id);
-        this.pedGroup.remove(p.rig.group);
-        this.peds.splice(i, 1);
+      if (Math.hypot(p.currX - riderX, p.currZ - riderZ) > 190) {
+        this.removePedestrianAt(i);
       }
     }
 
-    const nearbyRoads = roads.filter((r) => {
-      if (r.kind === 0 || r.kind >= 4) return false;
-      const mx = (r.x1 + r.x2) * 0.5;
-      const mz = (r.z1 + r.z2) * 0.5;
+    const nearbyEdges = this.sidewalkGraph.edges.filter((e) => {
+      const mx = (e.seg.x1 + e.seg.x2) * 0.5;
+      const mz = (e.seg.z1 + e.seg.z2) * 0.5;
       const d = Math.hypot(mx - riderX, mz - riderZ);
-      if (d < 8 || d > 145 || Math.hypot(r.x2 - r.x1, r.z2 - r.z1) <= 12) return false;
-      for (const f of [0, 0.25, 0.5, 0.75, 1]) {
-        const sx = r.x1 + (r.x2 - r.x1) * f;
-        const sz = r.z1 + (r.z2 - r.z1) * f;
-        if (isInOldPortWater(sx, sz, this.terrain.getHeight(sx, sz))) return false;
-      }
-      return true;
+      return d >= 8 && d <= 145 && e.length > 12;
     });
-    if (nearbyRoads.length === 0) return;
+    if (nearbyEdges.length === 0) return;
 
     let guard = 0;
     while (this.peds.length < TARGET && guard++ < 70) {
-      const seg = nearbyRoads[Math.floor(Math.random() * nearbyRoads.length)];
-      const dx = seg.x2 - seg.x1;
-      const dz = seg.z2 - seg.z1;
-      const len = Math.max(1, Math.hypot(dx, dz));
-      const segRightX = -dz / len;
-      const segRightZ = dx / len;
-      const segWidth = (seg as RoadSegmentIndex & { widthM?: number }).widthM ?? 9;
-      const sideOffset = segWidth * 0.5 + 1.5;
-      const tInit = Math.random();
-      const midX = seg.x1 + dx * tInit;
-      const midZ = seg.z1 + dz * tInit;
+      const edge = nearbyEdges[Math.floor(Math.random() * nearbyEdges.length)];
+      const seg = edge.seg;
+      const tInit = 0.1 + Math.random() * 0.8;
       let sideSign: 1 | -1 = Math.random() > 0.5 ? 1 : -1;
-      const cand1X = midX + segRightX * (sideOffset * sideSign);
-      const cand1Z = midZ + segRightZ * (sideOffset * sideSign);
-      if (isInOldPortWater(cand1X, cand1Z, this.terrain.getHeight(cand1X, cand1Z))) {
+      let pt1 = sampleSidewalkEdgePoint(edge, tInit, sideSign);
+      if (isInOldPortWater(pt1.x, pt1.z, this.terrain.getHeight(pt1.x, pt1.z))) {
         sideSign = (sideSign * -1) as 1 | -1;
-        const cand2X = midX + segRightX * (sideOffset * sideSign);
-        const cand2Z = midZ + segRightZ * (sideOffset * sideSign);
-        if (isInOldPortWater(cand2X, cand2Z, this.terrain.getHeight(cand2X, cand2Z))) continue;
+        pt1 = sampleSidewalkEdgePoint(edge, tInit, sideSign);
+        if (isInOldPortWater(pt1.x, pt1.z, this.terrain.getHeight(pt1.x, pt1.z))) continue;
       }
 
       const seq = this.pedSpawnSeq++;
       const seed = seq * 13 + Math.floor(Math.abs(seg.x1 + seg.z1));
       const isPlateau = seg.z1 < -1700 || seg.z2 < -1700;
-      const isJogging = seq % 9 === 1 || seq % 9 === 5; // ~22% energetic joggers!
-      const canPair = !isJogging && this.peds.length + 2 <= TARGET && seq % 20 < 7; // ~35% of non-jogging walkers walk in friendly pairs!
-      const hasDog = !isJogging && !canPair && seq % 10 < 3; // ~30% walking diverse breeds on leashes!
+      const isJogging = seq % 9 === 1 || seq % 9 === 5; // ~22% energetic joggers
+      const canPair = !isJogging && this.peds.length + 2 <= TARGET && seq % 20 < 7; // ~35% friendly pairs
+      const hasDog = !isJogging && !canPair && seq % 10 < 3; // ~30% walking dogs on leashes
       const hasCup = !isJogging && !hasDog && seq % 3 === 0;
       const includeCrossbodyBag = !isJogging && !hasCup && seq % 3 === 1;
+      const includeScarf = !isJogging && seq % 4 !== 2;
       const sharedDir: 1 | -1 = Math.random() > 0.5 ? 1 : -1;
       const sharedSpeedMs = isJogging ? 2.6 + Math.random() * 0.7 : 1.15 + Math.random() * 0.45;
-      const baseWalkPhase = Math.random() * Math.PI * 2;
+      const baseWalkPhase = Math.random(); // normalized [0, 1)
       const sharedChatPhase = Math.random() * Math.PI * 2;
+      const initYaw = Math.atan2(edge.dirX * sharedDir, edge.dirZ * sharedDir);
+      const initY = this.sampleDeckY(pt1.x, pt1.z, Y_OFF_SIDEWALK);
 
-      const pairOuterX = midX + segRightX * ((sideOffset + 0.68) * sideSign);
-      const pairOuterZ = midZ + segRightZ * ((sideOffset + 0.68) * sideSign);
+      const pairOuterPt = sampleSidewalkEdgePoint(edge, tInit, sideSign, 0.68);
       const spawnAsPair =
-        canPair && !isInOldPortWater(pairOuterX, pairOuterZ, this.terrain.getHeight(pairOuterX, pairOuterZ));
+        canPair &&
+        !isInOldPortWater(pairOuterPt.x, pairOuterPt.z, this.terrain.getHeight(pairOuterPt.x, pairOuterPt.z));
       const pairId = spawnAsPair ? this.pairSeq++ : null;
-
-      const rig = this.humanLib.createHuman({
-        seed,
-        forceAthleisure: isJogging,
-        includeScarf: !isJogging && seq % 4 !== 2,
-        includeCrossbodyBag,
-        hasCup,
-        allowCap: true,
-        plateauStyle: isPlateau,
-      });
+      const steeringId = pairId !== null ? `pair-${pairId}` : `ped-${seq}`;
 
       let dog: ProceduralDogHandle | null = null;
+      let leashMesh: THREE.Mesh | null = null;
+      let dogX = pt1.x;
+      let dogZ = pt1.z;
+      let dogY = initY;
       if (hasDog) {
         const breed = DOG_BREEDS[seq % DOG_BREEDS.length];
         dog = this.proceduralDogs.createDogMesh(breed, seq);
-        dog.group.position.set(0.56, 0, 0.58);
-        rig.group.add(dog.group);
-        // Attach slender leather leash from owner's right hand to dog's collar
-        this.proceduralDogs.attachLeash(rig.group, dog, new THREE.Vector3(0.22, 0.88, 0.24));
+        const fwdX = edge.dirX * sharedDir;
+        const fwdZ = edge.dirZ * sharedDir;
+        const rightX = -fwdZ;
+        const rightZ = fwdX;
+        // Place dog ~1.2 m behind/beside owner in world space (spring follower).
+        dogX = pt1.x - fwdX * 0.92 + rightX * 0.65;
+        dogZ = pt1.z - fwdZ * 0.92 + rightZ * 0.65;
+        dogY = this.sampleDeckY(dogX, dogZ, Y_OFF_SIDEWALK);
+        dog.group.position.set(dogX, dogY, dogZ);
+        dog.group.rotation.y = initYaw;
+        this.pedGroup.add(dog.group);
+        leashMesh = this.proceduralDogs.fallbackLib.createDynamicLeash(this.pedGroup, dog.rig);
+        dog.leashMesh = leashMesh;
       }
 
-      this.pedGroup.add(rig.group);
+      const endNodeId = sharedDir === 1 ? edge.toNode : edge.fromNode;
+      const initialRoute = this.sidewalkGraph.planRouteFromNode(endNodeId, {
+        minDistM: 150,
+        maxDistM: 400,
+        pois: this.shopPois,
+        avoidEdgeId: edge.id,
+      });
 
       this.peds.push({
         id: `ped-${seq}`,
+        steeringId,
         seed,
         plateauStyle: isPlateau,
         hasCup,
-        rig,
+        includeScarf,
+        includeCrossbodyBag,
+        rig: null,
         dog,
+        leashMesh,
+        dogX,
+        dogZ,
+        dogY,
+        dogYaw: initYaw,
+        dogVelX: 0,
+        dogVelZ: 0,
         dogPhase: Math.random() * Math.PI * 2,
         isJogging,
         seg,
+        edge,
+        route: initialRoute,
+        routeIdx: 0,
+        state: 'walking',
+        idleTimer: 0,
         t: tInit,
         dir: sharedDir,
         speedMs: sharedSpeedMs,
+        actualSpeedMs: sharedSpeedMs,
         sideSign,
         sidestep: 0,
         walkPhase: baseWalkPhase,
@@ -1979,39 +2185,66 @@ export class MontrealSoulManager {
         pairRole: 0,
         pairLateralOffset: 0,
         chatPhase: sharedChatPhase,
-        currX: cand1X,
-        currZ: cand1Z,
+        currX: pt1.x,
+        currZ: pt1.z,
+        currY: initY,
+        yaw: initYaw,
+        velX: edge.dirX * sharedDir * sharedSpeedMs,
+        velZ: edge.dirZ * sharedDir * sharedSpeedMs,
+        distTravelled: 0,
+        cyclesAccum: 0,
+        lastFootSlip: 0,
+        lastMoveDist: 0,
+        lastCyclesPerMetre: 0,
+        crossT: 0,
+        crossLen: 1,
+        crossFromX: pt1.x,
+        crossFromZ: pt1.z,
+        crossToX: pt1.x,
+        crossToZ: pt1.z,
+        crossNextEdge: null,
+        crossNextDir: sharedDir,
+        crossNextSide: sideSign,
+        crossWaiting: false,
       });
 
       if (spawnAsPair) {
         const seq2 = this.pedSpawnSeq++;
         const seed2 = seq2 * 13 + 7 + Math.floor(Math.abs(seg.x2 + seg.z2));
         const hasCup2 = seq2 % 3 === 0;
-        const rig2 = this.humanLib.createHuman({
-          seed: seed2,
-          includeScarf: seq2 % 4 !== 1,
-          includeCrossbodyBag: !hasCup2 && seq2 % 2 === 0,
-          hasCup: hasCup2,
-          allowCap: true,
-          plateauStyle: isPlateau,
-        });
-        this.pedGroup.add(rig2.group);
+        const initY2 = this.sampleDeckY(pairOuterPt.x, pairOuterPt.z, Y_OFF_SIDEWALK);
         this.peds.push({
           id: `ped-${seq2}`,
+          steeringId, // Shared steering agent ID so partners are never pushed apart!
           seed: seed2,
           plateauStyle: isPlateau,
           hasCup: hasCup2,
-          rig: rig2,
+          includeScarf: seq2 % 4 !== 1,
+          includeCrossbodyBag: !hasCup2 && seq2 % 2 === 0,
+          rig: null,
           dog: null,
+          leashMesh: null,
+          dogX: pairOuterPt.x,
+          dogZ: pairOuterPt.z,
+          dogY: initY2,
+          dogYaw: initYaw,
+          dogVelX: 0,
+          dogVelZ: 0,
           dogPhase: 0,
           isJogging: false,
           seg,
+          edge,
+          route: initialRoute,
+          routeIdx: 0,
+          state: 'walking',
+          idleTimer: 0,
           t: tInit,
           dir: sharedDir,
           speedMs: sharedSpeedMs,
+          actualSpeedMs: sharedSpeedMs,
           sideSign,
           sidestep: 0,
-          walkPhase: baseWalkPhase + 0.65 + Math.random() * 0.65,
+          walkPhase: (baseWalkPhase + 0.35 + Math.random() * 0.3) % 1,
           breathPhase: Math.random() * Math.PI * 2,
           waveTimer: 0,
           cooldownUntil: 0,
@@ -2019,8 +2252,27 @@ export class MontrealSoulManager {
           pairRole: 1,
           pairLateralOffset: 0.68,
           chatPhase: sharedChatPhase + 0.9,
-          currX: pairOuterX,
-          currZ: pairOuterZ,
+          currX: pairOuterPt.x,
+          currZ: pairOuterPt.z,
+          currY: initY2,
+          yaw: initYaw,
+          velX: edge.dirX * sharedDir * sharedSpeedMs,
+          velZ: edge.dirZ * sharedDir * sharedSpeedMs,
+          distTravelled: 0,
+          cyclesAccum: 0,
+          lastFootSlip: 0,
+          lastMoveDist: 0,
+          lastCyclesPerMetre: 0,
+          crossT: 0,
+          crossLen: 1,
+          crossFromX: pairOuterPt.x,
+          crossFromZ: pairOuterPt.z,
+          crossToX: pairOuterPt.x,
+          crossToZ: pairOuterPt.z,
+          crossNextEdge: null,
+          crossNextDir: sharedDir,
+          crossNextSide: sideSign,
+          crossWaiting: false,
         });
       }
     }
@@ -2034,7 +2286,7 @@ export class MontrealSoulManager {
     let nearest: PedestrianAgent | null = null;
     let bestD = 36;
     for (const p of this.peds) {
-      const d = Math.hypot(p.rig.group.position.x - riderX, p.rig.group.position.z - riderZ);
+      const d = Math.hypot(p.currX - riderX, p.currZ - riderZ);
       if (d < bestD) {
         bestD = d;
         nearest = p;
@@ -2109,7 +2361,10 @@ export class MontrealSoulManager {
     for (let i = this.crossers.length - 1; i >= 0; i--) {
       const c = this.crossers[i];
       if (Math.hypot(c.currX - riderX, c.currZ - riderZ) > 180) {
-        this.crosserGroup.remove(c.rig.group);
+        if (c.rig) {
+          this.crosserGroup.remove(c.rig.group);
+          c.rig = null;
+        }
         this.crossers.splice(i, 1);
       }
     }
@@ -2133,37 +2388,27 @@ export class MontrealSoulManager {
       if (isInOldPortWater(mx, mz, this.terrain.getHeight(mx, mz))) continue;
       const plateauStyle = mz < -1700;
       const hasCup = seq % 4 === 1;
-      const rig = this.humanLib.createHuman({
-        seed,
-        includeScarf: seq % 3 !== 0,
-        hasCup,
-        allowCap: true,
-        plateauStyle,
-      });
+      const includeScarf = seq % 3 !== 0;
       const dir: 1 | -1 = seq % 2 === 0 ? 1 : -1;
       const startT = dir === 1 ? -0.14 : 1.14;
       const startX = cw.x1 + (cw.x2 - cw.x1) * startT;
       const startZ = cw.z1 + (cw.z2 - cw.z1) * startT;
-      const rawY = this.terrain.getHeight(startX, startZ);
-      const startY =
-        (isOnOldPortQuayDeck(startX, startZ) ? Math.max(rawY, OLD_PORT_QUAY_Y) : rawY) + 0.14;
+      const startY = this.sampleDeckY(startX, startZ, Y_OFF_SIDEWALK);
       const yaw = Math.atan2((cw.x2 - cw.x1) * dir, (cw.z2 - cw.z1) * dir);
-      rig.group.position.set(startX, startY, startZ);
-      rig.group.rotation.y = yaw;
-      this.crosserGroup.add(rig.group);
 
       this.crossers.push({
         id: `crosser-${seq}`,
         seed,
         plateauStyle,
         hasCup,
-        rig,
+        includeScarf,
+        rig: null,
         crosswalk: cw,
         t: startT,
         dir,
         state: 'approach',
         speedMs: 1.32 + (seq % 5) * 0.08,
-        walkPhase: (seq * 1.13) % (Math.PI * 2),
+        walkPhase: (seq * 0.23) % 1,
         lookPhase: (seq * 2.07) % (Math.PI * 2),
         waitDwell: 0,
         currX: startX,
@@ -2239,18 +2484,27 @@ export class MontrealSoulManager {
       this.makeHumanCrowd.beginFrame();
     }
 
-    // 1. Update Yuka steering anchors for sidewalk walkers & playful park dogs.
+    // 1. Update local separation steering anchors (pair partners share ONE agent ID!).
     this.steeringSyncBuf.length = 0;
+    this.pairSteeringSet.clear();
+    this.pairLeaderMap.clear();
     for (let i = 0; i < this.peds.length; i++) {
       const p = this.peds[i];
+      if (p.pairId !== null && p.pairRole === 0) {
+        this.pairLeaderMap.set(p.pairId, p);
+      }
       if (!Number.isFinite(p.currX) || !Number.isFinite(p.currZ)) continue;
+      if (p.pairId !== null) {
+        if (this.pairSteeringSet.has(p.steeringId)) continue;
+        this.pairSteeringSet.add(p.steeringId);
+      }
       this.steeringSyncBuf.push({
-        id: p.id,
+        id: p.steeringId,
         x: p.currX,
         z: p.currZ,
         kind: 'pedestrian',
-        radius: p.pairId !== null ? 0.72 : 1.1,
-        maxOffset: p.pairId !== null ? 0.45 : 0.9,
+        radius: p.pairId !== null ? 0.95 : 0.85,
+        maxOffset: 0.4,
         maxSpeed: p.isJogging ? 1.8 : 1.25,
       });
     }
@@ -2263,10 +2517,10 @@ export class MontrealSoulManager {
         x: pd.centerX + Math.cos(ang) * pd.orbitR,
         z: pd.centerZ + Math.sin(ang) * pd.orbitR,
         kind: 'dog',
-        radius: 0.9,
-        maxOffset: 1.15,
+        radius: 0.85,
+        maxOffset: 1.0,
         maxSpeed: 1.6,
-        wanderWeight: 0.22,
+        wanderWeight: 0.2,
       });
     }
     this.crowdSteering.sync(this.steeringSyncBuf);
@@ -2277,181 +2531,536 @@ export class MontrealSoulManager {
     const crowdRefX = lx;
     const crowdRefZ = lz;
 
-    for (const p of this.peds) {
-      const dx = p.seg.x2 - p.seg.x1;
-      const dz = p.seg.z2 - p.seg.z1;
-      const len = Math.max(1, Math.hypot(dx, dz));
-      p.t += (p.dir * p.speedMs * dt) / len;
-      if (p.t > 0.96) {
-        p.t = 0.96;
-        p.dir = -1;
-      } else if (p.t < 0.04) {
-        p.t = 0.04;
-        p.dir = 1;
-      }
+    // 1b. Sidewalk-graph waypoint walkers with smooth cornering, velocity yaw & speed-locked gait.
+    const safeDt = Math.max(0, Math.min(0.1, dt));
+    const velAlpha = Math.min(1, safeDt * 7.5);
+    const activeWalkSignal = isWalkGreen;
 
-      // Direction-independent segment perpendicular so reversing p.dir never teleports across the street
-      const segRightX = -dz / len;
-      const segRightZ = dx / len;
-      const fwdX = (dx / len) * p.dir;
-      const fwdZ = (dz / len) * p.dir;
-      const targetStep = p.waveTimer > 0 ? 1.15 : 0;
-      p.sidestep += (targetStep - p.sidestep) * Math.min(1, dt * 6);
-      const segWidth = (p.seg as RoadSegmentIndex & { widthM?: number }).widthM ?? 9;
-      const laneClear = p.seg.kind === 4 ? 0.8 : 0;
-      const sideOffset = segWidth * 0.5 + 1.5 + laneClear + p.pairLateralOffset + p.sidestep;
-      const anchorX = p.seg.x1 + dx * p.t + segRightX * (sideOffset * p.sideSign);
-      const anchorZ = p.seg.z1 + dz * p.t + segRightZ * (sideOffset * p.sideSign);
-      p.currX = anchorX;
-      p.currZ = anchorZ;
+    // Update solo walkers and pair leaders first; pair followers lock seamlessly beside their leader.
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < this.peds.length; i++) {
+        const p = this.peds[i];
+        const isFollower = p.pairId !== null && p.pairRole === 1 && this.pairLeaderMap.has(p.pairId);
+        if ((pass === 0 && isFollower) || (pass === 1 && !isFollower)) continue;
 
-      const steer = this.crowdSteering.getOffset(p.id);
-      let px = anchorX + steer.dx;
-      let pz = anchorZ + steer.dz;
-      let rawGroundY = this.terrain.getHeight(px, pz);
-      if (isInOldPortWater(px, pz, rawGroundY)) {
-        px = anchorX;
-        pz = anchorZ;
-        rawGroundY = this.terrain.getHeight(px, pz);
-        if (isInOldPortWater(px, pz, rawGroundY)) {
-          p.sideSign *= -1;
-          px = p.seg.x1 + dx * p.t + segRightX * (sideOffset * p.sideSign);
-          pz = p.seg.z1 + dz * p.t + segRightZ * (sideOffset * p.sideSign);
-          rawGroundY = this.terrain.getHeight(px, pz);
-          if (isInOldPortWater(px, pz, rawGroundY)) {
-            p.rig.group.visible = false;
-            p.dir *= -1;
+        const prevX = p.currX;
+        const prevZ = p.currZ;
+        let anchorX = prevX;
+        let anchorZ = prevZ;
+        let yOffset = Y_OFF_SIDEWALK;
+        let targetSpeedMs = 0;
+
+        if (isFollower) {
+          const leader = this.pairLeaderMap.get(p.pairId!)!;
+          p.edge = leader.edge;
+          p.seg = leader.seg;
+          p.t = leader.t;
+          p.dir = leader.dir;
+          p.sideSign = leader.sideSign;
+          p.state = leader.state;
+          p.idleTimer = leader.idleTimer;
+          p.crossT = leader.crossT;
+          p.crossWaiting = leader.crossWaiting;
+
+          const lFwdX = Math.sin(leader.yaw);
+          const lFwdZ = Math.cos(leader.yaw);
+          const lRightX = -lFwdZ;
+          const lRightZ = lFwdX;
+          anchorX = leader.currX + lRightX * (p.pairLateralOffset * p.sideSign);
+          anchorZ = leader.currZ + lRightZ * (p.pairLateralOffset * p.sideSign);
+          // Match leader's curb/crosswalk height offset cleanly.
+          yOffset = leader.state === 'crossing' ? blendCurbOffset(Math.abs(leader.crossT - 0.5) * 2) : Y_OFF_SIDEWALK;
+          targetSpeedMs = leader.actualSpeedMs;
+        } else {
+          // Ensure edge handle stays valid.
+          if (!p.edge) {
+            p.edge = this.sidewalkGraph.findEdgeForSegment(p.seg);
+          }
+
+          const targetStep = p.waveTimer > 0 ? 0.55 : 0;
+          p.sidestep += (targetStep - p.sidestep) * Math.min(1, safeDt * 6);
+
+          if (p.state === 'idle') {
+            p.idleTimer -= safeDt;
+            targetSpeedMs = 0;
+            if (p.idleTimer <= 0 && p.edge) {
+              const curNodeId = p.dir === 1 ? p.edge.toNode : p.edge.fromNode;
+              this.planNewPedestrianRoute(p, curNodeId, p.edge.id);
+              if (p.route.length > 0) {
+                const next = p.route[0];
+                p.routeIdx = 1;
+                p.edge = next.edge;
+                p.seg = next.edge.seg;
+                p.dir = next.dir;
+                p.t = next.dir === 1 ? 0.02 : 0.98;
+                p.state = 'walking';
+              } else {
+                // True dead end — reverse cleanly.
+                p.dir = (p.dir * -1) as 1 | -1;
+                p.state = 'walking';
+              }
+            }
+            if (p.edge) {
+              const pt = sampleSidewalkEdgePoint(p.edge, p.t, p.sideSign, p.sidestep);
+              anchorX = pt.x;
+              anchorZ = pt.z;
+            }
+          } else if (p.state === 'crossing') {
+            const cwMidX = (p.crossFromX + p.crossToX) * 0.5;
+            const cwMidZ = (p.crossFromZ + p.crossToZ) * 0.5;
+            const cwDx = p.crossToX - p.crossFromX;
+            const cwDz = p.crossToZ - p.crossFromZ;
+            const cwDirX = cwDx / Math.max(0.1, p.crossLen);
+            const cwDirZ = cwDz / Math.max(0.1, p.crossLen);
+            const green = activeWalkSignal
+              ? activeWalkSignal(cwMidX, cwMidZ, cwDirX, cwDirZ)
+              : true;
+
+            if (p.crossT <= 0.01 && !green) {
+              p.crossWaiting = true;
+              targetSpeedMs = 0;
+            } else {
+              p.crossWaiting = false;
+              targetSpeedMs = green ? p.speedMs : p.speedMs * 1.22;
+              p.crossT += (targetSpeedMs * safeDt) / Math.max(1, p.crossLen);
+              if (p.crossT >= 1) {
+                p.crossT = 1;
+                if (p.crossNextEdge) {
+                  p.edge = p.crossNextEdge;
+                  p.seg = p.crossNextEdge.seg;
+                  p.dir = p.crossNextDir;
+                  p.sideSign = p.crossNextSide;
+                  p.t = p.dir === 1 ? 0.02 : 0.98;
+                }
+                p.state = 'walking';
+                p.crossWaiting = false;
+              }
+            }
+
+            const u = Math.max(0, Math.min(1, p.crossT));
+            anchorX = p.crossFromX + cwDx * u;
+            anchorZ = p.crossFromZ + cwDz * u;
+            // Smooth curb blend: 0..0.15 and 0.85..1.0 transition between sidewalk (0.20) and crosswalk (0.155).
+            const curbDist = Math.min(u, 1 - u);
+            yOffset = curbDist >= 0.15 ? Y_OFF_CROSSWALK : blendCurbOffset(1 - curbDist / 0.15);
+          } else if (p.edge) {
+            const e = p.edge;
+            const fwdX = e.dirX * p.dir;
+            const fwdZ = e.dirZ * p.dir;
+            const distToEndM = (p.dir === 1 ? 1 - p.t : p.t) * e.length;
+            const nextStep = p.routeIdx < p.route.length ? p.route[p.routeIdx] : null;
+            targetSpeedMs = cornerAdjustedSpeed(
+              p.speedMs,
+              distToEndM,
+              nextStep?.edge ?? null,
+              nextStep?.dir ?? p.dir,
+              fwdX,
+              fwdZ,
+            );
+
+            p.t += (p.dir * targetSpeedMs * safeDt) / Math.max(1, e.length);
+
+            // Check if nearing the intersection end of this edge.
+            const cornerZone = Math.min(0.38, 3.2 / Math.max(1, e.length));
+            const atEnd = (p.dir === 1 && p.t >= 1) || (p.dir === -1 && p.t <= 0);
+            const inCorner =
+              !atEnd &&
+              nextStep !== null &&
+              ((p.dir === 1 && p.t >= 1 - cornerZone) || (p.dir === -1 && p.t <= cornerZone));
+
+            if (atEnd) {
+              const arrivedNodeId = p.dir === 1 ? e.toNode : e.fromNode;
+              let next: SidewalkRouteStep | null = null;
+              if (p.routeIdx < p.route.length) {
+                next = p.route[p.routeIdx++];
+              } else {
+                // Arrived at 150-400 m destination -> pause idle 5-20 s, then pick new route!
+                const node = this.sidewalkGraph.nodes[arrivedNodeId];
+                if (node && node.edges.length > 1) {
+                  p.t = p.dir === 1 ? 0.98 : 0.02;
+                  p.state = 'idle';
+                  p.idleTimer = 5 + Math.random() * 15;
+                  targetSpeedMs = 0;
+                } else {
+                  next = this.sidewalkGraph.pickContinuationEdge(arrivedNodeId, e, fwdX, fwdZ);
+                }
+              }
+
+              if (p.state === 'walking') {
+                if (!next) {
+                  // True dead end fallback — reverse back on same edge.
+                  p.t = p.dir === 1 ? 0.98 : 0.02;
+                  p.dir = (p.dir * -1) as 1 | -1;
+                } else if (next.edge.id === e.id) {
+                  // Dead end reversal returned by graph.
+                  p.t = p.dir === 1 ? 0.98 : 0.02;
+                  p.dir = next.dir;
+                } else {
+                  // Check whether continuing onto next.edge requires crossing the street.
+                  const nfx = next.edge.dirX * next.dir;
+                  const nfz = next.edge.dirZ * next.dir;
+                  const dot = fwdX * nfx + fwdZ * nfz;
+                  const fromPt = sampleSidewalkEdgePoint(e, p.dir === 1 ? 0.98 : 0.02, p.sideSign, p.sidestep);
+                  const toSame = sampleSidewalkEdgePoint(next.edge, next.dir === 1 ? 0.02 : 0.98, p.sideSign, p.sidestep);
+                  const toFlip = sampleSidewalkEdgePoint(next.edge, next.dir === 1 ? 0.02 : 0.98, (p.sideSign * -1) as 1 | -1, p.sidestep);
+                  const dSame = Math.hypot(toSame.x - fromPt.x, toSame.z - fromPt.z);
+                  const dFlip = Math.hypot(toFlip.x - fromPt.x, toFlip.z - fromPt.z);
+                  const bestSide: 1 | -1 = dSame <= dFlip ? p.sideSign : ((p.sideSign * -1) as 1 | -1);
+                  const targetPt = bestSide === p.sideSign ? toSame : toFlip;
+                  const jumpDist = Math.min(dSame, dFlip);
+
+                  if (jumpDist > 5.5 && dot > -0.3) {
+                    // Cross the road cleanly at this intersection!
+                    p.state = 'crossing';
+                    p.crossT = 0;
+                    p.crossLen = jumpDist;
+                    p.crossFromX = fromPt.x;
+                    p.crossFromZ = fromPt.z;
+                    p.crossToX = targetPt.x;
+                    p.crossToZ = targetPt.z;
+                    p.crossNextEdge = next.edge;
+                    p.crossNextDir = next.dir;
+                    p.crossNextSide = bestSide;
+                    p.crossWaiting = false;
+                  } else {
+                    p.edge = next.edge;
+                    p.seg = next.edge.seg;
+                    p.dir = next.dir;
+                    p.sideSign = bestSide;
+                    p.t = next.dir === 1 ? 0.02 : 0.98;
+                  }
+                }
+              }
+            }
+
+            if (p.state === 'walking' && p.edge) {
+              if (inCorner && nextStep) {
+                const arcU =
+                  p.dir === 1
+                    ? (p.t - (1 - cornerZone)) / cornerZone
+                    : (cornerZone - p.t) / cornerZone;
+                const arcPt = evaluateCornerArc(
+                  p.edge,
+                  p.dir,
+                  nextStep.edge,
+                  nextStep.dir,
+                  p.sideSign,
+                  p.sideSign,
+                  arcU * 0.5,
+                  p.sidestep,
+                );
+                anchorX = arcPt.x;
+                anchorZ = arcPt.z;
+              } else {
+                const pt = sampleSidewalkEdgePoint(p.edge, p.t, p.sideSign, p.sidestep);
+                anchorX = pt.x;
+                anchorZ = pt.z;
+              }
+            } else if (p.state === 'idle' && p.edge) {
+              const pt = sampleSidewalkEdgePoint(p.edge, p.t, p.sideSign, p.sidestep);
+              anchorX = pt.x;
+              anchorZ = pt.z;
+            }
+          } else {
+            // Fallback single-segment advance if graph hasn't indexed this road yet.
+            const dx = p.seg.x2 - p.seg.x1;
+            const dz = p.seg.z2 - p.seg.z1;
+            const len = Math.max(1, Math.hypot(dx, dz));
+            p.t += (p.dir * p.speedMs * safeDt) / len;
+            if (p.t > 0.96) { p.t = 0.96; p.dir = -1; }
+            else if (p.t < 0.04) { p.t = 0.04; p.dir = 1; }
+            const segRightX = -dz / len;
+            const segRightZ = dx / len;
+            const segWidth = (p.seg as RoadSegmentIndex & { widthM?: number }).widthM ?? 9;
+            const sideOffset = segWidth * 0.5 + 1.5 + p.pairLateralOffset + p.sidestep;
+            anchorX = p.seg.x1 + dx * p.t + segRightX * (sideOffset * p.sideSign);
+            anchorZ = p.seg.z1 + dz * p.t + segRightZ * (sideOffset * p.sideSign);
+            targetSpeedMs = p.speedMs;
+          }
+        }
+
+        // Apply bounded shared local separation offset (<= 0.4 m for pedestrians).
+        const steer = isFollower ? { dx: 0, dz: 0 } : this.crowdSteering.getOffset(p.steeringId);
+        let px = anchorX + steer.dx;
+        let pz = anchorZ + steer.dz;
+        if (isInOldPortWater(px, pz, this.terrain.getHeight(px, pz))) {
+          px = anchorX;
+          pz = anchorZ;
+          if (isInOldPortWater(px, pz, this.terrain.getHeight(px, pz))) {
+            p.sideSign = (p.sideSign * -1) as 1 | -1;
+            p.dir = (p.dir * -1) as 1 | -1;
+            if (p.rig) p.rig.group.visible = false;
             continue;
           }
         }
-      }
-      const py =
-        (isOnOldPortQuayDeck(px, pz) ? Math.max(rawGroundY, OLD_PORT_QUAY_Y) : rawGroundY) + 0.14;
+        const py = this.sampleDeckY(px, pz, yOffset);
 
-      p.walkPhase += p.speedMs * dt * (p.isJogging ? 3.5 : 3.2);
-      p.rig.group.position.set(px, py, pz);
+        // Actual ground displacement and smoothed velocity (includes separation offset!).
+        const moveDx = px - prevX;
+        const moveDz = pz - prevZ;
+        const stepDist = safeDt > 0 ? Math.hypot(moveDx, moveDz) : 0;
+        const instSpeed = safeDt > 1e-4 ? stepDist / safeDt : 0;
+        // Clamp extreme teleport spikes on first frame/re-sync.
+        const clampedStepDist = stepDist > p.speedMs * safeDt * 3.5 + 0.2 ? targetSpeedMs * safeDt : stepDist;
+        const clampedInstVx = safeDt > 1e-4 && stepDist === clampedStepDist ? moveDx / safeDt : Math.sin(p.yaw) * targetSpeedMs;
+        const clampedInstVz = safeDt > 1e-4 && stepDist === clampedStepDist ? moveDz / safeDt : Math.cos(p.yaw) * targetSpeedMs;
 
-      const distToRider = Math.hypot(px - riderX, pz - riderZ);
-      const waving = p.waveTimer > 0;
-      let yaw: number;
-      let lookYaw: number;
-      let nod: number;
+        p.velX += (clampedInstVx - p.velX) * velAlpha;
+        p.velZ += (clampedInstVz - p.velZ) * velAlpha;
+        const smoothSpeed = Math.hypot(p.velX, p.velZ);
+        p.actualSpeedMs = targetSpeedMs > 0.05 ? Math.min(p.speedMs * 1.35, Math.max(instSpeed * 0.5 + smoothSpeed * 0.5, 0)) : smoothSpeed;
 
-      if (waving) {
-        p.waveTimer = Math.max(0, p.waveTimer - dt);
-        yaw = Math.atan2(riderX - px, riderZ - pz);
-        lookYaw = Math.sin(now * 0.008) * 0.1;
-        nod = -0.05;
-      } else if (p.pairId !== null) {
-        yaw = Math.atan2(fwdX, fwdZ);
-        const towardPartnerSign = p.pairRole === 0 ? -p.sideSign * p.dir : p.sideSign * p.dir;
-        const chatWave = Math.sin(t * 0.85 + p.chatPhase);
-        const chatEnvelope = Math.max(0, chatWave);
-        lookYaw =
-          towardPartnerSign * chatEnvelope * 0.42 + Math.sin(t * 1.4 + p.breathPhase) * 0.06;
-        nod = Math.sin(p.walkPhase * 2) * 0.025 + chatEnvelope * 0.03;
-      } else {
-        yaw = Math.atan2(fwdX, fwdZ);
-        lookYaw = Math.sin(t * 0.9 + p.breathPhase) * 0.12;
-        nod = Math.sin(p.walkPhase * 2) * 0.025;
-      }
-      p.rig.group.rotation.y = yaw;
+        // Speed-locked normalized [0, 1) stride phase matching MakeHuman `stride(v)`.
+        if (clampedStepDist > 1e-5 && (targetSpeedMs > 0.05 || smoothSpeed > 0.08)) {
+          const effSpeed = Math.max(0.15, Math.min(4.0, p.actualSpeedMs || targetSpeedMs));
+          const strideLen = stride(effSpeed);
+          const dPhase = clampedStepDist / strideLen;
+          p.walkPhase = (p.walkPhase + dPhase) % 1;
+          p.distTravelled += clampedStepDist;
+          p.cyclesAccum += dPhase;
+          p.lastMoveDist = clampedStepDist;
+          p.lastCyclesPerMetre = dPhase / clampedStepDist;
+          p.lastFootSlip = Math.abs(clampedStepDist - dPhase * strideLen);
+        } else {
+          p.lastMoveDist = 0;
+          p.lastFootSlip = 0;
+        }
 
-      let submitted = false;
-      if (useMakeHuman && distToRider <= 145) {
-        const spec: CrowdPersonSpec = {
-          x: px,
-          y: py,
-          z: pz,
-          yaw,
-          seed: p.seed,
-          walkPhase: p.walkPhase,
-          speedMs: p.speedMs,
-          sitting: false,
-          waving,
-          hasCup: p.hasCup,
-          plateauStyle: p.plateauStyle,
-          lookYaw,
-          nod,
-        };
-        submitted = this.makeHumanCrowd.submitPerson(spec);
-      }
+        p.currX = px;
+        p.currZ = pz;
+        p.currY = py;
 
-      setHumanRigVisible(p.rig, p.dog, !submitted);
-
-      if (!submitted) {
-        const showTuque = isSnowing || p.rig.alwaysTuque;
-        p.rig.tuque.visible = showTuque;
-        if (p.rig.cap) p.rig.cap.visible = !showTuque;
-        if (p.rig.hairHidesUnderHat) p.rig.hair.visible = !showTuque && !p.rig.cap;
-
-        this.humanLib.applyGaitPose(p.rig, p.walkPhase, p.isJogging, {
-          waving,
-          realMontreal: this.realMontreal,
-          hasLeashHand: Boolean(p.dog),
-          timeMs: now,
-        });
+        const distToRider = Math.hypot(px - riderX, pz - riderZ);
+        const waving = p.waveTimer > 0;
+        let desiredYaw = p.yaw;
+        let lookYaw: number;
+        let nod: number;
 
         if (waving) {
-          p.rig.upperBody.rotation.y = 0;
-          p.rig.headGroup.rotation.y = lookYaw;
-          p.rig.headGroup.rotation.x = nod;
+          p.waveTimer = Math.max(0, p.waveTimer - safeDt);
+          desiredYaw = Math.atan2(riderX - px, riderZ - pz);
+          lookYaw = Math.sin(now * 0.008) * 0.1;
+          nod = -0.05;
+        } else if (p.crossWaiting) {
+          lookYaw = Math.sin(t * 1.45 + p.breathPhase) * 0.58;
+          nod = 0;
         } else if (p.pairId !== null) {
+          if (smoothSpeed > 0.08) desiredYaw = Math.atan2(p.velX, p.velZ);
+          const towardPartnerSign = p.pairRole === 0 ? -p.sideSign * p.dir : p.sideSign * p.dir;
           const chatWave = Math.sin(t * 0.85 + p.chatPhase);
           const chatEnvelope = Math.max(0, chatWave);
-          p.rig.headGroup.rotation.y = lookYaw;
-          p.rig.headGroup.rotation.x = nod;
-          if (!p.dog && chatEnvelope > 0.35) {
-            const gesture = Math.sin(t * 3.8 + p.chatPhase) * 0.18 * chatEnvelope;
-            p.rig.rightShoulder.rotation.x = -0.32 + gesture;
-            p.rig.rightElbow.rotation.x = -0.62 - Math.abs(gesture) * 0.25;
-          }
+          lookYaw =
+            towardPartnerSign * chatEnvelope * 0.42 + Math.sin(t * 1.4 + p.breathPhase) * 0.06;
+          nod = Math.sin(p.walkPhase * Math.PI * 4) * 0.025 + chatEnvelope * 0.03;
         } else {
-          p.rig.headGroup.rotation.y = lookYaw;
-          p.rig.headGroup.rotation.x = nod;
+          if (smoothSpeed > 0.08) desiredYaw = Math.atan2(p.velX, p.velZ);
+          lookYaw = Math.sin(t * 0.9 + p.breathPhase) * 0.12;
+          nod = Math.sin(p.walkPhase * Math.PI * 4) * 0.025;
         }
-      }
 
-      if (p.dog) {
-        p.dogPhase += p.speedMs * dt * 4.4;
-        this.proceduralDogs.animate(p.dog, p.dogPhase, Math.min(1, p.speedMs / 1.5), false);
-      }
+        // Smooth heading rotation capped at <= 6 rad/s (never instant 180 deg snaps).
+        p.yaw = rotateYawCapped(p.yaw, desiredYaw, safeDt, 6.0);
 
-      // Randomly and rarely (every 28–48s), a friendly Canadian local waves and says hi!
-      const closePass = distToRider < 10.5 && speedKmh > 1.5;
-      const bellNear = bellJustRung && distToRider < 28;
-      const allowRandomHi =
-        now >= this.nextFriendlyGreetingAt && Math.random() < 0.35;
-      if (
-        !triggered &&
-        now > p.cooldownUntil &&
-        ((bellNear && now - this.lastBubbleAt > 3500) || (closePass && allowRandomHi))
-      ) {
-        p.waveTimer = 2.8;
-        p.cooldownUntil = now + 24000;
-        if (!bellNear) {
-          this.nextFriendlyGreetingAt = now + 28000 + Math.random() * 20000;
+        let submitted = false;
+        let usedMakeHumanHand = false;
+        if (useMakeHuman && distToRider <= 145) {
+          const spec: CrowdPersonSpec = {
+            x: px,
+            y: py,
+            z: pz,
+            yaw: p.yaw,
+            seed: p.seed,
+            walkPhase: p.walkPhase,
+            speedMs: p.actualSpeedMs,
+            sitting: false,
+            waving,
+            hasCup: p.hasCup,
+            hasLeash: Boolean(p.dog),
+            plateauStyle: p.plateauStyle,
+            lookYaw,
+            nod,
+          };
+          submitted = this.makeHumanCrowd.submitPerson(spec);
+          if (submitted && p.dog) {
+            usedMakeHumanHand = this.makeHumanCrowd.getLastHandWorldPos('right', this.tmpHandPos);
+          }
         }
-        const pool = bellNear
-          ? this.realMontreal
-            ? SCOLD_BELL_LINES
-            : WARM_BELL_LINES
-          : isSnowing
-            ? SNOW_LINES
-            : isRaining
-              ? RAIN_LINES
-              : isNight
-                ? this.realMontreal
-                  ? REAL_NIGHT_LINES
-                  : WARM_NIGHT_LINES
-                : this.realMontreal
-                  ? REAL_CHATTER_LINES
-                  : WARM_CHATTER_LINES;
-        triggered = emitBubble(pool, 'pedestrian');
+
+        if (submitted) {
+          if (p.rig) p.rig.group.visible = false;
+        } else if (distToRider <= 145) {
+          // Lazily instantiate fallback rig ONLY when MakeHuman cannot render this walker.
+          const rig = this.ensurePedRig(p);
+          rig.group.visible = true;
+          rig.group.position.set(px, py, pz);
+          rig.group.rotation.y = p.yaw;
+
+          const showTuque = isSnowing || rig.alwaysTuque;
+          rig.tuque.visible = showTuque;
+          if (rig.cap) rig.cap.visible = !showTuque;
+          if (rig.hairHidesUnderHat) rig.hair.visible = !showTuque && !rig.cap;
+
+          // Fallback primitive rig expects radians (normalized cycle * 2*PI).
+          const gaitRad = p.walkPhase * Math.PI * 2;
+          if (p.actualSpeedMs > 0.06) {
+            this.humanLib.applyGaitPose(rig, gaitRad, p.isJogging, {
+              waving,
+              realMontreal: this.realMontreal,
+              hasLeashHand: Boolean(p.dog),
+              timeMs: now,
+            });
+          } else {
+            const breath = Math.sin(t * 2.0 + p.breathPhase) * 0.008;
+            rig.upperBody.position.y = 0.8 + breath;
+            rig.pelvisMesh.position.y = 0.8 + breath;
+            rig.leftHip.rotation.x = 0;
+            rig.rightHip.rotation.x = 0;
+            rig.leftKnee.rotation.x = 0;
+            rig.rightKnee.rotation.x = 0;
+            rig.leftShoulder.rotation.x = p.hasCup ? -0.35 : -0.06;
+            rig.rightShoulder.rotation.x = waving ? -2.05 : p.dog ? -0.22 : -0.06;
+            rig.leftElbow.rotation.x = p.hasCup ? -0.58 : -0.15;
+            rig.rightElbow.rotation.x = waving ? -0.35 : p.dog ? -0.42 : -0.15;
+          }
+
+          if (waving) {
+            rig.upperBody.rotation.y = 0;
+            rig.headGroup.rotation.y = lookYaw;
+            rig.headGroup.rotation.x = nod;
+          } else if (p.pairId !== null) {
+            const chatWave = Math.sin(t * 0.85 + p.chatPhase);
+            const chatEnvelope = Math.max(0, chatWave);
+            rig.headGroup.rotation.y = lookYaw;
+            rig.headGroup.rotation.x = nod;
+            if (!p.dog && chatEnvelope > 0.35) {
+              const gesture = Math.sin(t * 3.8 + p.chatPhase) * 0.18 * chatEnvelope;
+              rig.rightShoulder.rotation.x = -0.32 + gesture;
+              rig.rightElbow.rotation.x = -0.62 - Math.abs(gesture) * 0.25;
+            }
+          } else {
+            rig.headGroup.rotation.y = lookYaw;
+            rig.headGroup.rotation.x = nod;
+          }
+
+          if (p.dog) {
+            rig.group.updateMatrixWorld(true);
+            this.tmpRigVec.set(0, -0.24, 0.02);
+            rig.rightElbow.localToWorld(this.tmpRigVec);
+            this.tmpHandPos.copy(this.tmpRigVec);
+          }
+        } else if (p.rig) {
+          p.rig.group.visible = false;
+        }
+
+        // World-space spring-follower leashed dog (~1.2 m behind/beside owner) with speed-locked trot.
+        if (p.dog) {
+          const dogVisible = distToRider <= 145;
+          p.dog.group.visible = dogVisible;
+          if (p.leashMesh) p.leashMesh.visible = dogVisible;
+          if (dogVisible) {
+            const oFwdX = Math.sin(p.yaw);
+            const oFwdZ = Math.cos(p.yaw);
+            const oRightX = -oFwdZ;
+            const oRightZ = oFwdX;
+            const tgtX = px - oFwdX * 0.92 + oRightX * 0.65;
+            const tgtZ = pz - oFwdZ * 0.92 + oRightZ * 0.65;
+
+            const kSpring = 18.0;
+            const kDamp = 7.5;
+            p.dogVelX += ((tgtX - p.dogX) * kSpring - p.dogVelX * kDamp) * safeDt;
+            p.dogVelZ += ((tgtZ - p.dogZ) * kSpring - p.dogVelZ * kDamp) * safeDt;
+            let nextDogX = p.dogX + p.dogVelX * safeDt;
+            let nextDogZ = p.dogZ + p.dogVelZ * safeDt;
+            // Hard tether clamp so dog never drifts too far on teleports.
+            const tdx = nextDogX - px;
+            const tdz = nextDogZ - pz;
+            const td = Math.hypot(tdx, tdz);
+            if (td > 2.6) {
+              const s = 1.25 / td;
+              nextDogX = px + tdx * s;
+              nextDogZ = pz + tdz * s;
+              p.dogVelX = 0;
+              p.dogVelZ = 0;
+            }
+            if (isInOldPortWater(nextDogX, nextDogZ, this.terrain.getHeight(nextDogX, nextDogZ))) {
+              nextDogX = px + oRightX * 0.35;
+              nextDogZ = pz + oRightZ * 0.35;
+            }
+            const dogStepDist = Math.hypot(nextDogX - p.dogX, nextDogZ - p.dogZ);
+            const dogSpeed = safeDt > 1e-4 ? dogStepDist / safeDt : 0;
+            p.dogX = nextDogX;
+            p.dogZ = nextDogZ;
+            p.dogY = this.sampleDeckY(nextDogX, nextDogZ, yOffset);
+            const desiredDogYaw =
+              dogSpeed > 0.12 ? Math.atan2(p.dogVelX, p.dogVelZ) : p.yaw;
+            p.dogYaw = rotateYawCapped(p.dogYaw, desiredDogYaw, safeDt, 6.0);
+
+            p.dog.group.position.set(p.dogX, p.dogY, p.dogZ);
+            p.dog.group.rotation.y = p.dogYaw;
+
+            // Speed-locked dog trot cycle (0.55 m per cycle -> radians).
+            p.dogPhase += ((dogSpeed * safeDt) / 0.55) * Math.PI * 2;
+            const speedFactor = Math.min(1, dogSpeed / 1.4);
+            this.proceduralDogs.animate(p.dog, p.dogPhase, speedFactor, dogSpeed < 0.08 && p.state === 'idle');
+
+            if (p.leashMesh) {
+              if (!usedMakeHumanHand && submitted) {
+                // Fallback hand estimate anchored to owner world position if bone unavailable.
+                this.tmpHandPos.set(px + oRightX * 0.22 + oFwdX * 0.16, py + 0.88, pz + oRightZ * 0.22 + oFwdZ * 0.16);
+              }
+              const dCos = Math.cos(p.dogYaw);
+              const dSin = Math.sin(p.dogYaw);
+              const cl = p.dog.collarLocalPos;
+              this.tmpCollarPos.set(
+                p.dogX + cl.x * dCos + cl.z * dSin,
+                p.dogY + cl.y,
+                p.dogZ - cl.x * dSin + cl.z * dCos,
+              );
+              this.proceduralDogs.fallbackLib.updateLeash(
+                p.leashMesh,
+                this.tmpHandPos,
+                this.tmpCollarPos,
+              );
+            }
+          }
+        }
+
+        // Randomly and rarely (every 28–48s), a friendly Canadian local waves and says hi!
+        const closePass = distToRider < 10.5 && speedKmh > 1.5;
+        const bellNear = bellJustRung && distToRider < 28;
+        const allowRandomHi =
+          now >= this.nextFriendlyGreetingAt && Math.random() < 0.35;
+        if (
+          !triggered &&
+          now > p.cooldownUntil &&
+          ((bellNear && now - this.lastBubbleAt > 3500) || (closePass && allowRandomHi))
+        ) {
+          p.waveTimer = 2.8;
+          p.cooldownUntil = now + 24000;
+          if (!bellNear) {
+            this.nextFriendlyGreetingAt = now + 28000 + Math.random() * 20000;
+          }
+          const pool = bellNear
+            ? this.realMontreal
+              ? SCOLD_BELL_LINES
+              : WARM_BELL_LINES
+            : isSnowing
+              ? SNOW_LINES
+              : isRaining
+                ? RAIN_LINES
+                : isNight
+                  ? this.realMontreal
+                    ? REAL_NIGHT_LINES
+                    : WARM_NIGHT_LINES
+                  : this.realMontreal
+                    ? REAL_CHATTER_LINES
+                    : WARM_CHATTER_LINES;
+          triggered = emitBubble(pool, 'pedestrian');
+        }
       }
     }
 
-    // 2. Road-crossing pedestrians (12–16 active) obeying crosswalk walk signals.
+    // 2. Road-crossing pedestrians (12–16 active) obeying crosswalk walk signals with smooth curb blend.
     const activeCrosswalks =
       crosswalks && crosswalks.length > 0
         ? crosswalks
@@ -2487,14 +3096,12 @@ export class MontrealSoulManager {
       } else if (c.state === 'waiting') {
         c.waitDwell += dt;
         movingSpeed = 0;
-        // Look left and right politely at traffic while waiting for the walk signal.
         c.lookYaw = Math.sin(t * 1.45 + c.lookPhase) * 0.58;
         if (green) {
           c.state = 'crossing';
           c.lookYaw = 0;
         }
       } else {
-        // Once inside the roadbed, always finish crossing smoothly (slightly brisker if light turned red).
         movingSpeed = green ? c.speedMs : c.speedMs * 1.24;
         c.t += (c.dir * movingSpeed * dt) / cwLen;
         c.lookYaw = Math.sin(t * 1.1 + c.lookPhase) * 0.14;
@@ -2511,31 +3118,31 @@ export class MontrealSoulManager {
 
       const cx = cw.x1 + cdx * c.t;
       const cz = cw.z1 + cdz * c.t;
-      const rawGroundY = this.terrain.getHeight(cx, cz);
       const inRoadbed = c.state === 'crossing' && c.t > 0.04 && c.t < 0.96;
-      const cy =
-        (isOnOldPortQuayDeck(cx, cz) ? Math.max(rawGroundY, OLD_PORT_QUAY_Y) : rawGroundY) +
-        (inRoadbed ? 0.05 : 0.14);
-      const yaw = Math.atan2(cdx * c.dir, cdz * c.dir);
+      // Smoothly blend height offset across the curb between sidewalk (0.20) and crosswalk (0.155).
+      let yOff = Y_OFF_SIDEWALK;
+      if (c.t >= 0 && c.t <= 1) {
+        const distFromEdgeM = Math.min(c.t, 1 - c.t) * cwLen;
+        yOff = distFromEdgeM >= 0.7 ? Y_OFF_CROSSWALK : blendCurbOffset(1 - distFromEdgeM / 0.7);
+      }
+      const cy = this.sampleDeckY(cx, cz, yOff);
+      const targetYaw = Math.atan2(cdx * c.dir, cdz * c.dir);
 
       c.currX = cx;
       c.currZ = cz;
       c.currY = cy;
-      c.currYaw = yaw;
+      c.currYaw = rotateYawCapped(c.currYaw, targetYaw, safeDt, 6.0);
       if (movingSpeed > 0.05) {
-        c.walkPhase += movingSpeed * dt * 3.3;
+        c.walkPhase = (c.walkPhase + (movingSpeed * safeDt) / stride(movingSpeed)) % 1;
       }
 
       if (inRoadbed) {
         this.crossingPosBuf.push({ x: cx, z: cz });
       }
 
-      c.rig.group.position.set(cx, cy, cz);
-      c.rig.group.rotation.y = yaw;
-
       const distSq = (cx - crowdRefX) ** 2 + (cz - crowdRefZ) ** 2;
       if (distSq > 145 * 145) {
-        c.rig.group.visible = false;
+        if (c.rig) c.rig.group.visible = false;
         continue;
       }
 
@@ -2545,7 +3152,7 @@ export class MontrealSoulManager {
           x: cx,
           y: cy,
           z: cz,
-          yaw,
+          yaw: c.currYaw,
           seed: c.seed,
           walkPhase: c.walkPhase,
           speedMs: movingSpeed,
@@ -2554,36 +3161,41 @@ export class MontrealSoulManager {
           hasCup: c.hasCup,
           plateauStyle: c.plateauStyle,
           lookYaw: c.lookYaw,
-          nod: movingSpeed > 0.05 ? Math.sin(c.walkPhase * 2) * 0.025 : 0,
+          nod: movingSpeed > 0.05 ? Math.sin(c.walkPhase * Math.PI * 4) * 0.025 : 0,
         });
       }
 
-      c.rig.group.visible = !submitted;
-      if (!submitted) {
-        const showTuque = isSnowing || c.rig.alwaysTuque;
-        c.rig.tuque.visible = showTuque;
-        if (c.rig.cap) c.rig.cap.visible = !showTuque;
-        if (c.rig.hairHidesUnderHat) c.rig.hair.visible = !showTuque && !c.rig.cap;
+      if (submitted) {
+        if (c.rig) c.rig.group.visible = false;
+      } else {
+        const rig = this.ensureCrosserRig(c);
+        rig.group.visible = true;
+        rig.group.position.set(cx, cy, cz);
+        rig.group.rotation.y = c.currYaw;
+        const showTuque = isSnowing || rig.alwaysTuque;
+        rig.tuque.visible = showTuque;
+        if (rig.cap) rig.cap.visible = !showTuque;
+        if (rig.hairHidesUnderHat) rig.hair.visible = !showTuque && !rig.cap;
         if (movingSpeed > 0.05) {
-          this.humanLib.applyGaitPose(c.rig, c.walkPhase, false, {
+          this.humanLib.applyGaitPose(rig, c.walkPhase * Math.PI * 2, false, {
             waving: false,
             realMontreal: this.realMontreal,
             timeMs: now,
           });
         } else {
           const breath = Math.sin(t * 2.0 + c.lookPhase) * 0.008;
-          c.rig.upperBody.position.y = 0.8 + breath;
-          c.rig.pelvisMesh.position.y = 0.8 + breath;
-          c.rig.leftHip.rotation.x = 0;
-          c.rig.rightHip.rotation.x = 0;
-          c.rig.leftKnee.rotation.x = 0;
-          c.rig.rightKnee.rotation.x = 0;
-          c.rig.leftShoulder.rotation.x = -0.06;
-          c.rig.rightShoulder.rotation.x = c.hasCup ? -0.35 : -0.06;
-          c.rig.leftElbow.rotation.x = -0.15;
-          c.rig.rightElbow.rotation.x = c.hasCup ? -0.58 : -0.15;
+          rig.upperBody.position.y = 0.8 + breath;
+          rig.pelvisMesh.position.y = 0.8 + breath;
+          rig.leftHip.rotation.x = 0;
+          rig.rightHip.rotation.x = 0;
+          rig.leftKnee.rotation.x = 0;
+          rig.rightKnee.rotation.x = 0;
+          rig.leftShoulder.rotation.x = -0.06;
+          rig.rightShoulder.rotation.x = c.hasCup ? -0.35 : -0.06;
+          rig.leftElbow.rotation.x = -0.15;
+          rig.rightElbow.rotation.x = c.hasCup ? -0.58 : -0.15;
         }
-        c.rig.headGroup.rotation.y = c.lookYaw;
+        rig.headGroup.rotation.y = c.lookYaw;
       }
     }
 
@@ -2794,7 +3406,7 @@ export class MontrealSoulManager {
       const distSq = dx * dx + dz * dz;
       const visible = distSq <= 135 * 135;
       if (!visible) {
-        c.rig.group.visible = false;
+        if (c.rig) c.rig.group.visible = false;
         continue;
       }
       const dist = Math.sqrt(distSq);
@@ -2874,86 +3486,91 @@ export class MontrealSoulManager {
         });
       }
 
-      c.rig.group.visible = !submitted;
-      if (submitted) continue;
+      if (submitted) {
+        if (c.rig) c.rig.group.visible = false;
+        continue;
+      }
 
-      const showTuque = isSnowing || c.rig.alwaysTuque;
-      c.rig.tuque.visible = showTuque;
-      if (c.rig.cap) c.rig.cap.visible = !showTuque;
-      if (c.rig.hairHidesUnderHat) c.rig.hair.visible = !showTuque && !c.rig.cap;
+      const rig = this.ensureCrowdRig(c);
+      rig.group.visible = true;
+      const showTuque = isSnowing || rig.alwaysTuque;
+      rig.tuque.visible = showTuque;
+      if (rig.cap) rig.cap.visible = !showTuque;
+      if (rig.hairHidesUnderHat) rig.hair.visible = !showTuque && !rig.cap;
 
       const breath = Math.sin(t * 2.0 + c.phase) * 0.008;
-      c.rig.upperBody.position.y = 0.8 + breath;
-      c.rig.pelvisMesh.position.y = 0.8 + breath;
-      c.rig.group.rotation.y = c.currentRotY;
+      rig.upperBody.position.y = 0.8 + breath;
+      rig.pelvisMesh.position.y = 0.8 + breath;
+      rig.group.rotation.y = c.currentRotY;
 
       if (waving) {
-        c.rig.upperBody.rotation.z = 0;
-        c.rig.headGroup.rotation.y = lookYaw;
-        c.rig.headGroup.rotation.x = nod;
-        c.rig.rightShoulder.rotation.x = -2.2 + Math.sin(now * 0.022 + c.phase) * 0.32;
-        c.rig.rightElbow.rotation.x = -0.35;
-        c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 : -0.15;
-        c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 : -0.22;
+        rig.upperBody.rotation.z = 0;
+        rig.headGroup.rotation.y = lookYaw;
+        rig.headGroup.rotation.x = nod;
+        rig.rightShoulder.rotation.x = -2.2 + Math.sin(now * 0.022 + c.phase) * 0.32;
+        rig.rightElbow.rotation.x = -0.35;
+        rig.leftShoulder.rotation.x = c.hasCup ? -0.35 : -0.15;
+        rig.leftElbow.rotation.x = c.hasCup ? -0.58 : -0.22;
         continue;
       }
 
       const shiftYaw = Math.sin(t * 0.65 + c.phase * 1.3) * 0.11;
-      c.rig.upperBody.rotation.y = shiftYaw;
+      rig.upperBody.rotation.y = shiftYaw;
 
       if (c.theme === 'festival' || c.theme === 'nightlife') {
         const groove = Math.sin(t * 4.2 + c.phase);
-        c.rig.upperBody.rotation.z = groove * 0.065;
-        c.rig.upperBody.position.y = 0.8 + Math.abs(groove) * 0.018 + breath;
-        c.rig.headGroup.rotation.x = Math.abs(groove) * 0.08 - sipLift * 0.14;
-        c.rig.headGroup.rotation.y = groove * 0.14 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
-        c.rig.rightShoulder.rotation.x = -0.78 - Math.abs(groove) * 0.45;
-        c.rig.rightElbow.rotation.x = -0.65;
-        c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 + groove * 0.08 - sipLift * 0.62 : -0.4 + groove * 0.28;
-        c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.5;
+        rig.upperBody.rotation.z = groove * 0.065;
+        rig.upperBody.position.y = 0.8 + Math.abs(groove) * 0.018 + breath;
+        rig.headGroup.rotation.x = Math.abs(groove) * 0.08 - sipLift * 0.14;
+        rig.headGroup.rotation.y = groove * 0.14 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
+        rig.rightShoulder.rotation.x = -0.78 - Math.abs(groove) * 0.45;
+        rig.rightElbow.rotation.x = -0.65;
+        rig.leftShoulder.rotation.x = c.hasCup ? -0.35 + groove * 0.08 - sipLift * 0.62 : -0.4 + groove * 0.28;
+        rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.5;
       } else if (c.theme === 'tamtams') {
         const beat = Math.sin(t * 5.2 + c.phase);
-        c.rig.upperBody.rotation.z = Math.sin(t * 2.6 + c.phase) * 0.055;
-        c.rig.headGroup.rotation.x = Math.abs(beat) * 0.09 - sipLift * 0.14;
-        c.rig.headGroup.rotation.y = Math.sin(t * 1.3 + c.phase) * 0.16 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
+        rig.upperBody.rotation.z = Math.sin(t * 2.6 + c.phase) * 0.055;
+        rig.headGroup.rotation.x = Math.abs(beat) * 0.09 - sipLift * 0.14;
+        rig.headGroup.rotation.y = Math.sin(t * 1.3 + c.phase) * 0.16 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
         if (c.hasDrum) {
-          c.rig.leftShoulder.rotation.x = -0.65 + beat * 0.22;
-          c.rig.leftElbow.rotation.x = -0.65;
-          c.rig.rightShoulder.rotation.x = -0.65 - beat * 0.22;
-          c.rig.rightElbow.rotation.x = -0.65;
+          rig.leftShoulder.rotation.x = -0.65 + beat * 0.22;
+          rig.leftElbow.rotation.x = -0.65;
+          rig.rightShoulder.rotation.x = -0.65 - beat * 0.22;
+          rig.rightElbow.rotation.x = -0.65;
         } else {
-          c.rig.rightShoulder.rotation.x = -0.62 + beat * 0.3;
-          c.rig.rightElbow.rotation.x = -0.5;
-          c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 - sipLift * 0.62 : -0.36 - beat * 0.2;
-          c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.4;
+          rig.rightShoulder.rotation.x = -0.62 + beat * 0.3;
+          rig.rightElbow.rotation.x = -0.5;
+          rig.leftShoulder.rotation.x = c.hasCup ? -0.35 - sipLift * 0.62 : -0.36 - beat * 0.2;
+          rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.4;
         }
       } else if (c.theme === 'conference') {
         const talk = Math.sin(t * 2.8 + c.phase);
-        c.rig.upperBody.rotation.z = Math.sin(t * 1.4 + c.phase) * 0.025;
-        c.rig.headGroup.rotation.y = Math.sin(t * 1.6 + c.phase) * 0.18 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
-        c.rig.headGroup.rotation.x = Math.sin(t * 3.2 + c.phase) * 0.04 - sipLift * 0.14;
-        c.rig.rightShoulder.rotation.x = -0.45 + talk * 0.24;
-        c.rig.rightElbow.rotation.x = -0.62;
-        c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 - sipLift * 0.62 : -0.12 + talk * 0.08;
-        c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.26;
+        rig.upperBody.rotation.z = Math.sin(t * 1.4 + c.phase) * 0.025;
+        rig.headGroup.rotation.y = Math.sin(t * 1.6 + c.phase) * 0.18 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
+        rig.headGroup.rotation.x = Math.sin(t * 3.2 + c.phase) * 0.04 - sipLift * 0.14;
+        rig.rightShoulder.rotation.x = -0.45 + talk * 0.24;
+        rig.rightElbow.rotation.x = -0.62;
+        rig.leftShoulder.rotation.x = c.hasCup ? -0.35 - sipLift * 0.62 : -0.12 + talk * 0.08;
+        rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.26;
       } else {
         const sway = Math.sin(t * 1.7 + c.phase);
-        c.rig.upperBody.rotation.z = sway * 0.03;
-        c.rig.headGroup.rotation.y = Math.sin(t * 0.9 + c.phase) * 0.2 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
-        c.rig.headGroup.rotation.x = sway * 0.03 - sipLift * 0.14;
-        c.rig.rightShoulder.rotation.x = -0.22 + sway * 0.16;
-        c.rig.rightElbow.rotation.x = -0.34;
-        c.rig.leftShoulder.rotation.x = c.hasCup ? -0.35 + sway * 0.06 - sipLift * 0.62 : -0.15;
-        c.rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.25;
+        rig.upperBody.rotation.z = sway * 0.03;
+        rig.headGroup.rotation.y = Math.sin(t * 0.9 + c.phase) * 0.2 + (lookYaw - Math.sin(t * 1.1 + c.phase) * 0.16);
+        rig.headGroup.rotation.x = sway * 0.03 - sipLift * 0.14;
+        rig.rightShoulder.rotation.x = -0.22 + sway * 0.16;
+        rig.rightElbow.rotation.x = -0.34;
+        rig.leftShoulder.rotation.x = c.hasCup ? -0.35 + sway * 0.06 - sipLift * 0.62 : -0.15;
+        rig.leftElbow.rotation.x = c.hasCup ? -0.58 - sipLift * 0.68 : -0.25;
       }
     }
 
-    // Animate seated lounging locals (distance-culled) & companion dogs
+    // Animate seated lounging locals (distance-culled, lazy fallback rigs) & companion dogs
     for (const s of this.seated) {
       const distSq = (s.baseX - crowdRefX) ** 2 + (s.baseZ - crowdRefZ) ** 2;
       const visible = distSq <= 140 * 140;
       if (!visible) {
-        s.rig.group.visible = false;
+        if (s.rig) s.rig.group.visible = false;
+        if (s.dog) s.dog.group.visible = false;
         continue;
       }
 
@@ -3013,33 +3630,36 @@ export class MontrealSoulManager {
         });
       }
 
-      setHumanRigVisible(s.rig, s.dog, !submitted);
-
-      if (!submitted) {
-        const showTuque = isSnowing || s.rig.alwaysTuque;
-        s.rig.tuque.visible = showTuque;
-        if (s.rig.cap) s.rig.cap.visible = !showTuque;
-        if (s.rig.hairHidesUnderHat) s.rig.hair.visible = !showTuque && !s.rig.cap;
+      if (submitted) {
+        if (s.rig) s.rig.group.visible = false;
+      } else {
+        const rig = this.ensureSeatedRig(s);
+        rig.group.visible = true;
+        const showTuque = isSnowing || rig.alwaysTuque;
+        rig.tuque.visible = showTuque;
+        if (rig.cap) rig.cap.visible = !showTuque;
+        if (rig.hairHidesUnderHat) rig.hair.visible = !showTuque && !rig.cap;
 
         const breath = Math.sin(t * 1.8 + s.phase) * 0.006;
-        s.rig.upperBody.position.y = 0.47 + breath;
-        s.rig.upperBody.rotation.y = Math.sin(t * 0.48 + s.phase) * 0.08;
-        s.rig.upperBody.rotation.z = Math.sin(t * 0.62 + s.phase * 0.8) * 0.024;
+        rig.upperBody.position.y = 0.47 + breath;
+        rig.upperBody.rotation.y = Math.sin(t * 0.48 + s.phase) * 0.08;
+        rig.upperBody.rotation.z = Math.sin(t * 0.62 + s.phase * 0.8) * 0.024;
 
         if (waving) {
-          s.rig.rightShoulder.rotation.x = -2.0 + Math.sin(now * 0.018 + s.phase) * 0.28;
-          s.rig.rightElbow.rotation.x = -0.35;
+          rig.rightShoulder.rotation.x = -2.0 + Math.sin(now * 0.018 + s.phase) * 0.28;
+          rig.rightElbow.rotation.x = -0.35;
         } else if (s.hasCup) {
-          s.rig.leftShoulder.rotation.x = -0.42 - sipLift * 0.56;
-          s.rig.leftElbow.rotation.x = -0.85 - sipLift * 0.42;
+          rig.leftShoulder.rotation.x = -0.42 - sipLift * 0.56;
+          rig.leftElbow.rotation.x = -0.85 - sipLift * 0.42;
         } else if (s.poseVariant === 2) {
-          s.rig.rightShoulder.rotation.x = -0.48 + Math.sin(t * 2.1 + s.phase) * 0.08;
+          rig.rightShoulder.rotation.x = -0.48 + Math.sin(t * 2.1 + s.phase) * 0.08;
         }
-        s.rig.headGroup.rotation.y = lookYaw;
-        s.rig.headGroup.rotation.x = nod;
+        rig.headGroup.rotation.y = lookYaw;
+        rig.headGroup.rotation.x = nod;
       }
 
       if (s.dog) {
+        s.dog.group.visible = true;
         this.proceduralDogs.animate(s.dog, t * 2.2 + s.phase, 0, true);
       }
     }
@@ -3048,7 +3668,7 @@ export class MontrealSoulManager {
       this.makeHumanCrowd.endFrame();
     }
 
-    // Animate playful park & plaza dogs (with Yuka steering separation/wander)
+    // Animate playful park & plaza dogs with speed-locked trot (0.55 m/cycle -> radians).
     for (const pd of this.parkDogs) {
       const distSq = (pd.centerX - crowdRefX) ** 2 + (pd.centerZ - crowdRefZ) ** 2;
       const visible = distSq <= 140 * 140;
@@ -3065,9 +3685,11 @@ export class MontrealSoulManager {
           x = pd.centerX + Math.cos(ang) * pd.orbitR;
           z = pd.centerZ + Math.sin(ang) * pd.orbitR;
         }
+        const dogSpeed = pd.orbitR * pd.speed;
+        const stepPhase = ((t * dogSpeed) / 0.55) * Math.PI * 2 + pd.phase;
         pd.dog.group.position.set(x, pd.baseY, z);
         pd.dog.group.rotation.y = Math.atan2(-Math.sin(ang), Math.cos(ang));
-        this.proceduralDogs.animate(pd.dog, t * 7.2 + pd.phase, 1.0, false);
+        this.proceduralDogs.animate(pd.dog, stepPhase, Math.min(1, dogSpeed / 1.2), false);
       }
     }
 
@@ -3136,6 +3758,8 @@ export class MontrealSoulManager {
     this.crosserGroup.clear();
     this.crossingPosBuf.length = 0;
     this.steeringSyncBuf.length = 0;
+    this.pairLeaderMap.clear();
+    this.pairSteeringSet.clear();
 
     // Dispose all 8 squirrel InstancedMeshes, merged geometries, materials & textures
     const sq = this.squirrelAssets;

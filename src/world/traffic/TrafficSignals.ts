@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { TerrainSampler } from '../terrain';
-import type { RoadSegmentIndex } from '../workers/chunkBuffers';
+import { Y_OFF_ROAD, type RoadSegmentIndex } from '../workers/chunkBuffers';
 import { isInOldPortWater } from '../oldPort';
 
 export interface CrosswalkSpot {
@@ -76,7 +76,7 @@ const SNAP_RADIUS_M = 4.5;
 const MIN_INTERSECTION_SPACING_M = 34.0;
 const MAX_ACTIVE_INTERSECTIONS = 18;
 const MAX_F1_X = 2400;
-const PAINT_Y_OFF = 0.17;
+export const PAINT_Y_OFF = Y_OFF_ROAD + 0.01;
 
 const GREEN_SEC = 12.0;
 const AMBER_SEC = 3.0;
@@ -683,36 +683,10 @@ export class TrafficSignalManager implements SignalQuery {
     const rightX = -outZ;
     const rightZ = outX;
 
-    // Crosswalk center along this arm
+    // Crosswalk center along this arm (zebra stripes are emitted by chunkBuffers.ts; only stop bar + ped metadata here)
     const cwCenterX = cx + outX * crosswalkSetback;
     const cwCenterZ = cz + outZ * crosswalkSetback;
     const halfW = roadWidth * 0.5;
-    const stripeLenHalf = 1.15; // 2.3 m long zebra stripes
-    const stripeWidthHalf = 0.24; // 0.48 m wide stripes
-    const pitch = 0.96;
-    const usableWidth = Math.max(2.4, roadWidth - 0.8);
-    const numStripes = Math.max(3, Math.floor(usableWidth / pitch) + 1);
-    const span = (numStripes - 1) * pitch;
-
-    for (let i = 0; i < numStripes; i++) {
-      const lat = -span * 0.5 + i * pitch;
-      const sx = cwCenterX + rightX * lat;
-      const sz = cwCenterZ + rightZ * lat;
-      this.pushGroundQuad(
-        pos,
-        norm,
-        uv,
-        idx,
-        sx,
-        sz,
-        outX,
-        outZ,
-        rightX,
-        rightZ,
-        stripeLenHalf,
-        stripeWidthHalf,
-      );
-    }
 
     // Solid white stop bar across oncoming right-hand lane (looking inward = -out, so right side = -right)
     if (isOncomingRightSide) {

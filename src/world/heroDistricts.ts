@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import type { BuildingCollider } from './collision';
+import {
+  applyMapleInstanceTints,
+  createRealisticTreeAssets,
+  type RealisticTreeAssets,
+} from './realisticTrees';
 
 export interface HeroLandmarkMeta {
   id: string;
@@ -61,8 +67,8 @@ export const HERO_DISTRICT_META: readonly HeroLandmarkMeta[] = [
     name: 'McGill University · Arts Building',
     nameFr: 'Université McGill · Pavillon des Arts',
     category: 'university',
-    x: -717.8,
-    z: 22.2,
+    x: -757.0,
+    z: -21.0,
     heightM: 36,
     floors: 5,
     halfW: 36,
@@ -79,8 +85,8 @@ export const HERO_DISTRICT_META: readonly HeroLandmarkMeta[] = [
     name: 'McGill Roddick Gates',
     nameFr: 'Portail Roddick · McGill',
     category: 'university',
-    x: -577.3,
-    z: 155.6,
+    x: -537.3,
+    z: 123.5,
     heightM: 13,
     halfW: 18,
     halfD: 8,
@@ -426,7 +432,9 @@ function createWindowRibbonTex(
  */
 export class MontrealHeroDistricts {
   readonly group = new THREE.Group();
+  readonly roddickGatesColliders: BuildingCollider[] = [];
   private readonly disposables: Array<{ dispose: () => void }> = [];
+  private realisticTrees: RealisticTreeAssets | null = null;
 
   // Animated handles
   private wheelHub: THREE.Group | null = null;
@@ -469,6 +477,146 @@ export class MontrealHeroDistricts {
   private track<T extends { dispose: () => void }>(obj: T): T {
     this.disposables.push(obj);
     return obj;
+  }
+
+  /**
+   * Solid obstacle colliders owned by hero districts (currently Roddick Gates piers & curved wings).
+   */
+  getColliders(): readonly BuildingCollider[] {
+    return this.roddickGatesColliders;
+  }
+
+  /**
+   * Builds an oriented rectangle BuildingCollider in world XZ.
+   */
+  private makeOrientedBoxCollider(
+    cx: number,
+    cz: number,
+    halfW: number,
+    halfD: number,
+    rotY: number,
+  ): BuildingCollider {
+    const c = Math.cos(rotY);
+    const s = Math.sin(rotY);
+    const corners: ReadonlyArray<[number, number]> = [
+      [-halfW, -halfD],
+      [halfW, -halfD],
+      [halfW, halfD],
+      [-halfW, halfD],
+    ];
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    const flat: number[] = [];
+    for (const [lx, lz] of corners) {
+      const wx = cx + lx * c + lz * s;
+      const wz = cz - lx * s + lz * c;
+      flat.push(wx, wz);
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wz < minZ) minZ = wz;
+      if (wz > maxZ) maxZ = wz;
+    }
+    return { minX, maxX, minZ, maxZ, flat };
+  }
+
+  /**
+   * Builds a subdivided terrain-following ribbon BufferGeometry along a polyline in XZ.
+   * Each vertex sits cleanly at `sampleGroundY(x, z) + yOffset` with mitered normals and
+   * arc-length-scaled UVs so textures never stretch or float above sloped ground.
+   */
+  private buildTerrainRibbonGeometry(
+    points: ReadonlyArray<readonly [number, number]>,
+    width: number,
+    sampleGroundY: (x: number, z: number) => number,
+    yOffset: number,
+    maxStep = 4.0,
+    uScale = 1.0,
+    vTileLen = 5.5,
+    lateralOffset = 0,
+  ): THREE.BufferGeometry {
+    // Subdivide every polyline segment to <= maxStep meters
+    const samples: Array<{ x: number; z: number; dist: number }> = [];
+    let totalDist = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+      const [ax, az] = points[i];
+      const [bx, bz] = points[i + 1];
+      const segLen = Math.hypot(bx - ax, bz - az);
+      if (segLen < 1e-4) continue;
+      const steps = Math.max(1, Math.ceil(segLen / maxStep));
+      const startK = i === 0 ? 0 : 1;
+      for (let k = startK; k <= steps; k++) {
+        const t = k / steps;
+        samples.push({
+          x: ax + (bx - ax) * t,
+          z: az + (bz - az) * t,
+          dist: totalDist + segLen * t,
+        });
+      }
+      totalDist += segLen;
+    }
+
+    const halfW = width * 0.5;
+    const count = samples.length;
+    const positions = new Float32Array(count * 2 * 3);
+    const uvs = new Float32Array(count * 2 * 2);
+    const indices: number[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const prev = samples[Math.max(0, i - 1)];
+      const cur = samples[i];
+      const next = samples[Math.min(count - 1, i + 1)];
+      let tx = next.x - prev.x;
+      let tz = next.z - prev.z;
+      const tLen = Math.hypot(tx, tz);
+      if (tLen > 1e-6) {
+        tx /= tLen;
+        tz /= tLen;
+      } else {
+        tx = 1;
+        tz = 0;
+      }
+      // Left/right perpendicular unit vector in XZ
+      const nx = -tz;
+      const nz = tx;
+
+      const lx = cur.x + nx * (lateralOffset - halfW);
+      const lz = cur.z + nz * (lateralOffset - halfW);
+      const rx = cur.x + nx * (lateralOffset + halfW);
+      const rz = cur.z + nz * (lateralOffset + halfW);
+      const ly = sampleGroundY(lx, lz) + yOffset;
+      const ry = sampleGroundY(rx, rz) + yOffset;
+
+      const vi = i * 2;
+      positions[vi * 3] = lx;
+      positions[vi * 3 + 1] = ly;
+      positions[vi * 3 + 2] = lz;
+      positions[(vi + 1) * 3] = rx;
+      positions[(vi + 1) * 3 + 1] = ry;
+      positions[(vi + 1) * 3 + 2] = rz;
+
+      const vCoord = cur.dist / vTileLen;
+      uvs[vi * 2] = 0;
+      uvs[vi * 2 + 1] = vCoord;
+      uvs[(vi + 1) * 2] = uScale;
+      uvs[(vi + 1) * 2 + 1] = vCoord;
+
+      if (i < count - 1) {
+        const a = vi;
+        const b = vi + 1;
+        const c = vi + 2;
+        const d = vi + 3;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return this.track(geo);
   }
 
   // =========================================================================
@@ -798,11 +946,11 @@ export class MontrealHeroDistricts {
     );
     this.desjardinsGreenMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x00a854,
-        emissive: 0x00d96b,
-        emissiveIntensity: 0.92,
-        roughness: 0.28,
-        metalness: 0.18,
+        color: 0x008f47,
+        emissive: 0x00a854,
+        emissiveIntensity: 0.25,
+        roughness: 0.42,
+        metalness: 0.14,
       }),
     );
     this.atriumGlowMat = this.track(
@@ -830,9 +978,9 @@ export class MontrealHeroDistricts {
     );
 
     const specs: ReadonlyArray<{ x: number; z: number; w: number; d: number; h: number }> = [
-      { x: 276.1, z: -345.3, w: 36, d: 34, h: 108 }, // Tour Nord
-      { x: 335.7, z: -286.3, w: 36, d: 34, h: 130 }, // Tour Est
-      { x: 227.5, z: -250.3, w: 40, d: 36, h: 152 }, // Tour Sud (flagship)
+      { x: 276.1, z: -345.3, w: 31, d: 32, h: 108 }, // Tour Nord
+      { x: 335.7, z: -286.3, w: 31, d: 32, h: 130 }, // Tour Est
+      { x: 307.0, z: -207.0, w: 31, d: 32, h: 152 }, // Tour Sud (flagship real centroid)
     ];
 
     const root = new THREE.Group();
@@ -843,7 +991,7 @@ export class MontrealHeroDistricts {
       const baseY = sampleGroundY(s.x, s.z);
       const tGrp = new THREE.Group();
       tGrp.position.set(s.x, baseY, s.z);
-      tGrp.rotation.y = 0.56;
+      tGrp.rotation.y = 1.0;
 
       const body = new THREE.Mesh(this.track(new THREE.BoxGeometry(s.w, s.h, s.d)), towerMat);
       body.position.y = s.h * 0.5;
@@ -852,51 +1000,37 @@ export class MontrealHeroDistricts {
       tGrp.add(body);
 
       // Crisp beveled precast corner pilasters matching Complexe Desjardins chamfered profile
-      const chamferGeo = this.track(new THREE.BoxGeometry(2.8, s.h + 1.2, 2.8));
+      const chamferGeo = this.track(new THREE.BoxGeometry(2.6, s.h + 1.0, 2.6));
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
           const ch = new THREE.Mesh(chamferGeo, finMat);
-          ch.position.set(sx * (s.w * 0.5 - 0.6), s.h * 0.5, sz * (s.d * 0.5 - 0.6));
+          ch.position.set(sx * (s.w * 0.5 - 0.55), s.h * 0.5, sz * (s.d * 0.5 - 0.55));
           ch.rotation.y = Math.PI / 4;
           tGrp.add(ch);
         }
       }
 
-      // Clean dark parapet rooftop + restrained glowing emerald-green crown band
+      // Clean dark parapet rooftop (no glowing green crown band)
       const roofCap = new THREE.Mesh(
-        this.track(new THREE.BoxGeometry(s.w + 0.9, 1.8, s.d + 0.9)),
+        this.track(new THREE.BoxGeometry(s.w + 0.9, 2.4, s.d + 0.9)),
         darkRoofMat,
       );
-      roofCap.position.y = s.h + 5.2;
+      roofCap.position.y = s.h + 1.2;
       tGrp.add(roofCap);
 
-      const crownBand = new THREE.Mesh(
-        this.track(new THREE.BoxGeometry(s.w + 0.7, 2.6, s.d + 0.7)),
-        this.desjardinsGreenMat,
-      );
-      crownBand.position.y = s.h + 2.5;
-      tGrp.add(crownBand);
-
-      // Solid 3D backed hexagonal green Desjardins logos on all 4 upper facades
-      const logoGeo = this.track(new THREE.BoxGeometry(12.2, 12.2, 0.45));
-      const logoMats = [
-        logoBackingMat,
-        logoBackingMat,
-        logoBackingMat,
-        logoBackingMat,
-        logoFaceMat,
-        logoBackingMat,
-      ];
-      const logoFaces: ReadonlyArray<[number, number, number]> = [
-        [0, s.d * 0.5 + 0.35, 0],
-        [0, -s.d * 0.5 - 0.35, Math.PI],
-        [s.w * 0.5 + 0.35, 0, Math.PI / 2],
-        [-s.w * 0.5 - 0.35, 0, -Math.PI / 2],
-      ];
-      for (const [lx, lz, lrot] of logoFaces) {
+      // One subtle small hexagonal Desjardins logo on the front upper facade (flagship Tour Sud)
+      if (s.h >= 150) {
+        const logoGeo = this.track(new THREE.BoxGeometry(5.6, 5.6, 0.35));
+        const logoMats = [
+          logoBackingMat,
+          logoBackingMat,
+          logoBackingMat,
+          logoBackingMat,
+          logoFaceMat,
+          logoBackingMat,
+        ];
         const lg = new THREE.Mesh(logoGeo, logoMats);
-        lg.position.set(lx, s.h - 6.8, lz);
-        lg.rotation.y = lrot;
+        lg.position.set(0, s.h - 4.8, s.d * 0.5 + 0.25);
         tGrp.add(lg);
       }
 
@@ -906,7 +1040,7 @@ export class MontrealHeroDistricts {
     // Refined multi-storey Sainte-Catherine shopping mall atrium podium with vertical precast fins
     const podiumGrp = new THREE.Group();
     podiumGrp.position.set(cx + 8, gy, cz + 12);
-    podiumGrp.rotation.y = 0.56;
+    podiumGrp.rotation.y = 1.0;
 
     const podiumCore = new THREE.Mesh(this.track(new THREE.BoxGeometry(82, 16, 70)), taupeMat);
     podiumCore.position.y = 8;
@@ -951,6 +1085,7 @@ export class MontrealHeroDistricts {
     root.add(podiumGrp);
 
     const addSolidHeroSign = (
+      parent: THREE.Object3D,
       text: string,
       bg: string,
       fg: string,
@@ -976,25 +1111,21 @@ export class MontrealHeroDistricts {
       ]);
       box.position.set(x, y, z);
       box.rotation.y = rotY;
-      root.add(box);
+      parent.add(box);
     };
 
-    addSolidHeroSign('COMPLEXE DESJARDINS · GALERIES', '#007a3d', '#ffffff', '#00e070', 26, 4.0, 206, gy + 15.8, -238, -0.98);
-    addSolidHeroSign('LA CAGE · BRASSERIE SPORTIVE', '#111827', '#ffffff', '#ef4444', 18, 2.8, 224, gy + 5.6, -268, -0.98);
-    addSolidHeroSign('DOUBLETREE BY HILTON', '#1f2937', '#f8fafc', '#eab308', 16, 2.8, 256, gy + 5.6, -292, -0.98);
-    addSolidHeroSign('SAQ · JEAN COUTU · WINNERS', '#0f172a', '#ffffff', '#00e070', 18, 2.8, 198, gy + 5.6, -244, -0.98);
+    // Single clean main fascia sign mounted on the Complexe Desjardins podium front (local +Z = Ste-Catherine)
+    addSolidHeroSign(podiumGrp, 'COMPLEXE DESJARDINS · GALERIES', '#007a3d', '#ffffff', '#00e070', 26, 4.0, 0, 15.8, 36.4, 0);
 
     // White-and-red vertical plaza sign totems framing the entrance apron
     const totemBodyMat = this.track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 }));
     const totemRedMat = this.track(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 }));
-    for (const [tx, tz] of [[190, -242], [198, -252], [206, -262]]) {
+    for (const tx of [-12, 0, 12]) {
       const tPost = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.9, 5.2, 0.35)), totemBodyMat);
-      tPost.position.set(tx, gy + 2.6, tz);
-      tPost.rotation.y = -0.98;
+      tPost.position.set(tx, 2.6, 39.2);
       const tCap = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.94, 0.8, 0.38)), totemRedMat);
-      tCap.position.set(tx, gy + 4.4, tz);
-      tCap.rotation.y = -0.98;
-      root.add(tPost, tCap);
+      tCap.position.set(tx, 4.4, 39.2);
+      podiumGrp.add(tPost, tCap);
     }
 
     this.group.add(root);
@@ -1075,14 +1206,14 @@ export class MontrealHeroDistricts {
     const esp = new THREE.Group();
     esp.name = 'esplanade-tranquille';
     esp.position.set(ex, egy, ez);
-    esp.rotation.y = 0.56;
+    esp.rotation.y = 0.98;
 
     // Level stone plaza apron grounding the rink & market cleanly over street grade
     const apron = new THREE.Mesh(
       this.track(new THREE.BoxGeometry(58, 4.0, 48)),
       this.track(new THREE.MeshStandardMaterial({ color: 0x626973, roughness: 0.88 })),
     );
-    apron.position.y = -1.65;
+    apron.position.y = -1.91;
     apron.receiveShadow = true;
     esp.add(apron);
 
@@ -1289,7 +1420,7 @@ export class MontrealHeroDistricts {
     const pda = new THREE.Group();
     pda.name = 'place-des-arts';
     pda.position.set(pdx, pdgy, pdz);
-    pda.rotation.y = 0.56;
+    pda.rotation.y = 0.98;
 
     const pdaPlinth = new THREE.Mesh(this.track(new THREE.BoxGeometry(58, 10, 32)), limestoneMat);
     pdaPlinth.position.y = -3.6;
@@ -1325,7 +1456,7 @@ export class MontrealHeroDistricts {
     const eaton = new THREE.Group();
     eaton.name = 'montreal-eaton-centre';
     eaton.position.set(ecx, ecgy, ecz);
-    eaton.rotation.y = 0.56;
+    eaton.rotation.y = 0.98;
 
     const eatonTex = createWindowRibbonTex('#b8b0a4', '#1d3247', '#e6ebf0', 8, 12, 0.72, 0.64);
     if (eatonTex) this.track(eatonTex);
@@ -1352,8 +1483,8 @@ export class MontrealHeroDistricts {
       this.track(new THREE.BoxGeometry(72, 4.0, 68)),
       this.track(new THREE.MeshStandardMaterial({ color: 0x585f69, roughness: 0.88, metalness: 0.05 })),
     );
-    qdsApron.position.set(qdsX, qdsY - 1.82, qdsZ);
-    qdsApron.rotation.y = 0.56;
+    qdsApron.position.set(qdsX, qdsY - 1.94, qdsZ);
+    qdsApron.rotation.y = 0.98;
     qdsApron.receiveShadow = true;
     showcase.add(qdsApron);
 
@@ -1374,7 +1505,7 @@ export class MontrealHeroDistricts {
     ecCanopy.castShadow = true;
     eaton.add(ecBase, ecBody, ecAtrium, ecCornice, ecCanopy);
 
-    makeSolidSign(eaton, 'CENTRE EATON DE MONTRÉAL', '#0f172a', '#ffffff', '#f59e0b', 20.5, 2.8, -6, 7.6, 18.9, 0);
+    makeSolidSign(eaton, 'CENTRE EATON DE MONTRÉAL', '#0f172a', '#ffffff', '#f59e0b', 16.5, 2.5, -10.5, 7.6, 18.9, 0);
     showcase.add(eaton);
 
     this.group.add(showcase);
@@ -1428,15 +1559,22 @@ export class MontrealHeroDistricts {
     root.name = 'mcgill-university';
 
     // A. Faithfully rebuilt RODDICK GATES: smooth curved Doric colonnades, 10 fluted columns,
-    //    solid sculpted clock piers (front & back clocks!), wrought-iron archway gates,
-    //    carved McGILL UNIVERSITY frieze & mature spreading canopy trees!
-    const gx = -577.3;
-    const gz = 155.6;
+    //    solid sculpted clock piers (front & back clocks!), open wrought-iron picket gates,
+    //    carved McGILL UNIVERSITY frieze & realistic Sugar Maple flanking trees!
+    const gx = -537.3;
+    const gz = 123.5;
     const ggy = sampleGroundY(gx, gz);
+    const gateRotY = 0.96;
     const gates = new THREE.Group();
     gates.name = 'roddick-gates';
     gates.position.set(gx, ggy, gz);
-    gates.rotation.y = 0.6;
+    gates.rotation.y = gateRotY;
+
+    const toWorldXZ = (lx: number, lz: number): [number, number] => {
+      const c = Math.cos(gateRotY);
+      const s = Math.sin(gateRotY);
+      return [gx + lx * c + lz * s, gz - lx * s + lz * c];
+    };
 
     const colShaftGeo = this.track(new THREE.CylinderGeometry(0.38, 0.45, 5.4, 12));
     const colBaseGeo = this.track(new THREE.BoxGeometry(1.12, 0.34, 1.12));
@@ -1444,6 +1582,9 @@ export class MontrealHeroDistricts {
     const colAbacusGeo = this.track(new THREE.BoxGeometry(1.18, 0.24, 1.18));
 
     const curveRadius = 15.5;
+    const wingCurveAmp = 8.5; // real wing tips sit ~6.9 m forward of centre
+    const treePlacements: Array<{ wx: number; wz: number; scale: number; yaw: number }> = [];
+
     for (const side of [-1, 1]) {
       // Smooth continuous curved limestone plinth wall + curved entablature arc
       const plinthCurve: Array<[number, number]> = [];
@@ -1451,7 +1592,7 @@ export class MontrealHeroDistricts {
       for (let i = 0; i <= arcSegs; i++) {
         const a = 0.28 + (i / arcSegs) * 0.92;
         const wx = side * (6.2 + (1 - Math.cos(a - 0.28)) * curveRadius * 1.65);
-        const wz = Math.sin(a - 0.28) * 5.2;
+        const wz = Math.sin(a - 0.28) * wingCurveAmp;
         plinthCurve.push([wx, wz]);
       }
       for (let i = 0; i < arcSegs; i++) {
@@ -1473,6 +1614,12 @@ export class MontrealHeroDistricts {
         lowWall.castShadow = true;
         entab.castShadow = true;
         gates.add(lowWall, entab, cornice);
+
+        // Expose world-space wing segment collider
+        const [cwx, cwz] = toWorldXZ(mx, mz);
+        this.roddickGatesColliders.push(
+          this.makeOrientedBoxCollider(cwx, cwz, len * 0.5, 0.85, gateRotY + yaw),
+        );
       }
 
       // 5 fluted Doric columns per wing (= 10 total!) with square bases & capitals
@@ -1480,7 +1627,7 @@ export class MontrealHeroDistricts {
         const t = i / 4;
         const a = 0.28 + t * 0.92;
         const wx = side * (6.2 + (1 - Math.cos(a - 0.28)) * curveRadius * 1.65);
-        const wz = Math.sin(a - 0.28) * 5.2;
+        const wz = Math.sin(a - 0.28) * wingCurveAmp;
         const cBase = new THREE.Mesh(colBaseGeo, stoneTrimMat);
         cBase.position.set(wx, 1.12, wz);
         const cShaft = new THREE.Mesh(colShaftGeo, limestoneMat);
@@ -1513,8 +1660,16 @@ export class MontrealHeroDistricts {
       clockBack.position.set(px, 7.6, pz - 1.36);
       gates.add(pier, pBase, pCap, finial, clockFront, clockBack);
 
-      // Solid carved McGILL UNIVERSITY frieze plaque on each curved wing
-      const [fx, fz] = plinthCurve[Math.floor(arcSegs * 0.5)];
+      // Expose world-space pier base collider
+      const [pwx, pwz] = toWorldXZ(px, pz);
+      this.roddickGatesColliders.push(this.makeOrientedBoxCollider(pwx, pwz, 1.65, 1.65, gateRotY));
+
+      // Solid carved McGILL UNIVERSITY frieze plaque following curved wing tangent
+      const midIdx = Math.floor(arcSegs * 0.5);
+      const [fx, fz] = plinthCurve[midIdx];
+      const [fx0, fz0] = plinthCurve[midIdx - 1];
+      const [fx1, fz1] = plinthCurve[midIdx + 1];
+      const fYaw = -Math.atan2(fz1 - fz0, fx1 - fx0);
       const fBox = new THREE.Mesh(this.track(new THREE.BoxGeometry(5.6, 0.78, 0.24)), [
         stoneTrimMat,
         stoneTrimMat,
@@ -1523,64 +1678,171 @@ export class MontrealHeroDistricts {
         friezeMat,
         friezeMat,
       ]);
-      fBox.position.set(fx, 6.8, fz + 0.88);
-      fBox.rotation.y = side * -0.35;
+      fBox.position.set(fx, 6.8, fz + 0.92);
+      fBox.rotation.y = fYaw;
       gates.add(fBox);
 
-      // Ornate black wrought-iron side gate leaf framing the central archway
-      const gateFrame = new THREE.Mesh(this.track(new THREE.BoxGeometry(3.2, 3.8, 0.12)), ironMat);
-      gateFrame.position.set(side * 2.4, 2.2, 0.2);
-      gateFrame.rotation.y = side * 0.45;
-      const topRail = new THREE.Mesh(this.track(new THREE.BoxGeometry(3.3, 0.22, 0.18)), bronzeMat);
-      topRail.position.set(side * 2.4, 4.15, 0.2);
-      topRail.rotation.y = side * 0.45;
-      gates.add(gateFrame, topRail);
-      for (let b = -3; b <= 3; b++) {
-        const picket = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.04, 0.04, 4.1, 5)), ironMat);
-        picket.position.set(side * 2.4 + b * 0.42, 2.25, 0.2 + b * 0.2 * side);
-        gates.add(picket);
+      // Open wrought-iron picket gates (NO solid black slab!), swung back against the piers
+      const leafGrp = new THREE.Group();
+      leafGrp.position.set(side * 3.6, 0, 0.0);
+      leafGrp.rotation.y = side * 1.3;
+      const picketGeo = this.track(new THREE.CylinderGeometry(0.04, 0.04, 4.1, 6));
+      for (let b = 0; b <= 6; b++) {
+        const picket = new THREE.Mesh(picketGeo, ironMat);
+        picket.position.set(side * (0.18 + b * 0.42), 2.25, 0);
+        picket.castShadow = true;
+        leafGrp.add(picket);
       }
+      const railGeo = this.track(new THREE.BoxGeometry(2.75, 0.12, 0.1));
+      const topBar = new THREE.Mesh(railGeo, bronzeMat);
+      topBar.position.set(side * 1.44, 4.1, 0);
+      const midBar = new THREE.Mesh(railGeo, ironMat);
+      midBar.position.set(side * 1.44, 2.2, 0);
+      const botBar = new THREE.Mesh(railGeo, ironMat);
+      botBar.position.set(side * 1.44, 0.55, 0);
+      leafGrp.add(topBar, midBar, botBar);
+      gates.add(leafGrp);
 
-      // Mature spreading canopy trees flanking the Roddick Gates approach
-      const trunkMat = this.track(new THREE.MeshStandardMaterial({ color: 0x4b3626, roughness: 0.92 }));
-      const canopyColors = [0x4c7c35, 0xc86428, 0xd89e2e];
+      // Record realistic Sugar Maple tree placements flanking the Roddick Gates lawn
       for (let ti = 0; ti < 2; ti++) {
-        const tx = side * (21.5 + ti * 6.8);
-        const tz = 5.5 - ti * 7.2;
-        const trunk = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.32, 0.48, 5.2, 8)), trunkMat);
-        trunk.position.set(tx, 2.6, tz);
-        trunk.castShadow = true;
-        const cMat = this.track(
-          new THREE.MeshStandardMaterial({
-            color: canopyColors[(ti + (side > 0 ? 1 : 0)) % canopyColors.length],
-            roughness: 0.88,
-          }),
-        );
-        const crownA = new THREE.Mesh(this.track(new THREE.DodecahedronGeometry(3.2, 1)), cMat);
-        crownA.position.set(tx, 6.8, tz);
-        crownA.scale.set(1.25, 0.85, 1.15);
-        crownA.castShadow = true;
-        const crownB = new THREE.Mesh(this.track(new THREE.DodecahedronGeometry(2.3, 1)), cMat);
-        crownB.position.set(tx + side * 1.4, 6.0, tz + 1.1);
-        gates.add(trunk, crownA, crownB);
+        const lx = side * (22.0 + ti * 6.5);
+        const lz = -3.0 - ti * 7.5;
+        const [twx, twz] = toWorldXZ(lx, lz);
+        treePlacements.push({
+          wx: twx,
+          wz: twz,
+          scale: 1.05 + ti * 0.18,
+          yaw: (side > 0 ? 1.1 : -0.7) + ti * 1.9,
+        });
       }
     }
     root.add(gates);
 
-    // B. Central stone approach walkway connecting straight from Roddick Gates to Arts Building
-    const walkPath = new THREE.Mesh(
-      this.track(new THREE.BoxGeometry(5.6, 0.14, 178)),
-      this.track(new THREE.MeshStandardMaterial({ color: 0xbcb8b0, roughness: 0.92 })),
-    );
-    walkPath.position.set(-647.5, sampleGroundY(-647.5, 88.9) + 0.08, 88.9);
-    walkPath.rotation.y = 0.82;
-    walkPath.receiveShadow = true;
-    root.add(walkPath);
+    // Build realistic multi-branch Sugar Maple trees from realisticTrees.ts (2 InstancedMesh draw calls)
+    if (treePlacements.length > 0) {
+      const trees = createRealisticTreeAssets();
+      this.realisticTrees = trees;
+      const n = treePlacements.length;
+      const trunkMesh = new THREE.InstancedMesh(trees.mapleTrunkGeo, trees.mapleTrunkMat, n);
+      const canopyMesh = new THREE.InstancedMesh(trees.mapleCanopyGeo, trees.mapleCanopyMat, n);
+      trunkMesh.name = 'mcgill-gate-tree-trunks';
+      canopyMesh.name = 'mcgill-gate-tree-canopies';
+      trunkMesh.castShadow = true;
+      trunkMesh.receiveShadow = true;
+      canopyMesh.castShadow = true;
+      canopyMesh.receiveShadow = true;
+      const dummy = new THREE.Object3D();
+      const rawColors = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const tp = treePlacements[i];
+        dummy.position.set(tp.wx, sampleGroundY(tp.wx, tp.wz), tp.wz);
+        dummy.rotation.set(0, tp.yaw, 0);
+        dummy.scale.setScalar(tp.scale);
+        dummy.updateMatrix();
+        trunkMesh.setMatrixAt(i, dummy.matrix);
+        canopyMesh.setMatrixAt(i, dummy.matrix);
+        // Subtle 25% autumn-amber sugar maple accent among lush summer maples
+        if (i === 1) {
+          rawColors[i * 3] = 0.66;
+          rawColors[i * 3 + 1] = 0.48;
+          rawColors[i * 3 + 2] = 0.27;
+        } else {
+          rawColors[i * 3] = 0.25 + (i % 3) * 0.04;
+          rawColors[i * 3 + 1] = 0.48 + (i % 2) * 0.06;
+          rawColors[i * 3 + 2] = 0.18;
+        }
+      }
+      trunkMesh.instanceMatrix.needsUpdate = true;
+      canopyMesh.instanceMatrix.needsUpdate = true;
+      applyMapleInstanceTints(canopyMesh, rawColors);
+      root.add(trunkMesh, canopyMesh);
+    }
 
-    // C. Classic Montreal HOT DOG CART parked cleanly BESIDE the McGill approach road!
+    // B. Terrain-following 9 m wide McGill Campus Drive (granite pavers + darker drainage curbs)
+    const drivePolyline: ReadonlyArray<readonly [number, number]> = [
+      [-519.6, 136.3],
+      [-649.3, 45.1],
+      [-659.2, 38.1],
+      [-718.5, -4.2],
+    ];
+    let graniteTex: THREE.CanvasTexture | null = null;
+    if (typeof document !== 'undefined') {
+      const gc = document.createElement('canvas');
+      gc.width = 256;
+      gc.height = 256;
+      const gctx = gc.getContext('2d');
+      if (gctx) {
+        gctx.fillStyle = '#5a5e63';
+        gctx.fillRect(0, 0, 256, 256);
+        for (let row = 0; row < 16; row++) {
+          const offset = (row % 2) * 16;
+          for (let col = -1; col < 9; col++) {
+            const v = 138 + ((row * 13 + col * 29) & 23);
+            gctx.fillStyle = `rgb(${v}, ${v - 2}, ${v - 5})`;
+            gctx.fillRect(col * 32 + offset + 2, row * 16 + 2, 28, 12);
+          }
+        }
+        graniteTex = new THREE.CanvasTexture(gc);
+        graniteTex.colorSpace = THREE.SRGBColorSpace;
+        graniteTex.wrapS = THREE.RepeatWrapping;
+        graniteTex.wrapT = THREE.RepeatWrapping;
+        this.track(graniteTex);
+      }
+    }
+    const driveMat = this.track(
+      new THREE.MeshStandardMaterial({
+        ...(graniteTex ? { map: graniteTex } : {}),
+        color: graniteTex ? 0xffffff : 0x9b9ca0,
+        roughness: 0.86,
+        metalness: 0.04,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+    );
+    const curbMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x45494f,
+        roughness: 0.9,
+        metalness: 0.05,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      }),
+    );
+    const driveGeo = this.buildTerrainRibbonGeometry(
+      drivePolyline,
+      9.0,
+      sampleGroundY,
+      0.10,
+      4.0,
+      2.6,
+      6.0,
+    );
+    const driveMesh = new THREE.Mesh(driveGeo, driveMat);
+    driveMesh.name = 'mcgill-campus-drive';
+    driveMesh.receiveShadow = true;
+    root.add(driveMesh);
+    for (const edgeSide of [-1, 1]) {
+      const curbGeo = this.buildTerrainRibbonGeometry(
+        drivePolyline,
+        0.38,
+        sampleGroundY,
+        0.13,
+        4.0,
+        1.0,
+        6.0,
+        edgeSide * 4.5,
+      );
+      const curbMesh = new THREE.Mesh(curbGeo, curbMat);
+      curbMesh.receiveShadow = true;
+      root.add(curbMesh);
+    }
+
+    // C. Classic Montreal HOT DOG CART parked cleanly BESIDE the McGill approach road (shifted +40, -32)
     const cart = new THREE.Group();
-    cart.position.set(-606.0, sampleGroundY(-606.0, 126.0), 126.0);
-    cart.rotation.y = 0.65;
+    cart.position.set(-566.0, sampleGroundY(-566.0, 94.0), 94.0);
+    cart.rotation.y = 0.96;
     const steelMat = this.track(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.82 }));
     const cartBody = new THREE.Mesh(this.track(new THREE.BoxGeometry(2.1, 1.05, 1.0)), steelMat);
     cartBody.position.y = 0.72;
@@ -1612,22 +1874,22 @@ export class MontrealHeroDistricts {
     cart.add(cartBody, umbPole, umbTop);
     root.add(cart);
 
-    // D. Animated bright flying frisbee tossed between students playing on Lower Field!
-    this.frisbeeBaseY = sampleGroundY(-642, 95);
+    // D. Animated bright flying frisbee tossed between students playing on Lower Field (shifted +40, -32)
+    this.frisbeeBaseY = sampleGroundY(-602, 63);
     this.frisbeeMesh = new THREE.Mesh(
       this.track(new THREE.CylinderGeometry(0.28, 0.30, 0.06, 12)),
       this.track(new THREE.MeshBasicMaterial({ color: 0xff5a1f })),
     );
-    this.frisbeeMesh.position.set(-642, this.frisbeeBaseY + 2.2, 95);
+    this.frisbeeMesh.position.set(-602, this.frisbeeBaseY + 2.2, 63);
     root.add(this.frisbeeMesh);
 
     // E. Photo-matched Neoclassical McGILL ARTS BUILDING + triangular pediment + copper cupola!
-    const ax = -717.8;
-    const az = 22.2;
+    const ax = -757.0;
+    const az = -21.0;
     const agy = sampleGroundY(ax, az);
     const arts = new THREE.Group();
     arts.position.set(ax, agy, az);
-    arts.rotation.y = 0.6;
+    arts.rotation.y = 0.96;
 
     // Symmetrical left & right 2-story greystone wings w/ dark slate roofs & stone balustrades
     const leftWing = new THREE.Mesh(this.track(new THREE.BoxGeometry(24, 12.5, 19)), artsWallMat);
@@ -1769,7 +2031,7 @@ export class MontrealHeroDistricts {
     const hgy = sampleGroundY(hx, hz);
     const hGrp = new THREE.Group();
     hGrp.position.set(hx, hgy, hz);
-    hGrp.rotation.y = 0.62;
+    hGrp.rotation.y = 0.97;
 
     // Recessed dark-glass mullioned lobby core fronted by 24 sculpted concrete arcade columns (matches real photo!)
     const lobbyTex = createWindowRibbonTex('#101924', '#1d3247', '#090e15', 2, 12, 0.84, 0.82);
@@ -1839,7 +2101,7 @@ export class MontrealHeroDistricts {
     const ez = 1046.8;
     const ev = new THREE.Mesh(this.track(new THREE.BoxGeometry(52, 67, 40)), evMat);
     ev.position.set(ex, sampleGroundY(ex, ez) + 33.5, ez);
-    ev.rotation.y = 0.62;
+    ev.rotation.y = -0.60;
     ev.castShadow = true;
     root.add(ev);
 
@@ -1847,7 +2109,7 @@ export class MontrealHeroDistricts {
     const mz = 1079.7;
     const mb = new THREE.Mesh(this.track(new THREE.BoxGeometry(48, 53, 38)), mbMat);
     mb.position.set(mx, sampleGroundY(mx, mz) + 26.5, mz);
-    mb.rotation.y = 0.62;
+    mb.rotation.y = -0.69;
     mb.castShadow = true;
     root.add(mb);
 
@@ -1857,7 +2119,7 @@ export class MontrealHeroDistricts {
     const gmY = sampleGroundY(gmX, gmZ);
     const gm = new THREE.Group();
     gm.position.set(gmX, gmY, gmZ);
-    gm.rotation.y = 0.62;
+    gm.rotation.y = 0.97;
     const silverCanopyMat = this.track(
       new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.28, metalness: 0.72 }),
     );
@@ -1868,7 +2130,7 @@ export class MontrealHeroDistricts {
       new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.7 }),
     );
     const canopy = new THREE.Mesh(
-      this.track(new THREE.CylinderGeometry(7.2, 7.2, 0.48, 20, 1, false, 0, Math.PI)),
+      this.track(new THREE.CylinderGeometry(7.2, 7.2, 0.48, 20, 1, false, -Math.PI / 2, Math.PI)),
       silverCanopyMat,
     );
     canopy.position.set(0, 4.6, 0);
@@ -1878,16 +2140,16 @@ export class MontrealHeroDistricts {
       col.position.set(px, 2.3, 1.8);
       gm.add(col);
     }
-    const orangeBand = new THREE.Mesh(this.track(new THREE.BoxGeometry(14.6, 0.46, 1.2)), orangeAccentMat);
-    orangeBand.position.set(0, 5.1, 3.1);
+    const orangeBand = new THREE.Mesh(this.track(new THREE.BoxGeometry(14.6, 0.46, 0.8)), orangeAccentMat);
+    orangeBand.position.set(0, 5.05, 0.4);
     const gmSign = createSignTex('MÉTRO GUY-CONCORDIA · PAVILLON GM', '#0055a4', '#ffffff', '#ef4444', 512, 80);
     if (gmSign) {
       this.track(gmSign);
       const gmMat = this.track(new THREE.MeshBasicMaterial({ map: gmSign }));
       const gBannerF = new THREE.Mesh(this.track(new THREE.PlaneGeometry(10.5, 1.65)), gmMat);
-      gBannerF.position.set(0, 4.5, 7.0);
+      gBannerF.position.set(0, 4.9, 7.55);
       const gBannerB = new THREE.Mesh(this.track(new THREE.PlaneGeometry(10.5, 1.65)), gmMat);
-      gBannerB.position.set(0, 4.5, 6.9);
+      gBannerB.position.set(0, 4.9, 7.45);
       gBannerB.rotation.y = Math.PI;
       gm.add(gBannerF, gBannerB);
     }
@@ -2050,8 +2312,23 @@ export class MontrealHeroDistricts {
     const cobbleMat = this.track(
       new THREE.MeshStandardMaterial(
         cobbleTex
-          ? { map: cobbleTex, color: 0xffffff, roughness: 0.80, metalness: 0.04 }
-          : { color: 0x8d786c, roughness: 0.80, metalness: 0.04 },
+          ? {
+              map: cobbleTex,
+              color: 0xffffff,
+              roughness: 0.80,
+              metalness: 0.04,
+              polygonOffset: true,
+              polygonOffsetFactor: -4,
+              polygonOffsetUnits: -4,
+            }
+          : {
+              color: 0x8d786c,
+              roughness: 0.80,
+              metalness: 0.04,
+              polygonOffset: true,
+              polygonOffsetFactor: -4,
+              polygonOffsetUnits: -4,
+            },
       ),
     );
 
@@ -2105,25 +2382,25 @@ export class MontrealHeroDistricts {
     }
 
     for (const line of stPaulPolylines) {
+      // Terrain-following cobblestone ribbon constrained to roadway width (6.4 m < 6.8 m road)
+      const ribbonGeo = this.buildTerrainRibbonGeometry(
+        line,
+        6.4,
+        sampleGroundY,
+        0.095,
+        4.0,
+        2.2,
+        5.5,
+      );
+      const ribbonMesh = new THREE.Mesh(ribbonGeo, cobbleMat);
+      ribbonMesh.name = 'rue-saint-paul-cobbles';
+      ribbonMesh.receiveShadow = true;
+      root.add(ribbonMesh);
+
       for (let i = 0; i < line.length - 1; i++) {
         const [ax, az] = line[i];
         const [bx, bz] = line[i + 1];
         const len = Math.hypot(bx - ax, bz - az);
-        const mx = (ax + bx) * 0.5;
-        const mz = (az + bz) * 0.5;
-        const sy = sampleGroundY(mx, mz);
-        const segGeo = this.track(new THREE.PlaneGeometry(7.2, len + 2.0));
-        segGeo.rotateX(-Math.PI / 2);
-        const uv = segGeo.attributes.uv as THREE.BufferAttribute;
-        for (let u = 0; u < uv.count; u++) {
-          uv.setXY(u, uv.getX(u) * 2.2, uv.getY(u) * (len / 5.5));
-        }
-        const segMesh = new THREE.Mesh(segGeo, cobbleMat);
-        segMesh.position.set(mx, sy + 0.165, mz);
-        segMesh.rotation.y = Math.atan2(bx - ax, bz - az);
-        segMesh.receiveShadow = true;
-        root.add(segMesh);
-
         const count = Math.max(1, Math.floor(len / 44));
         for (let k = 0; k < count; k++) {
           const t = (k + 0.5) / count;
@@ -2227,9 +2504,9 @@ export class MontrealHeroDistricts {
       this.xmasRedMat.color.setHex(0xff2b47).multiplyScalar(twinkleR);
     }
 
-    // Iconic restrained glowing emerald-green Complexe Desjardins crowns!
+    // Subtle Desjardins emerald accent (no glowing crown band)
     if (this.desjardinsGreenMat) {
-      this.desjardinsGreenMat.emissiveIntensity = 0.65 + twilightFactor * 1.15;
+      this.desjardinsGreenMat.emissiveIntensity = 0.18 + twilightFactor * 0.35;
     }
 
     // Smooth figure-8 ice skaters on Esplanade Tranquille rink!
@@ -2257,13 +2534,13 @@ export class MontrealHeroDistricts {
       this.marketGlowMat.emissiveIntensity = 0.55 + twilightFactor * 1.1;
     }
 
-    // Animated frisbee arcing gracefully between students playing on McGill Lower Field!
+    // Animated frisbee arcing gracefully between students playing on McGill Lower Field (shifted +40, -32)
     if (this.frisbeeMesh) {
       const phase = (this.elapsed * 0.72) % 2;
       const u = phase <= 1 ? phase : 2 - phase;
       const arc = Math.sin(u * Math.PI) * 2.6;
-      this.frisbeeMesh.position.x = -652 + u * 22;
-      this.frisbeeMesh.position.z = 86 + u * 16;
+      this.frisbeeMesh.position.x = -612 + u * 22;
+      this.frisbeeMesh.position.z = 54 + u * 16;
       this.frisbeeMesh.position.y = this.frisbeeBaseY + 1.4 + arc;
       this.frisbeeMesh.rotation.y = this.elapsed * 12;
     }
@@ -2279,5 +2556,7 @@ export class MontrealHeroDistricts {
   dispose(): void {
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
+    this.realisticTrees?.dispose();
+    this.realisticTrees = null;
   }
 }

@@ -1,8 +1,14 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { CityPropsManager, findUpcomingBusStop, type BusStopEntry } from '../cityProps';
+import type { RoadSegmentIndex } from '../chunkBuilder';
+import type { TerrainSampler } from '../terrain';
 import {
   computeLaneOffset,
   computeTurnSetback,
   DEFAULT_MAX_F1_X,
+  DEFAULT_MIN_LENGTH_M,
   DEFAULT_SNAP_RADIUS_M,
   RoadGraph,
   type RoadSegmentLike,
@@ -35,7 +41,7 @@ describe('RoadGraph', () => {
       expect(graph.nodes[e2.startNode].edges).toHaveLength(1);
     });
 
-    it('excludes F1 circuit segments, non-drivable kinds (> 2), and short stubs (< 10m)', () => {
+    it('excludes F1 circuit segments, non-drivable kinds (> 2), and collapsed segments while keeping short non-collapsed pieces by default', () => {
       const roads: RoadSegmentLike[] = [
         // Valid Montreal arterial
         { x1: 0, z1: 0, x2: 80, z2: 0, name: 'Boulevard René-Lévesque', kind: 1, widthM: 14 },
@@ -45,13 +51,74 @@ describe('RoadGraph', () => {
         { x1: DEFAULT_MAX_F1_X, z1: 0, x2: DEFAULT_MAX_F1_X + 60, z2: 0, name: 'Île Notre-Dame', kind: 1, widthM: 12 },
         // Bike path / footway (kind > 2)
         { x1: 0, z1: 20, x2: 80, z2: 20, name: 'Piste cyclable', kind: 4, widthM: 3 },
-        // Too short (< 10m)
-        { x1: 0, z1: 40, x2: 7, z2: 40, name: 'Stub', kind: 2, widthM: 8 },
+        // Both endpoints snap to same node (3m <= 4.5m snapRadius) -> dropped
+        { x1: 0, z1: 40, x2: 3, z2: 40, name: 'CollapsedStub', kind: 2, widthM: 8 },
+        // Short (< 10m) but endpoints do NOT snap to same node (7m > 4.5m) -> kept by default
+        { x1: 0, z1: 60, x2: 7, z2: 60, name: 'ShortConnector', kind: 2, widthM: 8 },
       ];
 
+      expect(DEFAULT_MIN_LENGTH_M).toBe(0);
       const graph = RoadGraph.build(roads);
+      expect(graph.edges.map((e) => e.name)).toEqual(['Boulevard René-Lévesque', 'ShortConnector']);
+
+      // Explicit minLengthM remains backwards-compatible
+      const filtered = RoadGraph.build(roads, { minLengthM: 10 });
+      expect(filtered.edges.map((e) => e.name)).toEqual(['Boulevard René-Lévesque']);
+    });
+
+    it('merges redundant collinear degree-2 nodes connected by short (< 10m) fragments', () => {
+      const graph = RoadGraph.build([
+        { x1: 0, z1: 0, x2: 50, z2: 0, name: 'Rue Saint-Denis', kind: 1, widthM: 12 },
+        { x1: 50, z1: 0, x2: 57, z2: 0, name: 'Rue Saint-Denis', kind: 1, widthM: 12 },
+        { x1: 57, z1: 0, x2: 110, z2: 0, name: 'Rue Saint-Denis', kind: 1, widthM: 12 },
+      ]);
       expect(graph.edges).toHaveLength(1);
-      expect(graph.edges[0].name).toBe('Boulevard René-Lévesque');
+      expect(graph.nodes).toHaveLength(2);
+      expect(graph.edges[0].length).toBeCloseTo(110, 4);
+      expect(graph.nodes[0].id).toBe(0);
+      expect(graph.nodes[1].id).toBe(1);
+      expect(graph.edges[0].id).toBe(0);
+    });
+
+    it('keeps dead ends below 260 across real Montreal public/chunks/*.json data', () => {
+      const chunksDir = path.resolve(process.cwd(), 'public/chunks');
+      const manifest = JSON.parse(fs.readFileSync(path.join(chunksDir, 'manifest.json'), 'utf8')) as {
+        chunks: string[];
+      };
+      const roads: RoadSegmentLike[] = [];
+      for (const ck of manifest.chunks) {
+        const data = JSON.parse(fs.readFileSync(path.join(chunksDir, `${ck}.json`), 'utf8')) as {
+          n?: string[];
+          r: Array<[number, number, number, number[]]>;
+        };
+        const names = data.n ?? [];
+        for (const [kind, widthM, nameIdx, rawFlat] of data.r) {
+          const rawN = Math.floor(rawFlat.length / 2);
+          for (let i = 0; i < rawN - 1; i++) {
+            roads.push({
+              x1: rawFlat[i * 2],
+              z1: rawFlat[i * 2 + 1],
+              x2: rawFlat[(i + 1) * 2],
+              z2: rawFlat[(i + 1) * 2 + 1],
+              name: names[nameIdx] ?? '',
+              kind,
+              widthM,
+            });
+          }
+        }
+      }
+
+      const graph = RoadGraph.build(roads);
+      const deadEnds = graph.getDeadEndCount();
+      expect(graph.nodes.length).toBeGreaterThan(3000);
+      expect(deadEnds).toBeLessThan(260);
+      // Verify node/edge index invariants after collinear merge compaction
+      for (let i = 0; i < graph.nodes.length; i++) {
+        expect(graph.nodes[i].id).toBe(i);
+      }
+      for (let i = 0; i < graph.edges.length; i++) {
+        expect(graph.edges[i].id).toBe(i);
+      }
     });
   });
 
@@ -367,6 +434,117 @@ describe('RoadGraph', () => {
 
       // Out-of-range minDist/maxDist returns null
       expect(graph.pickRandomSpawn(0, 0, 150, 200, { rng: makeMulberry32(1) })).toBeNull();
+    });
+  });
+
+  describe('STM bus stop detection & dwell behavior', () => {
+    it('matches only right-hand same-direction stops 0–30m ahead and respects cooldown', () => {
+      const rightStop: BusStopEntry = {
+        x: 20,
+        z: 6,
+        dirX: 1,
+        dirZ: 0,
+        segId: 'chunk0:0',
+        side: 1,
+      };
+      const leftStop: BusStopEntry = {
+        x: 15,
+        z: -6,
+        dirX: 1,
+        dirZ: 0,
+        segId: 'chunk0:1',
+        side: 1,
+      };
+      const oppStop: BusStopEntry = {
+        x: 18,
+        z: 6,
+        dirX: -1,
+        dirZ: 0,
+        segId: 'chunk0:2',
+        side: 1,
+      };
+      const stops = [rightStop, leftStop, oppStop];
+      const cooldowns = new Map<string, number>();
+
+      const match = findUpcomingBusStop(0, 2, 1, 0, 5.65, stops, cooldowns, 0);
+      expect(match).not.toBeNull();
+      expect(match!.stop.segId).toBe('chunk0:0');
+      expect(match!.along).toBeCloseTo(20 - 5.65, 4);
+
+      cooldowns.set('chunk0:0', 40);
+      expect(findUpcomingBusStop(0, 2, 1, 0, 5.65, stops, cooldowns, 10)).toBeNull();
+      expect(findUpcomingBusStop(0, 2, 1, 0, 5.65, stops, cooldowns, 41)?.stop.segId).toBe('chunk0:0');
+    });
+
+    it('decelerates an STM bus smoothly to 0 near a right-hand stop and dwells for >= 8s', () => {
+      const flatTerrain = {
+        getHeight: () => 0,
+        getNormal: () => [0, 1, 0] as [number, number, number],
+        isReady: () => true,
+      } as unknown as TerrainSampler;
+
+      const roads: RoadSegmentIndex[] = [
+        { x1: -200, z1: 0, x2: 200, z2: 0, name: 'Rue Sherbrooke', kind: 1, widthM: 12 },
+      ];
+
+      const mgr = new CityPropsManager(flatTerrain);
+      // Keep rider far from road so rider yielding wedge never interferes
+      mgr.syncTraffic(roads, 0, 100);
+      const statsInit = mgr.getTrafficStats();
+      expect(statsInit.buses).toBeGreaterThanOrEqual(6);
+
+      const agents = mgr.getVehicleColliders() as unknown as Array<{
+        kind: string;
+        x: number;
+        z: number;
+        fwdX: number;
+        fwdZ: number;
+        halfL: number;
+        curSpeedMs: number;
+      }>;
+      const bus = agents.find((a) => a.kind === 'bus')!;
+      expect(bus).toBeDefined();
+      const policeCount = agents.filter((a) => a.kind === 'police').length;
+      expect(policeCount).toBeLessThanOrEqual(1);
+
+      // Place a right-hand bus stop 22m ahead of the bus's nose matching its travel direction
+      const rightX = -bus.fwdZ;
+      const rightZ = bus.fwdX;
+      const stop: BusStopEntry = {
+        x: bus.x + bus.fwdX * (bus.halfL + 22) + rightX * 5.45,
+        z: bus.z + bus.fwdZ * (bus.halfL + 22) + rightZ * 5.45,
+        dirX: bus.fwdX,
+        dirZ: bus.fwdZ,
+        segId: 'test:stop-1',
+        side: 1,
+      };
+      mgr.setBusStops([stop]);
+
+      // Step simulation at 20 Hz up to 15s until the bus reaches speed 0 and starts dwelling
+      const dt = 0.05;
+      let stoppedAtSec = -1;
+      for (let step = 0; step < 300; step++) {
+        mgr.stepTraffic(dt, 0, 100);
+        if (mgr.getTrafficStats().dwelling > 0 && bus.curSpeedMs === 0) {
+          stoppedAtSec = (step + 1) * dt;
+          break;
+        }
+      }
+      expect(stoppedAtSec).toBeGreaterThan(0);
+
+      // Verify bus remains dwelling at speed 0 for at least 7.9s (dwell target is 8–20s)
+      let dwellObservedSec = 0;
+      for (let step = 0; step < 500; step++) {
+        mgr.stepTraffic(dt, 0, 100);
+        if (mgr.getTrafficStats().dwelling > 0) {
+          expect(bus.curSpeedMs).toBe(0);
+          dwellObservedSec += dt;
+        } else if (dwellObservedSec > 0) {
+          break;
+        }
+      }
+      expect(dwellObservedSec).toBeGreaterThanOrEqual(7.9);
+      mgr.dispose();
     });
   });
 });

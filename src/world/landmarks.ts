@@ -2035,11 +2035,23 @@ export class MontrealLandmarks {
     }
 
     // Approach coordinates relative to bridgeRoot (midX, 0, midZ)
-    const pWestEnd = new THREE.Vector3(1327.4 - midX, 16.0, -2181.5 - midZ);
+    const westEndX = 1327.4;
+    const westEndZ = -2181.5;
+    const eastEndX = 3569.1;
+    const eastEndZ = -1859.8;
+    const pWestEnd = new THREE.Vector3(
+      westEndX - midX,
+      this.terrain.getHeight(westEndX, westEndZ) + 0.08,
+      westEndZ - midZ,
+    );
     const p23 = toWorldLocal(-295.2, deckY, 0);
     const p26 = toWorldLocal(295.2, deckY, 0);
     const pEastMid = new THREE.Vector3(2596.7 - midX, 38.0, -1743.7 - midZ);
-    const pEastEnd = new THREE.Vector3(3569.1 - midX, 14.0, -1859.8 - midZ);
+    const pEastEnd = new THREE.Vector3(
+      eastEndX - midX,
+      this.terrain.getHeight(eastEndX, eastEndZ) + 0.08,
+      eastEndZ - midZ,
+    );
 
     const westRot = -Math.atan2(p23.z - pWestEnd.z, p23.x - pWestEnd.x);
     for (let i = 1; i <= 4; i++) {
@@ -2181,12 +2193,30 @@ export class MontrealLandmarks {
     });
     bridgeRoot.add(new THREE.Mesh(steelGeo, steelMat));
 
-    // DC 3: Roadway decks (main cantilever + west approach viaduct + east Craig's Curve viaduct)
+    // DC 3: Roadway decks (main cantilever + west/east approach viaducts + sloped aprons to grade)
+    const westDir = new THREE.Vector3(pWestEnd.x - p23.x, 0, pWestEnd.z - p23.z).normalize();
+    const westApronX = westEndX + westDir.x * 28.0;
+    const westApronZ = westEndZ + westDir.z * 28.0;
+    const pWestApron = new THREE.Vector3(
+      westApronX - midX,
+      this.terrain.getHeight(westApronX, westApronZ) - 0.15,
+      westApronZ - midZ,
+    );
+    const eastDir = new THREE.Vector3(pEastEnd.x - pEastMid.x, 0, pEastEnd.z - pEastMid.z).normalize();
+    const eastApronX = eastEndX + eastDir.x * 28.0;
+    const eastApronZ = eastEndZ + eastDir.z * 28.0;
+    const pEastApron = new THREE.Vector3(
+      eastApronX - midX,
+      this.terrain.getHeight(eastApronX, eastApronZ) - 0.15,
+      eastApronZ - midZ,
+    );
     const deckParts: THREE.BufferGeometry[] = [
       makeDeckSpan(toWorldLocal(-295.2, deckY, 0), toWorldLocal(295.2, deckY, 0), deckW, 1.8),
+      makeDeckSpan(pWestApron, pWestEnd, deckW * 0.92, 1.6),
       makeDeckSpan(pWestEnd, p23, deckW * 0.92, 1.6),
       makeDeckSpan(p26, pEastMid, deckW * 0.92, 1.6),
       makeDeckSpan(pEastMid, pEastEnd, deckW * 0.9, 1.6),
+      makeDeckSpan(pEastEnd, pEastApron, deckW * 0.9, 1.6),
     ];
     const deckGeo = mergeGeometries(deckParts);
     const deckMat = new THREE.MeshStandardMaterial({
@@ -5574,8 +5604,8 @@ export class MontrealLandmarks {
     pGeo.rotateX(-Math.PI / 2);
 
     spots.forEach(([x, z], idx) => {
-      // Canonical curb stack: road +0.10, REV +0.13..0.16, crosswalks +0.155, potholes +0.165, sidewalks +0.20
-      const y = this.terrain.getHeight(x, z) + 0.165;
+      // Canonical curb stack: road +0.08, potholes +0.09 (Y_OFF_ROAD + 0.01), REV +0.13, crosswalks +0.155, sidewalks +0.20
+      const y = this.terrain.getHeight(x, z) + 0.09;
       const m = new THREE.Mesh(pGeo, pMat);
       m.position.set(x, y, z);
       m.rotation.y = idx * 0.85;

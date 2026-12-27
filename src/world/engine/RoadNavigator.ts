@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ActiveRouteInfo, NeighborhoodSpot } from '../types';
 import type { VehicleCollider } from '../collision';
+import { Y_OFF_ROAD } from '../workers/chunkBuffers';
 import {
   RoadGraph,
   type RoadEdge,
@@ -85,7 +86,7 @@ export const HERO_TOUR_SPOT_IDS: readonly string[] = [
 const UNREACHABLE = 1e9;
 const MAX_LOCAL_ROUTE_DIST_M = 900;
 const APPROACH_OFFSET_M = 260;
-const RIBBON_Y_OFFSET_M = 0.22;
+export const RIBBON_Y_OFFSET_M = Y_OFF_ROAD + 0.03;
 const RIBBON_HALF_WIDTH_M = 0.56;
 const SAMPLE_SPACING_M = 2.0;
 
@@ -490,9 +491,43 @@ export class RoadNavigator {
         lay(edge, dir, s, T.atS);
         break;
       }
-      lay(edge, dir, s, dir === 1 ? edge.length : 0);
+      const endS = dir === 1 ? edge.length : 0;
       const next = this.nextEdge(T, dir === 1 ? edge.endNode : edge.startNode, edge.id);
       if (!next) return null;
+
+      // True dead end U-turn: emit a smooth C1-tangent semicircular arc instead of flipping lane sides
+      if (next.edge.id === edge.id && next.dir === -dir) {
+        const origKind = this.edgeOrigKind[edge.id] ?? edge.kind;
+        const laneOffset =
+          origKind === 5 ? 0 : Math.min(2.8, Math.max(0.85, edge.widthM * 0.25));
+        const canPullBack = laneOffset > 0.1 && Math.abs(endS - s) > laneOffset * 1.1;
+        const turnS = canPullBack ? endS - dir * laneOffset : endS;
+
+        lay(edge, dir, s, turnS);
+
+        if (laneOffset > 0.1) {
+          const fx = edge.dx * dir;
+          const fz = edge.dz * dir;
+          const rx = -fz;
+          const rz = fx;
+          const cx = edge.x1 + edge.dx * turnS;
+          const cz = edge.z1 + edge.dz * turnS;
+          const arcSteps = 8;
+          for (let k = 1; k < arcSteps; k++) {
+            const a = (k / arcSteps) * Math.PI;
+            const ax = cx + (Math.cos(a) * rx + Math.sin(a) * fx) * laneOffset;
+            const az = cz + (Math.cos(a) * rz + Math.sin(a) * fz) * laneOffset;
+            raw.push([ax, az]);
+          }
+        }
+
+        edge = next.edge;
+        dir = next.dir;
+        s = turnS;
+        continue;
+      }
+
+      lay(edge, dir, s, endS);
       edge = next.edge;
       dir = next.dir;
       s = dir === 1 ? 0 : edge.length;

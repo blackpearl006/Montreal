@@ -1,9 +1,9 @@
 /**
  * Pure TypeScript Montreal Road Network Graph (ZERO Three.js imports — 100% Node unit-testable).
  *
- * Stitches disconnected per-chunk road segments (`kind <= 2`, non-F1 `x < 2500`, `length >= 10m`)
+ * Stitches disconnected per-chunk road segments (`kind <= 2`, non-F1 `x < 2500`, non-collapsed after snapping)
  * into connected intersection nodes via anchor-locked spatial-hash endpoint snapping (`<= 4.5m`)
- * plus T-junction interior edge splitting, and provides smooth quadratic Bézier turn arcs.
+ * plus T-junction interior edge splitting, merges short collinear fragments, and provides smooth quadratic Bézier turn arcs.
  */
 
 export interface RoadSegmentLike {
@@ -112,8 +112,11 @@ export interface ChooseNextOptions {
 }
 
 export const DEFAULT_SNAP_RADIUS_M = 4.5;
-export const DEFAULT_MIN_LENGTH_M = 10;
+export const DEFAULT_MIN_LENGTH_M = 0;
 export const DEFAULT_MAX_F1_X = 2500;
+const SHORT_MERGE_LEN_M = 10;
+const COLLINEAR_MERGE_DOT = 0.995;
+const COLLINEAR_MAX_DEVIATION_M = 0.25;
 
 /**
  * Width-clamped right-hand lane offset guaranteeing even wide STM buses and snowplows
@@ -240,7 +243,7 @@ export class RoadGraph {
       if (mx >= maxF1X || (mx > 2600 && mz > -900 && mz < 1100)) continue;
 
       const rawLen = Math.hypot(seg.x2 - seg.x1, seg.z2 - seg.z1);
-      if (!Number.isFinite(rawLen) || rawLen < minLengthM) continue;
+      if (!Number.isFinite(rawLen) || rawLen <= 1e-4 || (minLengthM > 0 && rawLen < minLengthM)) continue;
 
       const startNode = getOrCreateNode(seg.x1, seg.z1);
       const endNode = getOrCreateNode(seg.x2, seg.z2);
@@ -251,7 +254,7 @@ export class RoadGraph {
       const dxRaw = nB.x - nA.x;
       const dzRaw = nB.z - nA.z;
       const snappedLen = Math.hypot(dxRaw, dzRaw);
-      if (snappedLen < 2.0) continue;
+      if (snappedLen < 1e-4) continue;
 
       const lo = startNode < endNode ? startNode : endNode;
       const hi = startNode < endNode ? endNode : startNode;
@@ -435,10 +438,168 @@ export class RoadGraph {
       }
     }
 
-    this.nodes = nodes;
-    this.edges = edges;
-    this.edgeByKey = edgeByKey;
+    // Pass 3: Merge redundant collinear degree-2 nodes where at least one incident piece is short (< 10m)
+    const removedNodes = new Uint8Array(nodes.length);
+    const removedEdges = new Uint8Array(edges.length);
+    const touchesShort = new Uint8Array(edges.length);
+    for (let i = 0; i < edges.length; i++) {
+      if (edges[i].length < SHORT_MERGE_LEN_M) touchesShort[i] = 1;
+    }
+    const pairExists = (aId: number, bId: number): boolean => {
+      const a = nodes[aId];
+      for (let i = 0; i < a.edges.length; i++) {
+        const eid = a.edges[i];
+        if (removedEdges[eid]) continue;
+        const e = edges[eid];
+        if ((e.startNode === aId && e.endNode === bId) || (e.startNode === bId && e.endNode === aId)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (let nid = 0; nid < nodes.length; nid++) {
+      if (removedNodes[nid]) continue;
+      const node = nodes[nid];
+      if (node.edges.length !== 2) continue;
+      const id0 = node.edges[0];
+      const id1 = node.edges[1];
+      if (removedEdges[id0] || removedEdges[id1] || id0 === id1) continue;
+      const e0 = edges[id0];
+      const e1 = edges[id1];
+      if (!touchesShort[id0] && !touchesShort[id1]) continue;
+      if (e0.kind !== e1.kind || e0.name !== e1.name) continue;
+
+      const otherAId = e0.startNode === nid ? e0.endNode : e0.startNode;
+      const otherBId = e1.startNode === nid ? e1.endNode : e1.startNode;
+      if (otherAId === otherBId || removedNodes[otherAId] || removedNodes[otherBId]) continue;
+      if (pairExists(otherAId, otherBId)) continue;
+
+      // Incoming vector into nid along e0, outgoing vector from nid along e1
+      const inX = e0.endNode === nid ? e0.dx : -e0.dx;
+      const inZ = e0.endNode === nid ? e0.dz : -e0.dz;
+      const outX = e1.startNode === nid ? e1.dx : -e1.dx;
+      const outZ = e1.startNode === nid ? e1.dz : -e1.dz;
+      if (inX * outX + inZ * outZ < COLLINEAR_MERGE_DOT) continue;
+
+      const nA = nodes[otherAId];
+      const nB = nodes[otherBId];
+      const cx = nB.x - nA.x;
+      const cz = nB.z - nA.z;
+      const cLen = Math.hypot(cx, cz);
+      if (cLen < 1e-4) continue;
+      const dev = Math.abs((node.x - nA.x) * cz - (node.z - nA.z) * cx) / cLen;
+      if (dev > COLLINEAR_MAX_DEVIATION_M) continue;
+
+      // Merge e1 into e0 so e0 spans nA -> nB
+      e0.startNode = otherAId;
+      e0.endNode = otherBId;
+      e0.x1 = nA.x;
+      e0.z1 = nA.z;
+      e0.x2 = nB.x;
+      e0.z2 = nB.z;
+      e0.length = cLen;
+      e0.dx = cx / cLen;
+      e0.dz = cz / cLen;
+      e0.widthM = Math.max(e0.widthM, e1.widthM);
+      touchesShort[id0] = 1;
+
+      const idxInB = nB.edges.indexOf(id1);
+      if (idxInB >= 0) {
+        nB.edges[idxInB] = id0;
+      } else {
+        nB.edges.push(id0);
+      }
+
+      removedEdges[id1] = 1;
+      removedNodes[nid] = 1;
+      if (e1.segKey && !edgeByKey.has(e1.segKey)) {
+        edgeByKey.set(e1.segKey, e0);
+      } else if (e1.segKey && edgeByKey.get(e1.segKey) === e1) {
+        edgeByKey.set(e1.segKey, e0);
+      }
+    }
+
+    // Compact nodes and edges if any collinear degree-2 nodes were merged
+    let mergedAny = false;
+    for (let i = 0; i < removedNodes.length; i++) {
+      if (removedNodes[i]) {
+        mergedAny = true;
+        break;
+      }
+    }
+
+    if (mergedAny) {
+      const nodeMap = new Int32Array(nodes.length).fill(-1);
+      const compactNodes: RoadNode[] = [];
+      for (let i = 0; i < nodes.length; i++) {
+        if (removedNodes[i]) continue;
+        nodeMap[i] = compactNodes.length;
+        compactNodes.push({ id: compactNodes.length, x: nodes[i].x, z: nodes[i].z, edges: [] });
+      }
+
+      const compactEdges: RoadEdge[] = [];
+      const compactEdgeByKey = new Map<string, RoadEdge>();
+      const oldToNewEdge = new Map<RoadEdge, RoadEdge>();
+
+      for (let i = 0; i < edges.length; i++) {
+        if (removedEdges[i]) continue;
+        const e = edges[i];
+        const newStart = nodeMap[e.startNode];
+        const newEnd = nodeMap[e.endNode];
+        if (newStart < 0 || newEnd < 0) continue;
+        const newEdge: RoadEdge = {
+          id: compactEdges.length,
+          segKey: e.segKey,
+          startNode: newStart,
+          endNode: newEnd,
+          x1: e.x1,
+          z1: e.z1,
+          x2: e.x2,
+          z2: e.z2,
+          length: e.length,
+          dx: e.dx,
+          dz: e.dz,
+          name: e.name,
+          kind: e.kind,
+          widthM: e.widthM,
+        };
+        compactEdges.push(newEdge);
+        oldToNewEdge.set(e, newEdge);
+        compactNodes[newStart].edges.push(newEdge.id);
+        compactNodes[newEnd].edges.push(newEdge.id);
+        if (!compactEdgeByKey.has(newEdge.segKey)) {
+          compactEdgeByKey.set(newEdge.segKey, newEdge);
+        }
+      }
+
+      for (const [k, v] of edgeByKey.entries()) {
+        if (!compactEdgeByKey.has(k)) {
+          const mapped = oldToNewEdge.get(v);
+          if (mapped) compactEdgeByKey.set(k, mapped);
+        }
+      }
+
+      this.nodes = compactNodes;
+      this.edges = compactEdges;
+      this.edgeByKey = compactEdgeByKey;
+    } else {
+      this.nodes = nodes;
+      this.edges = edges;
+      this.edgeByKey = edgeByKey;
+    }
     return this;
+  }
+
+  /**
+   * Count degree-1 (dead-end) nodes in the built graph.
+   */
+  getDeadEndCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.nodes.length; i++) {
+      if (this.nodes[i].edges.length === 1) count++;
+    }
+    return count;
   }
 
   findEdgeByKey(segKey: string): RoadEdge | null {

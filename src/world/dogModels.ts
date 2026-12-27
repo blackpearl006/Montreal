@@ -503,6 +503,78 @@ export class DogModelLibrary {
   }
 
   /**
+   * Create a pre-allocated reusable catenary leash mesh in world space (updated in-place
+   * with zero per-frame allocations via `updateLeash`).
+   */
+  createDynamicLeash(parentGroup: THREE.Group, dog: ArticulatedDogRig): THREE.Mesh {
+    const segs = 10;
+    const sides = 4;
+    const vertCount = (segs + 1) * sides;
+    const positions = new Float32Array(vertCount * 3);
+    const indices: number[] = [];
+    for (let i = 0; i < segs; i++) {
+      const a = i * sides;
+      const b = (i + 1) * sides;
+      for (let s = 0; s < sides; s++) {
+        const sNext = (s + 1) % sides;
+        indices.push(a + s, b + s, a + sNext);
+        indices.push(a + sNext, b + s, b + sNext);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
+    this.ownedGeos.push(geo);
+    const mesh = new THREE.Mesh(geo, this.leashMat);
+    mesh.frustumCulled = false;
+    mesh.userData.leashSegs = segs;
+    mesh.userData.leashSides = sides;
+    dog.leashMesh = mesh;
+    parentGroup.add(mesh);
+    return mesh;
+  }
+
+  /**
+   * Update a dynamic leash mesh in-place along a soft catenary between world `start` and `end`.
+   */
+  updateLeash(mesh: THREE.Mesh, start: THREE.Vector3, end: THREE.Vector3): void {
+    const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!posAttr) return;
+    const arr = posAttr.array as Float32Array;
+    const segs = (mesh.userData.leashSegs as number) || 10;
+    const sides = (mesh.userData.leashSides as number) || 4;
+    const r = 0.0085;
+    const sag = Math.min(0.24, Math.max(0.06, start.distanceTo(end) * 0.14));
+    const midX = (start.x + end.x) * 0.5;
+    const midY = Math.min(start.y, end.y) - sag;
+    const midZ = (start.z + end.z) * 0.5;
+
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const inv = 1 - t;
+      const px = inv * inv * start.x + 2 * inv * t * midX + t * t * end.x;
+      const py = inv * inv * start.y + 2 * inv * t * midY + t * t * end.y;
+      const pz = inv * inv * start.z + 2 * inv * t * midZ + t * t * end.z;
+
+      const base = i * sides * 3;
+      arr[base] = px + r;
+      arr[base + 1] = py;
+      arr[base + 2] = pz;
+      arr[base + 3] = px;
+      arr[base + 4] = py + r;
+      arr[base + 5] = pz;
+      arr[base + 6] = px - r;
+      arr[base + 7] = py;
+      arr[base + 8] = pz;
+      arr[base + 9] = px;
+      arr[base + 10] = py - r;
+      arr[base + 11] = pz;
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  /**
    * Animate trotting diagonal leg pairs, tail wag, playful bounce, or cute sitting pose.
    */
   animateDog(rig: ArticulatedDogRig, phase: number, speedFactor: number, seated = false): void {

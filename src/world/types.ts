@@ -571,8 +571,8 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     shortFr: 'Ste-Catherine',
     subtitleEn: '3-tower complex, glass atrium & Sainte-Catherine shops',
     subtitleFr: 'Complexe à 3 tours, atrium vitré et boutiques Ste-Catherine',
-    x: 156.9,
-    z: -264.7,
+    x: 116.6,
+    z: -198.9,
     headingDeg: 31.5,
   },
   {
@@ -583,9 +583,9 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     shortFr: 'McGill',
     subtitleEn: 'Greystone Arts Building, autumn maples & campus crowds',
     subtitleFr: 'Pavillon des Arts en pierre grise, érables et étudiants',
-    x: -547.2,
-    z: 176.4,
-    headingDeg: 304.6,
+    x: -513.0,
+    z: 140.0,
+    headingDeg: 305.1,
   },
   {
     id: 'concordia',

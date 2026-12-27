@@ -1,6 +1,3 @@
-// @ts-expect-error -- yuka 0.7.8 ships without bundled TypeScript declarations
-import { EntityManager, SeparationBehavior, Vector3, Vehicle, WanderBehavior } from 'yuka';
-
 export type SteeringAgentKind = 'pedestrian' | 'dog';
 
 export interface SteeringAgentOptions {
@@ -11,7 +8,7 @@ export interface SteeringAgentOptions {
   maxOffset?: number;
   /** Maximum steering offset speed (m/s). */
   maxSpeed?: number;
-  /** Weight for gentle Yuka WanderBehavior (mainly for playful park dogs). */
+  /** Optional gentle wander weight for playful park dogs. */
   wanderWeight?: number;
 }
 
@@ -23,50 +20,9 @@ export interface SteeringSyncEntry extends SteeringAgentOptions {
   z: number;
 }
 
-interface YukaVec3 {
-  x: number;
-  y: number;
-  z: number;
-  set(x: number, y: number, z: number): YukaVec3;
-  copy(v: YukaVec3): YukaVec3;
-}
-
-interface YukaBehavior {
-  active: boolean;
-  weight: number;
-  radius?: number;
-  distance?: number;
-  jitter?: number;
-}
-
-interface YukaVehicle {
-  position: YukaVec3;
-  velocity: YukaVec3;
-  maxSpeed: number;
-  maxForce: number;
-  mass: number;
-  boundingRadius: number;
-  neighborhoodRadius: number;
-  updateNeighborhood: boolean;
-  steering: {
-    add(behavior: YukaBehavior): void;
-    clear(): void;
-  };
-}
-
-interface YukaEntityManager {
-  add(entity: YukaVehicle): void;
-  remove(entity: YukaVehicle): void;
-  clear(): void;
-  update(delta: number): void;
-}
-
 interface ManagedAgent {
   id: string;
   kind: SteeringAgentKind;
-  vehicle: YukaVehicle;
-  separation: YukaBehavior;
-  wander: YukaBehavior | null;
   anchorX: number;
   anchorZ: number;
   offsetX: number;
@@ -74,9 +30,12 @@ interface ManagedAgent {
   maxOffset: number;
   radius: number;
   maxSpeed: number;
+  wanderWeight: number;
+  phase: number;
 }
 
 const ZERO_OFFSET = Object.freeze({ dx: 0, dz: 0 });
+const PEDESTRIAN_MAX_OFFSET_M = 0.4;
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
@@ -87,43 +46,46 @@ function clampFinite(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
 }
 
+function idPhase(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 6283) * 0.001;
+}
+
 /**
- * Lightweight, Node-safe wrapper around Yuka's EntityManager + Vehicle + SeparationBehavior
- * (and optional WanderBehavior for park dogs).
- *
- * Computes bounded local (dx, dz) sidestep offsets relative to each agent's canonical
- * sidewalk/path anchor so walkers maintain personal space and smoothly yield around the
- * player's BIXI without ever drifting off sidewalks into buildings or water.
+ * Lightweight, dependency-free, Node-safe local separation & BIXI avoidance solver.
+ * Replaces Yuka with a clean bounded ~30-line pairwise separation pass so pedestrians
+ * keep personal space, pair partners can share a single agent ID without drifting apart,
+ * and lateral offset stays strictly capped (<= 0.4 m for pedestrians).
  */
 export class YukaCrowdSteering {
-  private readonly manager: YukaEntityManager;
   private readonly agents = new Map<string, ManagedAgent>();
+  private readonly agentList: ManagedAgent[] = [];
   private readonly activeIdsBuf = new Set<string>();
   private readonly tmpOffset = { dx: 0, dz: 0 };
+  private clock = 0;
   private disposed = false;
-
-  constructor() {
-    this.manager = new EntityManager() as YukaEntityManager;
-    // Keep Vector3 referenced from the verified yuka import for future target behaviors.
-    void Vector3;
-  }
 
   get agentCount(): number {
     return this.agents.size;
   }
 
-  /**
-   * Add or update an agent's canonical anchor position and steering parameters.
-   */
   upsertAgent(id: string, x: number, z: number, opts?: SteeringAgentOptions): void {
     if (this.disposed || !id) return;
     const ax = finiteOr(x, 0);
     const az = finiteOr(z, 0);
     const kind: SteeringAgentKind = opts?.kind ?? 'pedestrian';
-    const radius = clampFinite(opts?.radius ?? (kind === 'dog' ? 0.95 : 1.15), 0.3, 6.0);
-    const maxOffset = clampFinite(opts?.maxOffset ?? (kind === 'dog' ? 1.4 : 0.95), 0.1, 4.0);
-    const maxSpeed = clampFinite(opts?.maxSpeed ?? (kind === 'dog' ? 1.8 : 1.35), 0.1, 6.0);
-    const wanderWeight = clampFinite(opts?.wanderWeight ?? (kind === 'dog' ? 0.25 : 0), 0, 2.0);
+    const radius = clampFinite(opts?.radius ?? (kind === 'dog' ? 0.9 : 0.95), 0.25, 4.0);
+    const rawMaxOff = opts?.maxOffset ?? (kind === 'dog' ? 1.1 : PEDESTRIAN_MAX_OFFSET_M);
+    const maxOffset =
+      kind === 'pedestrian'
+        ? clampFinite(rawMaxOff, 0.05, PEDESTRIAN_MAX_OFFSET_M)
+        : clampFinite(rawMaxOff, 0.1, 2.0);
+    const maxSpeed = clampFinite(opts?.maxSpeed ?? (kind === 'dog' ? 1.6 : 1.25), 0.1, 6.0);
+    const wanderWeight = clampFinite(opts?.wanderWeight ?? (kind === 'dog' ? 0.2 : 0), 0, 2.0);
 
     const existing = this.agents.get(id);
     if (existing) {
@@ -133,50 +95,13 @@ export class YukaCrowdSteering {
       existing.radius = radius;
       existing.maxOffset = maxOffset;
       existing.maxSpeed = maxSpeed;
-      existing.vehicle.boundingRadius = radius * 0.5;
-      existing.vehicle.neighborhoodRadius = Math.max(2.2, radius * 2.8);
-      existing.vehicle.maxSpeed = maxSpeed;
-      existing.vehicle.position.set(ax + existing.offsetX, 0, az + existing.offsetZ);
-      if (existing.wander) {
-        existing.wander.active = wanderWeight > 0;
-        existing.wander.weight = wanderWeight;
-      }
+      existing.wanderWeight = wanderWeight;
       return;
     }
 
-    const vehicle = new Vehicle() as YukaVehicle;
-    vehicle.position.set(ax, 0, az);
-    vehicle.velocity.set(0, 0, 0);
-    vehicle.mass = 1;
-    vehicle.maxSpeed = maxSpeed;
-    vehicle.maxForce = kind === 'dog' ? 5.5 : 4.2;
-    vehicle.boundingRadius = radius * 0.5;
-    vehicle.neighborhoodRadius = Math.max(2.2, radius * 2.8);
-    vehicle.updateNeighborhood = true;
-
-    const separation = new SeparationBehavior() as YukaBehavior;
-    separation.active = true;
-    separation.weight = kind === 'dog' ? 1.25 : 1.5;
-    vehicle.steering.add(separation);
-
-    let wander: YukaBehavior | null = null;
-    if (wanderWeight > 0) {
-      wander = new WanderBehavior() as YukaBehavior;
-      wander.active = true;
-      wander.weight = wanderWeight;
-      wander.radius = 0.6;
-      wander.distance = 1.4;
-      wander.jitter = 1.2;
-      vehicle.steering.add(wander);
-    }
-
-    this.manager.add(vehicle);
-    this.agents.set(id, {
+    const agent: ManagedAgent = {
       id,
       kind,
-      vehicle,
-      separation,
-      wander,
       anchorX: ax,
       anchorZ: az,
       offsetX: 0,
@@ -184,24 +109,21 @@ export class YukaCrowdSteering {
       maxOffset,
       radius,
       maxSpeed,
-    });
+      wanderWeight,
+      phase: idPhase(id),
+    };
+    this.agents.set(id, agent);
+    this.agentList.push(agent);
   }
 
-  /**
-   * Remove a single steering agent cleanly.
-   */
   removeAgent(id: string): void {
     const entry = this.agents.get(id);
     if (!entry) return;
-    entry.vehicle.steering.clear();
-    this.manager.remove(entry.vehicle);
     this.agents.delete(id);
+    const idx = this.agentList.indexOf(entry);
+    if (idx >= 0) this.agentList.splice(idx, 1);
   }
 
-  /**
-   * Reconcile the active set of steering agents with the provided list.
-   * Updates anchors for present agents, adds new ones, and removes stale entries.
-   */
   sync(entries: ReadonlyArray<SteeringSyncEntry>): void {
     if (this.disposed) return;
     this.activeIdsBuf.clear();
@@ -211,130 +133,100 @@ export class YukaCrowdSteering {
       this.activeIdsBuf.add(e.id);
       this.upsertAgent(e.id, e.x, e.z, e);
     }
-    for (const id of this.agents.keys()) {
+    for (let i = this.agentList.length - 1; i >= 0; i--) {
+      const id = this.agentList[i].id;
       if (!this.activeIdsBuf.has(id)) {
-        this.removeAgent(id);
+        this.agents.delete(id);
+        this.agentList.splice(i, 1);
       }
     }
   }
 
-  /**
-   * Advance Yuka neighborhood separation + smooth BIXI rider sidestepping.
-   * Always safe against non-finite inputs and oversized frame deltas.
-   */
   step(dt: number, riderX: number, riderZ: number, riderRadius = 3.8): void {
-    if (this.disposed || this.agents.size === 0) return;
+    if (this.disposed || this.agentList.length === 0) return;
     const safeDt = clampFinite(dt, 0, 0.1);
     if (safeDt <= 0) return;
+    this.clock += safeDt;
 
     const rx = finiteOr(riderX, 0);
     const rz = finiteOr(riderZ, 0);
     const avoidR = clampFinite(riderRadius, 0.8, 12.0);
-    const avoidRSq = avoidR * avoidR;
+    const damp = Math.exp(-safeDt * 3.0);
+    const list = this.agentList;
+    const n = list.length;
 
-    // 1. Place each Yuka vehicle at its current steered world position before neighbor evaluation.
-    for (const a of this.agents.values()) {
-      const px = finiteOr(a.anchorX + a.offsetX, a.anchorX);
-      const pz = finiteOr(a.anchorZ + a.offsetZ, a.anchorZ);
-      a.vehicle.position.set(px, 0, pz);
-      if (
-        !Number.isFinite(a.vehicle.velocity.x) ||
-        !Number.isFinite(a.vehicle.velocity.z)
-      ) {
-        a.vehicle.velocity.set(0, 0, 0);
+    // 1. Relax existing offsets smoothly toward zero (+ gentle wander for park dogs).
+    for (let i = 0; i < n; i++) {
+      const a = list[i];
+      a.offsetX *= damp;
+      a.offsetZ *= damp;
+      if (a.wanderWeight > 0) {
+        a.offsetX += Math.cos(this.clock * 1.15 + a.phase) * a.wanderWeight * safeDt * 0.65;
+        a.offsetZ += Math.sin(this.clock * 0.91 + a.phase * 1.3) * a.wanderWeight * safeDt * 0.65;
       }
-      a.vehicle.velocity.y = 0;
     }
 
-    // 2. Let Yuka compute separation (and optional dog wander) forces across all active vehicles.
-    this.manager.update(safeDt);
-
-    // 3. Fold Yuka displacement + smooth BIXI avoidance into bounded anchor-relative offsets.
-    const relaxRate = Math.min(1, safeDt * 2.8);
-    const damp = Math.max(0, 1 - relaxRate);
-
-    for (const a of this.agents.values()) {
-      const vx = finiteOr(a.vehicle.position.x, a.anchorX);
-      const vz = finiteOr(a.vehicle.position.z, a.anchorZ);
-
-      // Extract the incremental steering delta Yuka applied on top of anchor.
-      let dx = (vx - a.anchorX) * damp;
-      let dz = (vz - a.anchorZ) * damp;
-
-      // Extra smooth sidestep impulse away from the player's BIXI.
-      const wx = a.anchorX + dx;
-      const wz = a.anchorZ + dz;
-      const toAgentX = wx - rx;
-      const toAgentZ = wz - rz;
-      const distSq = toAgentX * toAgentX + toAgentZ * toAgentZ;
-      if (distSq < avoidRSq) {
-        const dist = Math.sqrt(distSq);
-        const strength = (1 - dist / avoidR) * (a.kind === 'dog' ? 2.4 : 1.9);
-        let nx: number;
-        let nz: number;
-        if (dist > 1e-4) {
-          nx = toAgentX / dist;
-          nz = toAgentZ / dist;
-        } else {
-          // Deterministic lateral tie-break if directly overlapping rider center.
-          const hash = a.id.charCodeAt(a.id.length - 1) & 1;
-          nx = hash === 0 ? 1 : -1;
-          nz = 0;
-        }
-        dx += nx * strength * safeDt * 2.2;
-        dz += nz * strength * safeDt * 2.2;
+    // 2. Pairwise local separation push between nearby agents.
+    for (let i = 0; i < n; i++) {
+      const a = list[i];
+      const ax = a.anchorX + a.offsetX;
+      const az = a.anchorZ + a.offsetZ;
+      for (let j = i + 1; j < n; j++) {
+        const b = list[j];
+        const minDist = a.radius + b.radius;
+        const dx = ax - (b.anchorX + b.offsetX);
+        const dz = az - (b.anchorZ + b.offsetZ);
+        const dSq = dx * dx + dz * dz;
+        if (dSq >= minDist * minDist) continue;
+        const d = Math.sqrt(dSq);
+        const nx = d > 1e-4 ? dx / d : (i & 1 ? 1 : -1);
+        const nz = d > 1e-4 ? dz / d : 0;
+        const push = (1 - d / minDist) * 1.45 * safeDt;
+        a.offsetX += nx * push;
+        a.offsetZ += nz * push;
+        b.offsetX -= nx * push;
+        b.offsetZ -= nz * push;
       }
+    }
 
-      // Clamp offset inside maxOffset circle to keep walkers on sidewalks / parks.
-      const offLen = Math.hypot(dx, dz);
-      if (offLen > a.maxOffset && offLen > 1e-6) {
-        const s = a.maxOffset / offLen;
-        dx *= s;
-        dz *= s;
+    // 3. Smooth BIXI rider sidestep + strict maxOffset clamping.
+    for (let i = 0; i < n; i++) {
+      const a = list[i];
+      const dxR = a.anchorX + a.offsetX - rx;
+      const dzR = a.anchorZ + a.offsetZ - rz;
+      const dRSq = dxR * dxR + dzR * dzR;
+      if (dRSq < avoidR * avoidR) {
+        const dR = Math.sqrt(dRSq);
+        const nx = dR > 1e-4 ? dxR / dR : (a.phase > 3.14 ? 1 : -1);
+        const nz = dR > 1e-4 ? dzR / dR : 0;
+        const push = (1 - dR / avoidR) * (a.kind === 'dog' ? 2.1 : 1.7) * safeDt * 1.9;
+        a.offsetX += nx * push;
+        a.offsetZ += nz * push;
       }
-
-      a.offsetX = finiteOr(dx, 0);
-      a.offsetZ = finiteOr(dz, 0);
-
-      // Re-clamp Yuka internal position onto the flat plane to prevent any numerical drift.
-      a.vehicle.position.set(a.anchorX + a.offsetX, 0, a.anchorZ + a.offsetZ);
-      a.vehicle.velocity.y = 0;
-      if (
-        !Number.isFinite(a.vehicle.velocity.x) ||
-        !Number.isFinite(a.vehicle.velocity.z)
-      ) {
-        a.vehicle.velocity.set(0, 0, 0);
-      } else {
-        a.vehicle.velocity.x *= damp;
-        a.vehicle.velocity.z *= damp;
+      const len = Math.hypot(a.offsetX, a.offsetZ);
+      if (len > a.maxOffset && len > 1e-6) {
+        const s = a.maxOffset / len;
+        a.offsetX *= s;
+        a.offsetZ *= s;
       }
+      a.offsetX = finiteOr(a.offsetX, 0);
+      a.offsetZ = finiteOr(a.offsetZ, 0);
     }
   }
 
-  /**
-   * Read the current finite (dx, dz) offset for an agent. Returns { dx: 0, dz: 0 } if unknown.
-   */
   getOffset(id: string): { dx: number; dz: number } {
     const entry = this.agents.get(id);
     if (!entry) return ZERO_OFFSET;
-    const dx = finiteOr(entry.offsetX, 0);
-    const dz = finiteOr(entry.offsetZ, 0);
-    this.tmpOffset.dx = dx;
-    this.tmpOffset.dz = dz;
+    this.tmpOffset.dx = finiteOr(entry.offsetX, 0);
+    this.tmpOffset.dz = finiteOr(entry.offsetZ, 0);
     return this.tmpOffset;
   }
 
-  /**
-   * Release all Yuka entities and steering behaviors.
-   */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const a of this.agents.values()) {
-      a.vehicle.steering.clear();
-    }
-    this.manager.clear();
     this.agents.clear();
+    this.agentList.length = 0;
     this.activeIdsBuf.clear();
   }
 }

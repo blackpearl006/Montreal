@@ -25,6 +25,7 @@ import {
   type LiveBixiDock,
   type Locale,
   type MontrealMomentDef,
+  type NeighborhoodSpot,
   type RideHudSnapshot,
   type WayfinderState,
   type WaypointTarget,
@@ -41,31 +42,42 @@ export interface PostcardCaptureResult {
 
 type MontrealEngineCtor = typeof MontrealWorldEngine;
 
-const INITIAL_SPOT = MONTREAL_SPOTS[0];
+function resolveInitialSpot(): NeighborhoodSpot {
+  if (typeof window !== 'undefined') {
+    const requestedSpotId = new URLSearchParams(window.location.search).get('spot');
+    if (requestedSpotId) {
+      const match = MONTREAL_SPOTS.find((s) => s.id === requestedSpotId);
+      if (match) return match;
+    }
+  }
+  return MONTREAL_SPOTS[0];
+}
 
-const INITIAL_HUD_SNAPSHOT: RideHudSnapshot = {
-  x: INITIAL_SPOT.x,
-  z: INITIAL_SPOT.z,
-  headingRad: (INITIAL_SPOT.headingDeg * Math.PI) / 180,
-  speedKmh: 0,
-  elevationM: 28,
-  gradePct: 0,
-  streetName: 'Avenue McGill College',
-  neighborhoodEn: 'Downtown · Ville-Marie',
-  neighborhoodFr: 'Centre-ville · Ville-Marie',
-  isEbike: false,
-  isCruising: false,
-  realMontreal: false,
-  viewMode: 'handlebars',
-  loadedChunks: 0,
-  nearbyBixi: null,
-  nearbyMetro: null,
-  speechBubble: null,
-  driftPhaseEn: 'Sunny',
-  driftPhaseFr: 'Soleil',
-  unlockedMoments: [],
-  wayfinder: null,
-};
+function buildInitialHudSnapshot(spot: NeighborhoodSpot): RideHudSnapshot {
+  return {
+    x: spot.x,
+    z: spot.z,
+    headingRad: (spot.headingDeg * Math.PI) / 180,
+    speedKmh: 0,
+    elevationM: 28,
+    gradePct: 0,
+    streetName: 'Avenue McGill College',
+    neighborhoodEn: 'Downtown · Ville-Marie',
+    neighborhoodFr: 'Centre-ville · Ville-Marie',
+    isEbike: false,
+    isCruising: false,
+    realMontreal: false,
+    viewMode: 'handlebars',
+    loadedChunks: 0,
+    nearbyBixi: null,
+    nearbyMetro: null,
+    speechBubble: null,
+    driftPhaseEn: 'Sunny',
+    driftPhaseFr: 'Soleil',
+    unlockedMoments: [],
+    wayfinder: null,
+  };
+}
 
 export interface UseMontrealWorldResult {
   mountRef: RefObject<HTMLDivElement | null>;
@@ -138,6 +150,11 @@ export function buildHudViewport(
 export function useMontrealWorld(): UseMontrealWorldResult {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MontrealWorldEngine | null>(null);
+  const initialSpotRef = useRef<NeighborhoodSpot | null>(null);
+  if (initialSpotRef.current === null) {
+    initialSpotRef.current = resolveInitialSpot();
+  }
+  const initialSpot = initialSpotRef.current;
 
   const [manifestStatus, setManifestStatus] = useState<ManifestStatus>('loading');
   const [manifest, setManifest] = useState<WorldManifest | null>(null);
@@ -146,7 +163,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
 
   const [weather, setWeather] = useState<MontrealWeather>(() => getFallbackWeather());
   const [liveDocks, setLiveDocks] = useState<LiveBixiDock[]>([]);
-  const [activeSpotId, setActiveSpotId] = useState<string | null>(INITIAL_SPOT.id);
+  const [activeSpotId, setActiveSpotId] = useState<string | null>(initialSpot.id);
   const [mood, setMoodState] = useState<WorldMood>('drift');
   const [season, setSeasonState] = useState<WorldSeason>('autumn');
   const [hoveredPlace, setHoveredPlace] = useState<HoveredPlace | null>(null);
@@ -156,7 +173,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
   const [muted, setMutedState] = useState(false);
   const [realMontreal, setRealMontrealState] = useState(false);
   const [hasMoved, setHasMoved] = useState(false);
-  const [hud, setHud] = useState<RideHudSnapshot>(INITIAL_HUD_SNAPSHOT);
+  const [hud, setHud] = useState<RideHudSnapshot>(() => buildInitialHudSnapshot(initialSpot));
   const [postcardFlash, setPostcardFlash] = useState(false);
   const [postcardToast, setPostcardToast] = useState<string | null>(null);
   const [activeOverlay, setActiveOverlay] = useState<HudOverlay>('none');
@@ -237,7 +254,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     const engine = new engineCtor({
       container: mountRef.current,
       manifest,
-      initialSpot: INITIAL_SPOT,
+      initialSpot: initialSpotRef.current ?? resolveInitialSpot(),
       autoCruiseOnStart: touchFirst,
       initialRealMontreal: realMontrealRef.current,
       onHudUpdate: (snap) => {

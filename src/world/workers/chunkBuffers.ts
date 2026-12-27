@@ -144,12 +144,60 @@ export const CHUNK_SIZE_M = 600;
 export const Y_OFF_PARK = 0.06;
 export const Y_OFF_FOREST = 0.072;
 export const Y_OFF_ROAD = 0.08;
+export const Y_OFF_HIGHWAY = Y_OFF_ROAD + 0.006;
+export const JUNCTION_CAP_Y_BIAS = 0.004;
 export const Y_OFF_PARK_PATH = 0.085;
 export const Y_OFF_REV = 0.13;
 export const Y_OFF_CROSSWALK = 0.155;
 export const Y_OFF_WATER = 0.175;
 export const Y_OFF_SIDEWALK = 0.20;
 export const CONIFER_ELEVATION_M = 48;
+
+/** Real Roddick Gates entrance footprint (Overture emits it as a 14 m solid wall across McGill drive). */
+export const RODDICK_GATES_EXCLUSION = {
+  x: -537.3,
+  z: 123.5,
+  radiusM: 22,
+} as const;
+
+const BRIDGE_NAME_RE = /^Pont /i;
+const VILLE_MARIE_RE = /Ville-Marie/i;
+const WATER_BRIDGE_MIN_H_M = 1.0;
+
+/**
+ * Returns true if a road segment should be skipped from BOTH visual mesh emission
+ * and RoadSegmentIndex / traffic routing:
+ * - Named `Pont ...` segments where terrain underneath dips below 1.0 m (water plane is 0.85 m)
+ * - Underground Autoroute Ville-Marie tunnel segments (kind === 0 inside the downtown-to-Viger tunnel corridor)
+ */
+export function shouldSkipRoadSegment(
+  name: string,
+  kind: number,
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  terrain: TerrainHeightSampler,
+): boolean {
+  if (name && BRIDGE_NAME_RE.test(name)) {
+    for (let s = 0; s <= 4; s++) {
+      const t = s * 0.25;
+      if (terrain.getHeight(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t) < WATER_BRIDGE_MIN_H_M) {
+        return true;
+      }
+    }
+  }
+  if (kind === 0 && name && VILLE_MARIE_RE.test(name)) {
+    const inTunnelCorridor = (px: number, pz: number): boolean =>
+      px >= -400 && px <= 1520 && pz >= -1500 && pz <= 1420;
+    const mx = (x0 + x1) * 0.5;
+    const mz = (z0 + z1) * 0.5;
+    if (inTunnelCorridor(mx, mz) || (inTunnelCorridor(x0, z0) && inTunnelCorridor(x1, z1))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export const ROAD_MITER_LIMIT = 2.2;
 export const ROAD_MAX_STEP_FLAT_M = 12.0;
@@ -2936,17 +2984,20 @@ export function buildChunkBuffers(
 
   for (let polyId = 0; polyId < data.r.length; polyId++) {
     const [kind, widthM, nameIdx, rawFlat] = data.r[polyId];
+    const roadName = nameIdx >= 0 && nameIdx < data.n.length ? (data.n[nameIdx] ?? '') : '';
     const halfW = widthM * 0.5;
     const rawN = Math.floor(rawFlat.length / 2);
 
     // Preserve exact RoadSegmentIndex records from source data.r and seed raw corridor clearance
-    // (skipping any segment that enters Habitat 67's seawall footprint)
+    // (skipping any segment that enters Habitat 67's seawall footprint, over-water ^Pont bridges,
+    // or underground Autoroute Ville-Marie tunnel segments)
     for (let i = 0; i < rawN - 1; i++) {
       const x0 = rawFlat[i * 2];
       const z0 = rawFlat[i * 2 + 1];
       const x1 = rawFlat[(i + 1) * 2];
       const z1 = rawFlat[(i + 1) * 2 + 1];
       if (segmentEntersHabitat67(x0, z0, x1, z1)) continue;
+      if (shouldSkipRoadSegment(roadName, kind, x0, z0, x1, z1, terrain)) continue;
       roadsCoords.push4(x0, z0, x1, z1);
       roadsWidth.push1(widthM);
       roadsMeta.push2(kind, nameIdx);
@@ -2993,6 +3044,7 @@ export function buildChunkBuffers(
         const x1 = cleanFlat[(i + 1) * 2];
         const z1 = cleanFlat[(i + 1) * 2 + 1];
         if (segmentEntersHabitat67(x0, z0, x1, z1)) continue;
+        if (shouldSkipRoadSegment(roadName, kind, x0, z0, x1, z1, terrain)) continue;
         const dx = x1 - x0;
         const dz = z1 - z0;
         const len = Math.hypot(dx, dz);
@@ -3023,7 +3075,7 @@ export function buildChunkBuffers(
         });
       }
     } else {
-      // Split non-street polylines around any segment entering Habitat 67
+      // Split non-street polylines around any segment entering Habitat 67, over-water bridges, or Ville-Marie tunnel
       const target =
         kind === 0 ? highwayPolys : kind === 3 ? parkPathPolys : bikePolys;
       const singleChunk = isSingleChunkBikeway(kind, widthM, nameIdx);
@@ -3033,7 +3085,10 @@ export function buildChunkBuffers(
         const z0 = cleanFlat[i * 2 + 1];
         const x1 = cleanFlat[(i + 1) * 2];
         const z1 = cleanFlat[(i + 1) * 2 + 1];
-        if (segmentEntersHabitat67(x0, z0, x1, z1)) {
+        if (
+          segmentEntersHabitat67(x0, z0, x1, z1) ||
+          shouldSkipRoadSegment(roadName, kind, x0, z0, x1, z1, terrain)
+        ) {
           if (run.length >= 4) {
             target.push({ polyId, kind, widthM, halfW, nameIdx, flat: run, singleChunk });
           }
@@ -3189,7 +3244,7 @@ export function buildChunkBuffers(
           nd.jx,
           nd.jz,
           nd.maxHalfW + capPadM,
-          yOffset + 0.0005,
+          yOffset + JUNCTION_CAP_Y_BIAS,
           uCapMin,
           uCapMax,
           capSegs,
@@ -3200,11 +3255,12 @@ export function buildChunkBuffers(
     }
   };
 
-  // Emit kind=0 highways, kind=3 crushed-limestone park trails, and kind=4/5 REV bikeways
+  // Emit kind=0 highways (+6mm above regular streets to avoid co-planar z-fighting where they cross),
+  // kind=3 crushed-limestone park trails, and kind=4/5 REV bikeways
   emitNonStreetGroup(
     highwayPolys,
     roadAcc,
-    Y_OFF_ROAD,
+    Y_OFF_HIGHWAY,
     ROAD_RIBBON_UMIN,
     ROAD_RIBBON_UMAX,
     ROAD_CAP_UMIN,
@@ -3378,20 +3434,34 @@ export function buildChunkBuffers(
     const sNode = junctionNodes[firstSeg.startNodeId];
     const eNode = junctionNodes[lastSeg.endNodeId];
 
-    const trimStartM = sNode.isTrueJunction
-      ? Math.max(
-          0,
-          Math.sqrt(Math.max(0, sNode.capRadius * sNode.capRadius - firstSeg.halfW * firstSeg.halfW)) -
-            0.12,
-        )
-      : 0;
-    const trimEndM = eNode.isTrueJunction
-      ? Math.max(
-          0,
-          Math.sqrt(Math.max(0, eNode.capRadius * eNode.capRadius - lastSeg.halfW * lastSeg.halfW)) -
-            0.12,
-        )
-      : 0;
+    // Trim each arm by its distance from the *cluster node centre* so arms offset up to 2.2m don't leave slivers
+    let trimStartM = 0;
+    let trimStartCenterM = 0;
+    if (sNode.isTrueJunction) {
+      const targetStart = Math.max(
+        0,
+        Math.sqrt(Math.max(0, sNode.capRadius * sNode.capRadius - firstSeg.halfW * firstSeg.halfW)) -
+          0.12,
+      );
+      const projStart =
+        (firstSeg.x0 - sNode.jx) * firstSeg.ux + (firstSeg.z0 - sNode.jz) * firstSeg.uz;
+      trimStartM = Math.max(0, targetStart - projStart);
+      trimStartCenterM = Math.max(0, sNode.capRadius - projStart);
+    }
+
+    let trimEndM = 0;
+    let trimEndCenterM = 0;
+    if (eNode.isTrueJunction) {
+      const targetEnd = Math.max(
+        0,
+        Math.sqrt(Math.max(0, eNode.capRadius * eNode.capRadius - lastSeg.halfW * lastSeg.halfW)) -
+          0.12,
+      );
+      const projEnd =
+        (lastSeg.x1 - eNode.jx) * -lastSeg.ux + (lastSeg.z1 - eNode.jz) * -lastSeg.uz;
+      trimEndM = Math.max(0, targetEnd - projEnd);
+      trimEndCenterM = Math.max(0, eNode.capRadius - projEnd);
+    }
 
     addRoadRibbon(roadAcc, chainFlat, firstSeg.halfW, Y_OFF_ROAD, terrain, {
       uMin: ROAD_RIBBON_UMIN,
@@ -3401,8 +3471,8 @@ export function buildChunkBuffers(
       vRepeatM: 18.0,
       trimStartM,
       trimEndM,
-      trimStartCenterM: sNode.isTrueJunction ? sNode.capRadius : 0,
-      trimEndCenterM: eNode.isTrueJunction ? eNode.capRadius : 0,
+      trimStartCenterM,
+      trimEndCenterM,
       emitStartCap: !sNode.isTrueJunction && sNode.arms.length === 1,
       emitEndCap: !eNode.isTrueJunction && eNode.arms.length === 1,
       ownsPoint,
@@ -3432,7 +3502,7 @@ export function buildChunkBuffers(
             nd.jx,
             nd.jz,
             Math.max(a0.halfW, a1.halfW) * 1.02,
-            Y_OFF_ROAD + 0.0005,
+            Y_OFF_ROAD + JUNCTION_CAP_Y_BIAS,
             ROAD_CAP_UMIN,
             ROAD_CAP_UMAX,
             12,
@@ -3513,7 +3583,7 @@ export function buildChunkBuffers(
       nd.jx,
       nd.jz,
       nd.capRadius * 1.02,
-      Y_OFF_ROAD + 0.0005,
+      Y_OFF_ROAD + JUNCTION_CAP_Y_BIAS,
       ROAD_CAP_UMIN,
       ROAD_CAP_UMAX,
       16,
@@ -3694,6 +3764,14 @@ export function buildChunkBuffers(
     }
     cx /= nPts;
     cz /= nPts;
+
+    // Suppress the McGill Roddick Gates Overture footprint BEFORE pushing colliders
+    // (it is drawn as a 14 m solid wall across the campus drive; the real gates are open arches)
+    const rdx = cx - RODDICK_GATES_EXCLUSION.x;
+    const rdz = cz - RODDICK_GATES_EXCLUSION.z;
+    if (rdx * rdx + rdz * rdz <= RODDICK_GATES_EXCLUSION.radiusM * RODDICK_GATES_EXCLUSION.radiusM) {
+      continue;
+    }
 
     // Ground-level buildings form solid physical walls (overhead skybridges/setbacks with minH > 2.5m stay passable)
     if (minH <= 2.5) {

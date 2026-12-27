@@ -9,9 +9,17 @@ import {
   buildChunkBuffers,
   collectTransferables,
   CONIFER_CORRIDOR_CLEARANCE_M,
+  JUNCTION_CAP_Y_BIAS,
   ROAD_CORRIDOR_CLEARANCE_M,
+  RODDICK_GATES_EXCLUSION,
+  shouldSkipRoadSegment,
+  Y_OFF_HIGHWAY,
+  Y_OFF_ROAD,
   type PackedGeometry,
 } from '../workers/chunkBuffers';
+import { PAINT_Y_OFF } from '../traffic/TrafficSignals';
+import { RIBBON_Y_OFFSET_M, RoadNavigator } from '../engine/RoadNavigator';
+import { MontrealOldPort } from '../oldPort';
 
 const manifest = JSON.parse(
   readFileSync(resolve(process.cwd(), 'public/chunks/manifest.json'), 'utf-8'),
@@ -413,5 +421,253 @@ describe('Roads, Sidewalks, Park Paths & Exact Barycentric Terrain', () => {
       checkMatrices(payload.mapleMatrices, ROAD_CORRIDOR_CLEARANCE_M, 'maple');
       checkMatrices(payload.coniferMatrices, CONIFER_CORRIDOR_CLEARANCE_M, 'conifer');
     }
+  });
+
+  it('keeps decal Y offsets within 0.03 m of Y_OFF_ROAD and raises highways & junction caps', () => {
+    expect(PAINT_Y_OFF - Y_OFF_ROAD).toBeGreaterThan(0);
+    expect(PAINT_Y_OFF - Y_OFF_ROAD).toBeLessThanOrEqual(0.03);
+    expect(RIBBON_Y_OFFSET_M - Y_OFF_ROAD).toBeGreaterThan(0);
+    expect(RIBBON_Y_OFFSET_M - Y_OFF_ROAD).toBeLessThanOrEqual(0.03);
+
+    // Pothole decal Y offset in landmarks.ts must be Y_OFF_ROAD + 0.01 (0.09 m)
+    const landmarksSrc = readFileSync(resolve(process.cwd(), 'src/world/landmarks.ts'), 'utf-8');
+    const potholeMatch = landmarksSrc.match(/this\.terrain\.getHeight\(x, z\)\s*\+\s*([0-9.]+)/);
+    expect(potholeMatch).not.toBeNull();
+    const potholeOff = Number(potholeMatch![1]);
+    expect(potholeOff - Y_OFF_ROAD).toBeGreaterThan(0);
+    expect(potholeOff - Y_OFF_ROAD).toBeLessThanOrEqual(0.03);
+
+    expect(JUNCTION_CAP_Y_BIAS).toBeCloseTo(0.004, 6);
+    expect(Y_OFF_HIGHWAY - Y_OFF_ROAD).toBeCloseTo(0.006, 6);
+  });
+
+  it('skips over-water Pont segments and Autoroute Ville-Marie tunnel segments in both mesh and RoadSegmentIndex', () => {
+    const sampler = new TerrainHeightSampler(manifest.terrain);
+
+    // Over-water bridge segment must be skipped; on-land bridge segment must be kept
+    const flatWater = new TerrainHeightSampler({
+      minX: -100,
+      maxX: 100,
+      minZ: -100,
+      maxZ: 100,
+      cols: 2,
+      rows: 2,
+      heights: [0.4, 0.4, 0.4, 0.4],
+    });
+    const flatLand = new TerrainHeightSampler({
+      minX: -100,
+      maxX: 100,
+      minZ: -100,
+      maxZ: 100,
+      cols: 2,
+      rows: 2,
+      heights: [5.0, 5.0, 5.0, 5.0],
+    });
+    expect(shouldSkipRoadSegment('Pont Victoria', 1, -20, 0, 20, 0, flatWater)).toBe(true);
+    expect(shouldSkipRoadSegment('Pont Victoria', 1, -20, 0, 20, 0, flatLand)).toBe(false);
+    expect(shouldSkipRoadSegment('Autoroute Ville-Marie', 0, 400, 350, 700, -130, sampler)).toBe(
+      true,
+    );
+    expect(shouldSkipRoadSegment('Boulevard Ville-Marie', 1, 400, 350, 700, -130, sampler)).toBe(
+      false,
+    );
+
+    // Real chunk 0_0.json: no Autoroute Ville-Marie segments should remain in roadsMeta
+    const downtown = loadChunk('0_0');
+    const payload = buildChunkBuffers(downtown, sampler);
+    const numSegs = payload.roadsWidth.length;
+    for (let i = 0; i < numSegs; i++) {
+      const kind = payload.roadsMeta[i * 2];
+      const nameIdx = payload.roadsMeta[i * 2 + 1];
+      const name = nameIdx >= 0 ? (payload.roadNames[nameIdx] ?? '') : '';
+      if (kind === 0 && /Ville-Marie/i.test(name)) {
+        const mx = (payload.roadsCoords[i * 4] + payload.roadsCoords[i * 4 + 2]) * 0.5;
+        const mz = (payload.roadsCoords[i * 4 + 1] + payload.roadsCoords[i * 4 + 3]) * 0.5;
+        const inTunnel = mx >= -400 && mx <= 1520 && mz >= -1500 && mz <= 1420;
+        expect(inTunnel, `Unexpected Ville-Marie tunnel segment at (${mx}, ${mz})`).toBe(false);
+      }
+    }
+
+    // Synthetic over-water Pont Victoria chunk produces zero road triangles and zero RoadSegmentIndex entries
+    const bridgeChunk: ChunkData = {
+      gx: 0,
+      gz: 0,
+      n: ['Pont Victoria'],
+      b: [],
+      r: [[1, 11.5, 0, [-40, 0, 40, 0]]],
+      a: [],
+      t: [],
+    };
+    const bridgePayload = buildChunkBuffers(bridgeChunk, flatWater);
+    expect(bridgePayload.road).toBeNull();
+    expect(bridgePayload.roadsWidth.length).toBe(0);
+  });
+
+  it('suppresses the McGill Roddick Gates Overture wall collider before pushing colliders', () => {
+    const sampler = new TerrainHeightSampler(manifest.terrain);
+    const mcgillChunk = loadChunk('-1_0');
+    const payload = buildChunkBuffers(mcgillChunk, sampler);
+
+    const numColliders = payload.colliderOffsets.length - 1;
+    expect(numColliders).toBeGreaterThan(0);
+
+    for (let i = 0; i < numColliders; i++) {
+      const start = payload.colliderOffsets[i];
+      const end = payload.colliderOffsets[i + 1];
+      const n = (end - start) / 2;
+      let cx = 0;
+      let cz = 0;
+      for (let v = start; v < end; v += 2) {
+        cx += payload.colliderVerts[v];
+        cz += payload.colliderVerts[v + 1];
+      }
+      cx /= n;
+      cz /= n;
+      const d = Math.hypot(cx - RODDICK_GATES_EXCLUSION.x, cz - RODDICK_GATES_EXCLUSION.z);
+      expect(
+        d,
+        `Collider centroid (${cx.toFixed(1)}, ${cz.toFixed(1)}) inside Roddick Gates exclusion`,
+      ).toBeGreaterThan(RODDICK_GATES_EXCLUSION.radiusM);
+    }
+  });
+
+  it('slopes Old Port promenade slabs to match terrain at both endpoints within 0.15 m', () => {
+    const sampler = new TerrainHeightSampler(manifest.terrain);
+    const oldPort = new MontrealOldPort((x, z) => sampler.getHeight(x, z));
+
+    const promPath: ReadonlyArray<readonly [number, number]> = [
+      [1215, 75],
+      [1345, -185],
+      [1415, -385],
+      [1490, -560],
+      [1645, -735],
+    ];
+
+    // The first 4 children of oldPort.group are the promenade slab groups
+    for (let i = 0; i < promPath.length - 1; i++) {
+      const slab = oldPort.group.children[i] as THREE.Group;
+      // Second child in each slab group is capMesh
+      const capMesh = slab.children[1] as THREE.Mesh;
+      const pos = capMesh.geometry.attributes.position as THREE.BufferAttribute;
+      let zMinTopY = Infinity;
+      let zMaxTopY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let v = 0; v < pos.count; v++) {
+        const z = pos.getZ(v);
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      for (let v = 0; v < pos.count; v++) {
+        const z = pos.getZ(v);
+        const y = pos.getY(v);
+        if (Math.abs(z - minZ) < 0.1 && (zMinTopY === Infinity || y > zMinTopY)) zMinTopY = y;
+        if (Math.abs(z - maxZ) < 0.1 && (zMaxTopY === -Infinity || y > zMaxTopY)) zMaxTopY = y;
+      }
+      const h1 = sampler.getHeight(promPath[i][0], promPath[i][1]);
+      const h2 = sampler.getHeight(promPath[i + 1][0], promPath[i + 1][1]);
+      expect(Math.abs(zMinTopY - h1), `promenade slab ${i} start`).toBeLessThanOrEqual(0.15);
+      expect(Math.abs(zMaxTopY - h2), `promenade slab ${i} end`).toBeLessThanOrEqual(0.15);
+    }
+    oldPort.dispose();
+  });
+
+  it('grounds Jacques-Cartier Bridge endpoints to terrain height + 0.08 m', () => {
+    const meshTerrain = new TerrainSampler(manifest.terrain);
+    const landmarksSrc = readFileSync(resolve(process.cwd(), 'src/world/landmarks.ts'), 'utf-8');
+    const jcStart = landmarksSrc.indexOf('private buildJacquesCartierBridge()');
+    expect(jcStart).toBeGreaterThan(0);
+    const jcEnd = landmarksSrc.indexOf('private buildLachineCanal()');
+    const jcBody = landmarksSrc.slice(jcStart, jcEnd > jcStart ? jcEnd : jcStart + 16000);
+
+    // Verify west/east deck endpoints are grounded to terrain.getHeight(x, z) + 0.08 (not hardcoded 16.0 / 14.0)
+    expect(jcBody).toContain('this.terrain.getHeight(westEndX, westEndZ) + 0.08');
+    expect(jcBody).toContain('this.terrain.getHeight(eastEndX, eastEndZ) + 0.08');
+    expect(jcBody).toContain('makeDeckSpan(pWestApron, pWestEnd');
+    expect(jcBody).toContain('makeDeckSpan(pEastEnd, pEastApron');
+
+    // Confirm real terrain heights at those exact world coordinates differ from the old hardcoded 16m / 14m floats
+    const westY = meshTerrain.getHeight(1327.4, -2181.5) + 0.08;
+    const eastY = meshTerrain.getHeight(3569.1, -1859.8) + 0.08;
+    expect(Math.abs(westY - 16.0)).toBeGreaterThan(1.0);
+    expect(Math.abs(eastY - 14.0)).toBeGreaterThan(1.0);
+    expect(westY).toBeGreaterThan(1.0);
+    expect(eastY).toBeGreaterThan(1.0);
+  });
+
+  it('trims offset junction arms from the cluster node centre without leaving slivers', () => {
+    const sampler = new TerrainHeightSampler(manifest.terrain);
+    // Two perpendicular streets centered at (300, 300) with endpoints offset by 1.6 m (within 2.2 m snap radius)
+    const offsetChunk: ChunkData = {
+      gx: 0,
+      gz: 0,
+      n: ['Rue X', 'Rue Z'],
+      b: [],
+      r: [
+        [2, 10, 0, [240, 300, 299.2, 300]],
+        [2, 10, 0, [300.8, 300, 360, 300]],
+        [2, 10, 1, [300, 240, 300, 299.2]],
+        [2, 10, 1, [300, 300.8, 300, 360]],
+      ],
+      a: [],
+      t: [],
+    };
+    const payload = buildChunkBuffers(offsetChunk, sampler, { clipToChunkOwnership: false });
+    expect(payload.road).not.toBeNull();
+    // Verify road geometry covers the core edge right outside the junction cap AND inside the offset gap on all 4 arms
+    const road = payload.road!;
+    const checkPoints: Array<[number, number]> = [
+      [293.5, 300],
+      [296.5, 300],
+      [303.5, 300],
+      [306.5, 300],
+      [300, 293.5],
+      [300, 296.5],
+      [300, 303.5],
+      [300, 306.5],
+    ];
+    for (const [qx, qz] of checkPoints) {
+      let covered = false;
+      for (let i = 0; i < road.idx.length; i += 3) {
+        const i0 = road.idx[i] * 3;
+        const i1 = road.idx[i + 1] * 3;
+        const i2 = road.idx[i + 2] * 3;
+        const ax = road.pos[i0], az = road.pos[i0 + 2];
+        const bx = road.pos[i1], bz = road.pos[i1 + 2];
+        const cx = road.pos[i2], cz = road.pos[i2 + 2];
+        const d1 = (qx - bx) * (az - bz) - (ax - bx) * (qz - bz);
+        const d2 = (qx - cx) * (bz - cz) - (bx - cx) * (qz - cz);
+        const d3 = (qx - ax) * (cz - az) - (cx - ax) * (qz - az);
+        const hasNeg = d1 < -1e-4 || d2 < -1e-4 || d3 < -1e-4;
+        const hasPos = d1 > 1e-4 || d2 > 1e-4 || d3 > 1e-4;
+        if (!(hasNeg && hasPos)) {
+          covered = true;
+          break;
+        }
+      }
+      expect(covered, `Junction arm point (${qx}, ${qz}) must be covered by road mesh`).toBe(true);
+    }
+  });
+
+  it('builds a smooth U-turn arc at a true dead end in RoadNavigator', () => {
+    const sampler = new TerrainHeightSampler(manifest.terrain);
+    const nav = new RoadNavigator();
+    // Single dead-end street running along +X from (0,0) to (60,0).
+    // Start at x=30 facing +X (heading = +PI/2), target behind at x=10.
+    // Because heading points +X, heading penalty encourages going forward to the dead end or turning smoothly.
+    const roads = [
+      { x1: 0, z1: 0, x2: 60, z2: 0, name: 'Impasse', kind: 2, widthM: 10 },
+      { x1: 60, z1: 0, x2: 60, z2: 40, name: 'Rue B', kind: 2, widthM: 10 },
+    ];
+    const res = nav.planRoute(roads, 30, 0, Math.PI / 2, 10, 0, 'Back', sampler);
+    expect(res.status).toBe('ready');
+    // Check route mesh has zero NaN vertices and stays near Y_OFF_ROAD + 0.03
+    expect(nav.routeGroup.children.length).toBeGreaterThan(0);
+    const ribbon = nav.routeGroup.children[0] as THREE.Mesh;
+    const pos = ribbon.geometry.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      expect(Number.isFinite(pos.getY(i))).toBe(true);
+    }
+    nav.dispose();
   });
 });

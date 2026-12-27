@@ -28,6 +28,7 @@ export interface VehicleInstance {
   beacon: THREE.Mesh | null;
   setBraking: (braking: boolean) => void;
   setBeaconLit: (lit: boolean) => void;
+  setHazardLit?: (lit: boolean) => void;
   setPolicePhase?: (phase: number) => void;
   spinWheels: (distanceM: number) => void;
 }
@@ -1263,6 +1264,7 @@ export class VehicleModelLibrary {
   private readonly taxiBaseGeo: THREE.BoxGeometry;
   private readonly taxiDomeGeo: THREE.BoxGeometry;
   private readonly plowBeaconGeo: THREE.CylinderGeometry;
+  private readonly busHazardGeo: THREE.BufferGeometry;
   private readonly plateGeo: THREE.PlaneGeometry;
   private readonly spvmDecalGeo: THREE.PlaneGeometry;
   private readonly spvmLightbarBaseGeo: THREE.BoxGeometry;
@@ -1278,6 +1280,7 @@ export class VehicleModelLibrary {
   private readonly brakeActiveMat: THREE.MeshBasicMaterial;
   private readonly beaconOffMat: THREE.MeshBasicMaterial;
   private readonly beaconOnMat: THREE.MeshBasicMaterial;
+  private readonly hazardOnMat: THREE.MeshBasicMaterial;
   private readonly spvmBodyMat: THREE.MeshPhysicalMaterial;
   private readonly spvmDecalMat: THREE.MeshBasicMaterial;
   private readonly spvmPushBarMat: THREE.MeshStandardMaterial;
@@ -1322,6 +1325,12 @@ export class VehicleModelLibrary {
     this.taxiBaseGeo = new THREE.BoxGeometry(0.58, 0.055, 0.22);
     this.taxiDomeGeo = new THREE.BoxGeometry(0.52, 0.18, 0.20);
     this.plowBeaconGeo = new THREE.CylinderGeometry(0.14, 0.18, 0.20, 12);
+    this.busHazardGeo = mergeColoredParts([
+      { geo: new THREE.BoxGeometry(0.18, 0.13, 0.07), color: 0xffffff, matrix: makeTransform(-1.14, 0.78, -5.61) },
+      { geo: new THREE.BoxGeometry(0.18, 0.13, 0.07), color: 0xffffff, matrix: makeTransform(1.14, 0.78, -5.61) },
+      { geo: new THREE.BoxGeometry(0.18, 0.14, 0.08), color: 0xffffff, matrix: makeTransform(-1.08, 0.76, 5.61) },
+      { geo: new THREE.BoxGeometry(0.18, 0.14, 0.08), color: 0xffffff, matrix: makeTransform(1.08, 0.76, 5.61) },
+    ]);
     this.plateGeo = new THREE.PlaneGeometry(0.38, 0.19);
     this.spvmDecalGeo = new THREE.PlaneGeometry(1.55, 0.56);
     this.spvmLightbarBaseGeo = new THREE.BoxGeometry(1.18, 0.08, 0.28);
@@ -1350,6 +1359,7 @@ export class VehicleModelLibrary {
     this.brakeActiveMat = new THREE.MeshBasicMaterial({ color: 0xff1624 });
     this.beaconOffMat = new THREE.MeshBasicMaterial({ color: 0x6b3d08 });
     this.beaconOnMat = new THREE.MeshBasicMaterial({ color: 0xffc312 });
+    this.hazardOnMat = new THREE.MeshBasicMaterial({ color: 0xffb703 });
     this.taxiBaseMat = new THREE.MeshStandardMaterial({ color: 0x161a22, roughness: 0.65 });
     this.taxiSideMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
 
@@ -1595,10 +1605,10 @@ export class VehicleModelLibrary {
     bodyMesh.receiveShadow = true;
     fallbackGroup.add(bodyMesh);
 
-    // Soft grounded contact shadow underneath every vehicle (eliminates floating toy look)
+    // Soft grounded contact shadow underneath every vehicle (flush just above Y_OFF_ROAD asphalt)
     const cShadow = new THREE.Mesh(this.shadowPlaneGeo, this.shadowMat);
     cShadow.scale.set(geos.halfW * 2.45, 1, geos.halfL * 2.35);
-    cShadow.position.y = -0.06;
+    cShadow.position.y = 0.005;
     group.add(cShadow);
 
     // Rear Québec license plate ("⚜ Québec · Je me souviens") on passenger & service vehicles
@@ -1671,6 +1681,7 @@ export class VehicleModelLibrary {
 
     // Archetype-specific iconic Montreal features
     let beacon: THREE.Mesh | null = null;
+    let hazardMesh: THREE.Mesh | null = null;
     let taxiBaseMesh: THREE.Mesh | null = null;
     let taxiDomeMesh: THREE.Mesh | null = null;
     let policeRedMat: THREE.MeshBasicMaterial | null = null;
@@ -1715,6 +1726,11 @@ export class VehicleModelLibrary {
       sideSign.position.set(1.275, 2.48, -2.35);
       sideSign.rotation.y = Math.PI / 2;
       group.add(sideSign);
+
+      // Amber 4-corner hazard flashers (toggled while dwelling at STM bus stops; 0 DC when off)
+      hazardMesh = new THREE.Mesh(this.busHazardGeo, this.hazardOnMat);
+      hazardMesh.visible = false;
+      group.add(hazardMesh);
     } else if (kind === 'taxi') {
       taxiBaseMesh = new THREE.Mesh(this.taxiBaseGeo, this.taxiBaseMat);
       taxiBaseMesh.position.set(0, 1.49, 0.06);
@@ -1749,6 +1765,7 @@ export class VehicleModelLibrary {
 
     let brakingState = false;
     let beaconLitState = true;
+    let hazardLitState = false;
     const wheelRadius = geos.wheelRadius;
     let bakedVisual: BakedVehicleVisual | null = null;
 
@@ -1829,6 +1846,11 @@ export class VehicleModelLibrary {
         beaconLitState = lit;
         beacon.material = lit ? this.beaconOnMat : this.beaconOffMat;
       },
+      setHazardLit: (lit: boolean) => {
+        if (!hazardMesh || lit === hazardLitState) return;
+        hazardLitState = lit;
+        hazardMesh.visible = lit;
+      },
       setPolicePhase:
         policeRedMat && policeBlueMat
           ? (phase: number) => {
@@ -1888,6 +1910,7 @@ export class VehicleModelLibrary {
     this.taxiBaseGeo.dispose();
     this.taxiDomeGeo.dispose();
     this.plowBeaconGeo.dispose();
+    this.busHazardGeo.dispose();
     this.plateGeo.dispose();
     this.spvmDecalGeo.dispose();
     this.spvmLightbarBaseGeo.dispose();
@@ -1903,6 +1926,7 @@ export class VehicleModelLibrary {
     this.brakeActiveMat.dispose();
     this.beaconOffMat.dispose();
     this.beaconOnMat.dispose();
+    this.hazardOnMat.dispose();
     this.spvmBodyMat.dispose();
     this.spvmDecalMat.dispose();
     this.spvmPushBarMat.dispose();

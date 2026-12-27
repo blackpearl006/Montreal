@@ -77,7 +77,8 @@ export default function App() {
     [actions, manifest, anyModalOpen],
   );
 
-  // Respect optional ?spot=<id> URL override once manifest loads (default starts at Mount Royal showcase view!)
+  // URL ?spot=<id> is resolved eagerly in useMontrealWorld before engine creation;
+  // this effect stays as a safe no-op guard unless activeSpotId somehow differs.
   useEffect(() => {
     if (!manifest || spotParamAppliedRef.current) return;
     spotParamAppliedRef.current = true;

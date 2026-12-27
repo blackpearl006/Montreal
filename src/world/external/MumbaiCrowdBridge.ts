@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import {
+  BODY_IDS,
+  CAST_BY_ID,
+  DARK_HAIR_TONES,
+  DIVERSE_SKINS,
+  LIGHT_HAIR_TONES,
+  PLATEAU_OUTFITS,
+  QUEBECOIS_SKINS,
+  type BodyId,
+} from '../people/castRegistry';
 
 /**
  * MakeHuman GPU-skinned crowd bridge for Montréal.
@@ -19,27 +29,6 @@ const PAL_START = NB * 3 + 2; // 92..102: 11 linear RGBA slots (alpha holds roug
 const PEOPLE_BASE_URL = './data/vendor/people';
 const DEFAULT_MAX_PEOPLE = 256;
 const MAX_UNDER_OVALS = DEFAULT_MAX_PEOPLE * 3;
-
-const BODY_IDS = [
-  'trench_woman',
-  'biker_woman',
-  'boss_woman',
-  'puffer_woman',
-  'runner_woman',
-  'runner_man',
-  'shopper_woman',
-  'student_f',
-  'student_m',
-  'office_woman',
-  'office_man',
-  'hoodie_man',
-  'bomber_man',
-  'hijab_woman',
-  'tourist_woman',
-  'tourist_man',
-] as const;
-
-type BodyId = (typeof BODY_IDS)[number];
 
 interface BodyJson {
   id: string;
@@ -100,191 +89,12 @@ export interface CrowdPersonSpec {
   waving?: boolean;
   hasPhone?: boolean;
   hasCup?: boolean;
+  hasLeash?: boolean;
   plateauStyle?: boolean;
   lookYaw?: number;
   nod?: number;
   sip?: number;
 }
-
-/** Baked skin tones from the 16 staged MakeHuman atlases so tinting stays natural. */
-const BASE_SKIN_HEX: Record<BodyId, number> = {
-  trench_woman: 0xe8bea4,
-  biker_woman: 0xe6bca2,
-  boss_woman: 0xdba98c,
-  puffer_woman: 0xa87553,
-  runner_woman: 0xdba588,
-  runner_man: 0xcf9a7c,
-  shopper_woman: 0x5e3d2c,
-  student_f: 0xdcab8c,
-  student_m: 0xd6a583,
-  office_woman: 0xe0b095,
-  office_man: 0xcb987c,
-  hoodie_man: 0x7d543c,
-  bomber_man: 0xa8754f,
-  hijab_woman: 0xcf9a78,
-  tourist_woman: 0xe2b394,
-  tourist_man: 0xd4a083,
-};
-
-/** Non-woven outer garment slots (shell, leather, technical sports fabric). */
-const SMOOTH_SLOT: Partial<Record<BodyId, number>> = {
-  puffer_woman: 4,
-  student_f: 4,
-  biker_woman: 4,
-  bomber_man: 4,
-  tourist_man: 4,
-  runner_man: 3,
-  runner_woman: 4,
-};
-
-interface OutfitPalette {
-  hair?: number;
-  top?: number;
-  jacket?: number;
-  bottom?: number;
-  shoes?: number;
-  acc?: number;
-  acc2?: number;
-}
-
-const NAVY = 0x26314a;
-const CHAR = 0x3b3f46;
-const BLK = 0x222328;
-const INK = 0x18191d;
-const OBSIDIAN = 0x1d1e22;
-const GRAPHITE = 0x2c2e34;
-const CAMEL = 0xbc9160;
-const OLIVE = 0x5a5d42;
-const DEN = 0x475970;
-const DEN2 = 0x73869c;
-const DEN3 = 0x2d333d;
-const STONE = 0xc3b69b;
-const BURG = 0x6f2632;
-const FOREST = 0x2f483a;
-const WHITE = 0xf0efe9;
-const CREAM = 0xe5dbc4;
-const GREY = 0x898d93;
-const MUST = 0xc38b29;
-const RUST = 0x9f4b2c;
-const SKY = 0xb0c6db;
-const PINK = 0xd6a2a5;
-const TAN = 0x915c35;
-const BRN = 0x4c3221;
-
-const BODY_OUTFITS: Record<BodyId, OutfitPalette[]> = {
-  office_man: [
-    { hair: 0x523c2c, top: WHITE, jacket: 0x535760, bottom: 0x444851, shoes: BRN, acc: 0x7a2636 },
-    { hair: 0x35261d, top: SKY, jacket: NAVY, bottom: 0x353d4e, shoes: 0x241e1b, acc: 0x31506e },
-    { hair: 0x827870, top: WHITE, jacket: CAMEL, bottom: CHAR, shoes: BRN, acc: FOREST },
-    { hair: 0x463223, top: CREAM, jacket: 0x645544, bottom: 0x504943, shoes: TAN, acc: MUST },
-  ],
-  office_woman: [
-    { hair: 0x734b31, top: CREAM, jacket: CAMEL, bottom: BLK, shoes: 0x261f1c, acc: 0x9a3736, acc2: TAN },
-    { hair: 0x34241a, top: GREY, jacket: 0x545d6e, bottom: DEN3, shoes: BRN, acc: CREAM, acc2: BLK },
-    { hair: 0xb28855, top: WHITE, jacket: BURG, bottom: BLK, shoes: BLK, acc: GREY, acc2: BRN },
-    { hair: 0x844426, top: CREAM, jacket: FOREST, bottom: STONE, shoes: TAN, acc: RUST, acc2: TAN },
-  ],
-  trench_woman: [
-    { hair: 0xb46338, top: BLK, jacket: 0xcab28e, shoes: BLK, acc2: BLK },
-    { hair: 0x664129, top: WHITE, jacket: 0x444a5a, shoes: BRN, acc2: 0x353032 },
-    { hair: 0xa47f50, top: NAVY, jacket: 0x978666, shoes: TAN, acc2: BLK },
-    { hair: 0x452f22, top: CREAM, jacket: 0x7c3e35, shoes: BLK, acc2: 0x312d36 },
-  ],
-  student_f: [
-    { hair: 0x442e20, top: GREY, jacket: MUST, bottom: DEN, shoes: WHITE, acc: NAVY },
-    { hair: 0x2b1e19, top: PINK, jacket: BLK, bottom: DEN2, shoes: WHITE, acc: 0x729383 },
-    { hair: 0x825530, top: WHITE, jacket: 0x798fa6, bottom: BLK, shoes: 0xd6d0c2, acc: BURG },
-    { hair: 0x662832, top: BLK, jacket: OLIVE, bottom: DEN, shoes: WHITE, acc: MUST },
-  ],
-  student_m: [
-    { hair: 0x28211e, top: WHITE, jacket: OLIVE, bottom: DEN3, shoes: WHITE, acc: BLK, acc2: BLK },
-    { hair: 0x28211e, top: RUST, jacket: NAVY, bottom: DEN2, shoes: 0xc6c0b2, acc: GREY, acc2: WHITE },
-    { hair: 0x442f22, top: GREY, jacket: BLK, bottom: DEN, shoes: BLK, acc: FOREST, acc2: 0x7a2630 },
-    { hair: 0x2a201b, top: SKY, jacket: 0xb39f79, bottom: BLK, shoes: WHITE, acc: NAVY, acc2: BLK },
-  ],
-  hoodie_man: [
-    { hair: 0x221b18, top: GREY, bottom: BLK, shoes: WHITE, acc: BLK },
-    { hair: 0x221b18, top: FOREST, bottom: BLK, shoes: WHITE, acc: CREAM },
-    { hair: 0x261f1b, top: BURG, bottom: CHAR, shoes: 0xb8b4aa, acc: BLK },
-    { hair: 0x221b18, top: CREAM, bottom: OLIVE, shoes: WHITE, acc: NAVY },
-  ],
-  puffer_woman: [
-    { hair: 0x35251d, top: BLK, jacket: 0x2e3035, bottom: BLK, shoes: WHITE },
-    { hair: 0x442c20, top: GREY, jacket: 0x877968, bottom: BLK, shoes: 0xd6d0c2 },
-    { hair: 0x2a1e18, top: WHITE, jacket: NAVY, bottom: CHAR, shoes: WHITE },
-    { hair: 0x63402a, top: BLK, jacket: 0x6d424c, bottom: BLK, shoes: BLK },
-    { hair: 0x35251d, top: BLK, jacket: 0x4a5e4f, bottom: BLK, shoes: WHITE },
-  ],
-  hijab_woman: [
-    { top: BLK, jacket: 0x464a56, bottom: BLK, shoes: BLK, acc: 0xc9a79d, acc2: BLK },
-    { top: CREAM, jacket: 0x987d5e, bottom: BRN, shoes: BRN, acc: CREAM, acc2: TAN },
-    { top: BLK, jacket: BLK, bottom: BLK, shoes: BLK, acc: 0x4a666f, acc2: BURG },
-    { top: NAVY, jacket: NAVY, bottom: DEN3, shoes: BLK, acc: 0x8c97a6, acc2: BRN },
-  ],
-  runner_man: [
-    { hair: 0x725234, top: 0x3780ac, bottom: BLK, shoes: 0xe66f38, acc2: BLK },
-    { hair: 0x35261d, top: 0xd6cf38, bottom: NAVY, shoes: 0x4595ca, acc2: 0x30333a },
-    { hair: 0x96754c, top: 0xc44434, bottom: CHAR, shoes: WHITE, acc2: BLK },
-  ],
-  runner_woman: [
-    { hair: 0xbf955a, jacket: 0xd66674, bottom: BLK, shoes: WHITE, acc: BLK },
-    { hair: 0x553825, jacket: 0x52a294, bottom: 0x30333a, shoes: 0xdf4c86, acc: WHITE },
-    { hair: 0x844626, jacket: BLK, bottom: 0x4c3c5a, shoes: 0xd6cf38, acc: BLK },
-  ],
-  tourist_man: [
-    { hair: 0x94867a, top: 0x96b0cc, jacket: 0xac362c, bottom: STONE, shoes: GREY, acc: CHAR, acc2: NAVY },
-    { hair: 0xb2aaa2, top: CREAM, jacket: 0x2f5c86, bottom: 0x666052, shoes: BRN, acc: 0x475645, acc2: CREAM },
-    { hair: 0x826a4b, top: 0xb4c4a4, jacket: 0x506438, bottom: DEN, shoes: GREY, acc: BLK, acc2: OLIVE },
-  ],
-  tourist_woman: [
-    { hair: 0x2b231f, top: WHITE, jacket: DEN2, bottom: STONE, shoes: WHITE, acc: TAN },
-    { hair: 0x462d21, top: 0xedd5c5, jacket: DEN, bottom: WHITE, shoes: 0xd6d0c2, acc: BLK },
-    { hair: 0x643c25, top: WHITE, jacket: 0x96a5b2, bottom: BLK, shoes: BLK, acc: MUST },
-  ],
-  shopper_woman: [
-    { hair: 0x261c18, top: BLK, jacket: 0xbf9f78, bottom: 0x7a303d, shoes: BLK, acc: BLK, acc2: BLK },
-    { hair: 0x261c18, top: CREAM, jacket: 0x7c8796, bottom: 0x405d79, shoes: BRN, acc: TAN, acc2: 0x352c2e },
-    { hair: 0x33221a, top: MUST, jacket: 0x58766c, bottom: 0xad8d54, shoes: TAN, acc: CREAM, acc2: BRN },
-  ],
-  bomber_man: [
-    { top: WHITE, jacket: OLIVE, bottom: DEN, shoes: WHITE, hair: 0x27201c },
-    { top: GREY, jacket: BLK, bottom: DEN3, shoes: BLK, hair: 0x27201c },
-    { top: WHITE, jacket: BURG, bottom: BLK, shoes: WHITE, hair: 0x463024 },
-    { top: BLK, jacket: NAVY, bottom: DEN2, shoes: 0xb6b2a8, hair: 0x27201c },
-  ],
-  biker_woman: [
-    { hair: 0xe6d0a6, top: WHITE, jacket: 0x2b2c30, bottom: BLK, shoes: BLK, acc: BLK },
-    { hair: 0xc4728a, top: BLK, jacket: 0x2b2c30, bottom: DEN3, shoes: BLK, acc: BURG },
-    { hair: 0x563c2c, top: GREY, jacket: 0x663826, bottom: DEN, shoes: BRN, acc: BRN },
-  ],
-  boss_woman: [
-    { hair: 0xd6b47e, top: WHITE, jacket: 0x303238, bottom: 0x36383e, shoes: BLK, acc: TAN },
-    { hair: 0xac8656, top: BLK, jacket: 0xd0c4b0, bottom: BLK, shoes: BLK, acc: BLK },
-    { hair: 0x845636, top: CREAM, jacket: 0x4a5974, bottom: NAVY, shoes: BRN, acc: BURG },
-  ],
-};
-
-/** Plateau Mont-Royal black-on-black minimalist outfits. */
-const PLATEAU_OUTFITS: OutfitPalette[] = [
-  { top: INK, jacket: OBSIDIAN, bottom: INK, shoes: 0x1a1b1f, acc: 0x32343b, acc2: 0x1f2024 },
-  { top: BLK, jacket: GRAPHITE, bottom: INK, shoes: 0x202126, acc: 0x56232c, acc2: INK },
-  { top: 0x292b31, jacket: INK, bottom: OBSIDIAN, shoes: 0x1c1d21, acc: 0x3a3c42, acc2: 0x242529 },
-  { top: OBSIDIAN, jacket: 0x24262c, bottom: BLK, shoes: 0xd8d6d0, acc: 0x2c2e34, acc2: INK },
-  { top: 0x34363c, jacket: INK, bottom: INK, shoes: 0x191a1e, acc: 0x444240, acc2: 0x232428 },
-];
-
-/** Authentic Montréal skin tones: ~65% fair-to-olive Québécois/European, ~35% diverse Montréalais. */
-const QUEBECOIS_SKINS = [0xf0cbb4, 0xe8bfa3, 0xe2b495, 0xdba98c, 0xd4a083, 0xcf9b7d, 0xc89373];
-const DIVERSE_SKINS = [
-  0xc68f68, 0xbd855d, // Maghrebi / Mediterranean olive-bronze
-  0xebd0b0, 0xe1bf9a, // East Asian warm ivory-to-gold
-  0xaf7b52, 0x8c5b3b, // South Asian warm tan-to-rich brown
-  0xc48c60, 0xa8714a, // Latino golden-olive-to-bronze
-  0x6f4832, 0x5a3927, 0x462c1e, // Black / Haitian-Montréalais deep brown
-];
-
-const DARK_HAIR_TONES = [0x1c1816, 0x26201c, 0x332720, 0x463224, 0x161414];
-const LIGHT_HAIR_TONES = [0x6e4a30, 0x8f623c, 0xb88f58, 0x9c4d2e, 0x4f3a2a, 0xc8ab7a];
 
 const SLOT_NAMES = [
   'fix',
@@ -353,6 +163,7 @@ const HOLD: Record<string, HoldPose> = {
   pocket: { p: [0.03, -0.47, 0.05], n: [-1, 0, -0.1], e: [0.8, 0, -0.9], f: [-0.45, -0.85, 0.25] },
   talk: { p: [-0.02, -0.2, 0.27], n: [-0.6, 0.75, 0.1], e: [0.4, -1, -0.3], f: [-0.2, 0.35, 0.9] },
   wave: { p: [0.22, 0.28, 0.24], n: [0.1, 0.0, -1.0], e: [0.95, -0.35, 0.15], f: [0.15, 1.0, 0.2] },
+  leash: { p: [0.09, -0.34, 0.18], n: [-1, 0, 0.1], e: [0.7, -0.4, -0.5], f: [-0.2, -0.6, 0.7] },
   lap: { p: [-0.06, -0.42, 0.27], n: [0, -1, 0], e: [0.8, -0.2, -0.6], f: [-0.3, -0.3, 0.9] },
 };
 
@@ -362,6 +173,7 @@ const GRIP: Record<string, [number, number]> = {
   pocket: [0.1, 0.15],
   talk: [-0.12, 0.02],
   wave: [-0.18, -0.12],
+  leash: [0.25, 0.65],
   lap: [0.05, 0.1],
 };
 
@@ -1137,6 +949,15 @@ function writeLinearTinted(
   out[offset + 3] = rough;
 }
 
+const BLK = 0x222328;
+const INK = 0x18191d;
+const OBSIDIAN = 0x1d1e22;
+const GRAPHITE = 0x2c2e34;
+const DEN3 = 0x2d333d;
+const BURG = 0x6f2632;
+const CHAR = 0x3b3f46;
+const GREY = 0x898d93;
+
 function writePersonPalette(
   out: Float32Array,
   offset: number,
@@ -1144,7 +965,8 @@ function writePersonPalette(
   seed: number,
   plateauStyle: boolean,
 ): void {
-  const outfits = plateauStyle ? PLATEAU_OUTFITS : BODY_OUTFITS[body.id];
+  const cast = CAST_BY_ID.get(body.id);
+  const outfits = plateauStyle ? PLATEAU_OUTFITS : (cast?.colourways ?? PLATEAU_OUTFITS);
   const outfitIdx = Math.floor(hash2(seed, 3) * outfits.length) % outfits.length;
   const outfit = outfits[outfitIdx];
   const keepBright = !plateauStyle && hash2(seed, 71) < 0.12;
@@ -1440,9 +1262,22 @@ export class MumbaiCrowdBridge {
   private loadPromise: Promise<void> | null = null;
   private _ready = false;
   private disposed = false;
+  private lastHandValid = false;
+  private readonly lastRightHandWorld = new THREE.Vector3();
+  private readonly lastLeftHandWorld = new THREE.Vector3();
 
   get isReady(): boolean {
     return this._ready;
+  }
+
+  /**
+   * Read the world-space position of the most recently submitted person's hand bone
+   * (bone 22 = right hand, bone 23 = left hand) for anchoring leashes/props.
+   */
+  getLastHandWorldPos(side: 'left' | 'right', out: THREE.Vector3): boolean {
+    if (!this.lastHandValid) return false;
+    out.copy(side === 'right' ? this.lastRightHandWorld : this.lastLeftHandWorld);
+    return true;
   }
 
   constructor(opts?: { maxPeople?: number }) {
@@ -1777,18 +1612,18 @@ diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
     }
     mesh.instanceMatrix.needsUpdate = true;
 
-    const baseSkinHex = BASE_SKIN_HEX[id];
+    const cast = CAST_BY_ID.get(id);
     const body: BodyData = {
       id,
       H: j.H,
       J: j.J,
       fing: j.fing ?? null,
       eyes: j.eyes ?? null,
-      baseSkinHex,
-      darkBakedSkin: id === 'shopper_woman' || id === 'hoodie_man',
-      smoothSlot: SMOOTH_SLOT[id] ?? -1,
-      gait: 1,
-      stoop: 0,
+      baseSkinHex: cast?.baseSkinHex ?? 0xdba98c,
+      darkBakedSkin: Boolean(cast?.darkBakedSkin),
+      smoothSlot: cast?.smoothSlot ?? -1,
+      gait: cast?.gait ?? 1,
+      stoop: cast?.stoop ?? 0,
     };
 
     return {
@@ -1861,6 +1696,7 @@ diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
   beginFrame(): void {
     this.activeRow = 0;
     this.underCount = 0;
+    this.lastHandValid = false;
     this.frameTime = nowSec();
     for (let i = 0; i < this.entryList.length; i++) {
       this.entryList[i].count = 0;
@@ -1897,6 +1733,7 @@ diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
 
     if (waving) rightArm = 'wave';
     else if (hasPhone) rightArm = 'phone';
+    else if (spec.hasLeash) rightArm = 'leash';
     else if (sitting) rightArm = 'lap';
     else if (go < 0.25 && hash2(spec.seed, 67) < 0.22) rightArm = 'pocket';
 
@@ -1953,6 +1790,17 @@ diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
     this.boneData[placeB + 1] = s;
     this.boneData[placeB + 2] = wide;
     this.boneData[placeB + 3] = 0;
+
+    // Cache exact world-space hand anchor bones (22 = right hand, 23 = left hand).
+    const rlx = P_VECS[22][0] * scale * wide;
+    const rly = P_VECS[22][1] * scale;
+    const rlz = P_VECS[22][2] * scale * wide;
+    this.lastRightHandWorld.set(spec.x + c * rlx + s * rlz, spec.y + rly, spec.z - s * rlx + c * rlz);
+    const llx = P_VECS[23][0] * scale * wide;
+    const lly = P_VECS[23][1] * scale;
+    const llz = P_VECS[23][2] * scale * wide;
+    this.lastLeftHandWorld.set(spec.x + c * llx + s * llz, spec.y + lly, spec.z - s * llx + c * llz);
+    this.lastHandValid = true;
 
     writePersonPalette(this.boneData, rowBase + PAL_START * 4, body, spec.seed, !!spec.plateauStyle);
 

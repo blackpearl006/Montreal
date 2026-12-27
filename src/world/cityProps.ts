@@ -18,8 +18,10 @@ import {
   type VehicleKind,
 } from './traffic/VehicleModels';
 import type { SignalQuery } from './traffic/TrafficSignals';
+import type { BusStopEntry, BusStopIndex } from './streetFurniture';
+import { Y_OFF_ROAD } from './workers/chunkBuffers';
 
-export type { SignalQuery };
+export type { SignalQuery, BusStopEntry, BusStopIndex };
 
 const LINE_HEX: Record<string, number> = {
   green: 0x009e49,
@@ -55,18 +57,81 @@ interface TrafficAgent extends VehicleCollider {
   stopPauseSec: number;
   stopCooldownSec: number;
   atStopSign: boolean;
+  busDwellSec: number;
+  busDwellTargetSec: number;
+  activeStopKey: string | null;
+  stopCooldowns: Map<string, number>;
   beaconPhaseOffset: number;
   vx: number;
   vz: number;
 }
 
+export interface UpcomingBusStopMatch {
+  stop: BusStopEntry;
+  along: number;
+  lat: number;
+}
+
 const TARGET_TRAFFIC_COUNT = 22;
+const TARGET_BUS_COUNT = 6;
+const MAX_POLICE_COUNT = 1;
 const EVICT_RADIUS_M = 260;
 const PLOW_SPAWN_THRESHOLD = 0.4;
 const PLOW_DESPAWN_THRESHOLD = 0.3;
 const PLOW_HYSTERESIS_DESPAWN_DIST_M = 140;
-const STRAIGHT_DOT_THRESHOLD = 0.985;
+const STRAIGHT_DOT_THRESHOLD = 0.9995;
 const LANE_BLEND_SPAN_M = 8.0;
+const BUS_STOP_DETECT_DIST_M = 30;
+const BUS_STOP_DWELL_MIN_SEC = 8;
+const BUS_STOP_DWELL_MAX_SEC = 20;
+const BUS_STOP_COOLDOWN_SEC = 40;
+const BUS_STOP_HAZARD_HZ = 1.6;
+const BUS_STOP_DECEL_MS2 = 1.4;
+
+/**
+ * Pure helper to locate the nearest active right-hand STM bus stop 0–30 m ahead of a bus's nose
+ * matching its travel direction and not on cooldown.
+ */
+export function findUpcomingBusStop(
+  x: number,
+  z: number,
+  fwdX: number,
+  fwdZ: number,
+  halfL: number,
+  busStops: BusStopIndex,
+  cooldowns: ReadonlyMap<string, number>,
+  nowSec: number,
+): UpcomingBusStopMatch | null {
+  if (busStops.length === 0) return null;
+  const noseX = x + fwdX * halfL;
+  const noseZ = z + fwdZ * halfL;
+  const rightX = -fwdZ;
+  const rightZ = fwdX;
+  let best: UpcomingBusStopMatch | null = null;
+
+  for (let i = 0; i < busStops.length; i++) {
+    const stop = busStops[i];
+    const expiry = cooldowns.get(stop.segId);
+    if (expiry !== undefined && expiry > nowSec) continue;
+
+    // Must match bus travel direction
+    if (fwdX * stop.dirX + fwdZ * stop.dirZ <= 0.75) continue;
+
+    const sdx = stop.x - noseX;
+    const sdz = stop.z - noseZ;
+    const along = sdx * fwdX + sdz * fwdZ;
+    if (along < -1.5 || along > BUS_STOP_DETECT_DIST_M) continue;
+
+    const lat = sdx * rightX + sdz * rightZ;
+    // Right-hand side of travel direction only (curb shelter sits ~4–9m right of lane centerline)
+    if (lat <= 0 || lat > 12) continue;
+
+    if (!best || along < best.along) {
+      best = { stop, along, lat };
+    }
+  }
+  return best;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -139,6 +204,7 @@ export class CityPropsManager {
   private currentIsSnowing = false;
   private currentIsNight = false;
   private currentSignalQuery: SignalQuery | undefined;
+  private busStops: BusStopIndex = [];
   private beaconClock = 0;
 
   private lastRiderX: number | undefined;
@@ -146,8 +212,37 @@ export class CityPropsManager {
   private riderVx = 0;
   private riderVz = 0;
 
-  constructor(terrain: TerrainSampler) {
+  constructor(terrain: TerrainSampler, busStops?: BusStopIndex) {
     this.terrain = terrain;
+    if (busStops) this.busStops = busStops;
+  }
+
+  /**
+   * Update the active STM bus stop index used by circulating buses.
+   */
+  setBusStops(busStops: BusStopIndex): void {
+    this.busStops = busStops;
+  }
+
+  /**
+   * Expose live traffic and road-graph telemetry for QA/diagnostics.
+   */
+  getTrafficStats(): { buses: number; dwelling: number; nodes: number; deadEnds: number } {
+    let buses = 0;
+    let dwelling = 0;
+    for (let i = 0; i < this.trafficAgents.length; i++) {
+      const a = this.trafficAgents[i];
+      if (a.kind === 'bus') {
+        buses++;
+        if (a.busDwellTargetSec > 0) dwelling++;
+      }
+    }
+    return {
+      buses,
+      dwelling,
+      nodes: this.roadGraph.nodes.length,
+      deadEnds: this.roadGraph.getDeadEndCount(),
+    };
   }
 
   private disposeMetroResources(): void {
@@ -432,7 +527,7 @@ export class CityPropsManager {
     const sampleOff = a.halfL * 0.65;
     const yFront = this.terrain.getHeight(a.x + a.fwdX * sampleOff, a.z + a.fwdZ * sampleOff);
     const yRear = this.terrain.getHeight(a.x - a.fwdX * sampleOff, a.z - a.fwdZ * sampleOff);
-    const py = 0.5 * (yFront + yRear) + 0.14;
+    const py = 0.5 * (yFront + yRear) + Y_OFF_ROAD;
     const pitch = clamp(Math.atan2(yFront - yRear, 2 * sampleOff), -0.35, 0.35);
     const yaw = Math.atan2(-a.fwdX, -a.fwdZ);
     a.vehicle.group.position.set(a.x, py, a.z);
@@ -484,6 +579,10 @@ export class CityPropsManager {
       stopPauseSec: 0,
       stopCooldownSec: 0,
       atStopSign: false,
+      busDwellSec: 0,
+      busDwellTargetSec: 0,
+      activeStopKey: null,
+      stopCooldowns: new Map<string, number>(),
       beaconPhaseOffset: Math.random(),
       kind,
       halfW: vehicle.halfW,
@@ -506,8 +605,8 @@ export class CityPropsManager {
     const slot = this.trafficAgents.length + this.variantCounter;
     const busCount = this.countKind('bus');
     const policeCount = this.countKind('police');
-    if (policeCount < 4) return 'police';
-    if (busCount < 4 && slot % 5 === 0) return 'bus';
+    if (busCount < TARGET_BUS_COUNT) return 'bus';
+    if (policeCount < MAX_POLICE_COUNT) return 'police';
     if (slot % 4 === 1) return 'taxi';
     if (slot % 4 === 2) return 'van';
     return 'car';
@@ -580,7 +679,7 @@ export class CityPropsManager {
         v.setBraking(false);
         const fwdX = tx * side;
         const fwdZ = tz * side;
-        const py = this.terrain.getHeight(px, pz) + 0.14;
+        const py = this.terrain.getHeight(px, pz) + Y_OFF_ROAD;
         const yF = this.terrain.getHeight(px + fwdX * 1.4, pz + fwdZ * 1.4);
         const yR = this.terrain.getHeight(px - fwdX * 1.4, pz - fwdZ * 1.4);
         const pitch = clamp(Math.atan2(yF - yR, 2.8), -0.25, 0.25);
@@ -698,7 +797,10 @@ export class CityPropsManager {
               nearestNext.dir,
               nextLane,
             );
-            if (Math.hypot(exitPose.x - a.turn.p2x, exitPose.z - a.turn.p2z) <= 3.0) {
+            const nextDot =
+              a.turn.outDirX * (nearestNext.edge.dx * nearestNext.dir) +
+              a.turn.outDirZ * (nearestNext.edge.dz * nearestNext.dir);
+            if (nextDot >= 0 && Math.hypot(exitPose.x - a.turn.p2x, exitPose.z - a.turn.p2z) <= 3.0) {
               const nearestCur = this.roadGraph.findNearestEdge(a.x, a.z, a.fwdX, a.fwdZ, 12);
               a.edge = nearestCur ? nearestCur.edge : nearestNext.edge;
               a.turn.nextEdge = nearestNext.edge;
@@ -715,10 +817,15 @@ export class CityPropsManager {
           a.arcS = 0;
         }
 
-        const nearest = this.roadGraph.findNearestEdge(a.x, a.z, a.fwdX, a.fwdZ, 12);
+        const prevFwdX = a.fwdX;
+        const prevFwdZ = a.fwdZ;
+        const nearest = this.roadGraph.findNearestEdge(a.x, a.z, prevFwdX, prevFwdZ, 12);
         if (nearest) {
           const newEdge = nearest.edge;
-          const newDir = nearest.dir;
+          // Preserve travel direction strictly so vehicles never flip on two-way streets after rebuild
+          const alignedDot =
+            prevFwdX * (newEdge.dx * nearest.dir) + prevFwdZ * (newEdge.dz * nearest.dir);
+          const newDir: 1 | -1 = alignedDot >= 0 ? nearest.dir : nearest.dir === 1 ? -1 : 1;
           const newT = nearest.t;
           const targetLane = computeLaneOffset(newEdge.widthM, a.halfW);
 
@@ -735,6 +842,8 @@ export class CityPropsManager {
           a.edge = newEdge;
           a.t = newT;
           a.dir = newDir;
+          a.fwdX = fwdX;
+          a.fwdZ = fwdZ;
           a.laneOffset = targetLane;
           if (Math.abs(curLateral - targetLane) > 0.05) {
             a.prevLaneOffset = curLateral;
@@ -943,15 +1052,73 @@ export class CityPropsManager {
         }
       }
 
-      const speedRatio = holdForSignal ? 0 : a.curSpeedMs / Math.max(0.5, vTarget);
-      const aFree = holdForSignal
+      // STM bus stop approach, nose alignment, 8–20 s dwell with blinking hazards, 40 s cooldown
+      let holdForBusStop = false;
+      let busStopBrakeAccel: number | null = null;
+      if (a.kind === 'bus') {
+        if (a.busDwellTargetSec > 0 && a.activeStopKey !== null) {
+          a.busDwellSec += safeDt;
+          if (a.busDwellSec >= a.busDwellTargetSec) {
+            a.stopCooldowns.set(a.activeStopKey, this.beaconClock + BUS_STOP_COOLDOWN_SEC);
+            a.activeStopKey = null;
+            a.busDwellSec = 0;
+            a.busDwellTargetSec = 0;
+            a.vehicle.setHazardLit?.(false);
+          } else {
+            vTarget = 0;
+            holdForBusStop = true;
+            const hazardOn = Math.floor(this.beaconClock * BUS_STOP_HAZARD_HZ * 2) % 2 === 0;
+            a.vehicle.setHazardLit?.(hazardOn);
+          }
+        } else if (!a.turn && this.busStops.length > 0) {
+          const stopMatch = findUpcomingBusStop(
+            a.x,
+            a.z,
+            a.fwdX,
+            a.fwdZ,
+            a.halfL,
+            this.busStops,
+            a.stopCooldowns,
+            this.beaconClock,
+          );
+          if (stopMatch) {
+            if (stopMatch.along <= 0.8 || (stopMatch.along <= 2.0 && a.curSpeedMs <= 0.35)) {
+              a.activeStopKey = stopMatch.stop.segId;
+              a.busDwellSec = 0;
+              a.busDwellTargetSec =
+                BUS_STOP_DWELL_MIN_SEC +
+                Math.random() * (BUS_STOP_DWELL_MAX_SEC - BUS_STOP_DWELL_MIN_SEC);
+              vTarget = 0;
+              holdForBusStop = true;
+              a.vehicle.setHazardLit?.(true);
+            } else {
+              const remDist = Math.max(0.05, stopMatch.along - 0.2);
+              const vStop = Math.sqrt(2 * BUS_STOP_DECEL_MS2 * remDist);
+              vTarget = Math.min(vTarget, vStop);
+              busStopBrakeAccel = Math.max(-bComf, -(a.curSpeedMs * a.curSpeedMs) / (2 * remDist));
+              a.vehicle.setHazardLit?.(false);
+            }
+          } else {
+            a.vehicle.setHazardLit?.(false);
+          }
+        } else {
+          a.vehicle.setHazardLit?.(false);
+        }
+      }
+
+      const holdActive = holdForSignal || holdForBusStop;
+      const speedRatio = holdActive ? 0 : a.curSpeedMs / Math.max(0.5, vTarget);
+      let aFree = holdActive
         ? -Math.min(bComf * 1.15, Math.max(1.8, a.curSpeedMs * 0.95))
         : Math.max(-bComf, aMax * (1 - speedRatio * speedRatio * speedRatio * speedRatio));
+      if (!holdActive && busStopBrakeAccel !== null && busStopBrakeAccel < aFree) {
+        aFree = busStopBrakeAccel;
+      }
 
       let strongestAInt = 0;
       let minObsGap = Infinity;
       let minObsVLead = Infinity;
-      let blockedByObstacle = holdForSignal;
+      let blockedByObstacle = holdActive;
 
       const evalObstacle = (gap: number, vLead: number, s0: number): void => {
         if (gap >= 28) return;
@@ -1066,7 +1233,9 @@ export class CityPropsManager {
       // Integrate finite acceleration and speed cleanly
       a.accelMs2 = clamp(aFree + strongestAInt, -bEmerg, aMax);
       a.curSpeedMs = Math.max(0, a.curSpeedMs + a.accelMs2 * safeDt);
-      if (holdForSignal && a.curSpeedMs < 0.15) {
+      if (holdForBusStop) {
+        a.curSpeedMs = 0;
+      } else if (holdForSignal && a.curSpeedMs < 0.15) {
         a.curSpeedMs = 0;
       }
 
