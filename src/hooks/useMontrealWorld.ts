@@ -13,6 +13,7 @@ import type { BixiStation, LngLat, MontrealWeather, ZoneADataset } from '../type
 import { extractIslandRings } from '../utils/geo';
 import type { MontrealWorldEngine } from '../world/MontrealWorldEngine';
 import type { RoadSegmentIndex } from '../world/chunkBuilder';
+import { fetchBixiFallbackDocks } from '../world/bixiStations';
 import { cancelSpeechSynthesis } from '../world/sound';
 import type {
   HoveredPlace,
@@ -321,11 +322,31 @@ export function useMontrealWorld(): UseMontrealWorldResult {
         .catch(() => {});
     };
 
+    let hasLiveBixi = false;
+    const applyDocks = (mapped: LiveBixiDock[]) => {
+      if (!active || mapped.length === 0) return;
+      setLiveDocks(mapped);
+      engineRef.current?.setLiveBixiDocks(mapped);
+    };
+
+    const loadFallbackBixi = async () => {
+      if (!active || hasLiveBixi) return;
+      try {
+        const fallback = await fetchBixiFallbackDocks(manifest);
+        applyDocks(fallback);
+      } catch {
+        // Fallback snapshot unavailable
+      }
+    };
+
     const loadLiveBixi = async () => {
       try {
         if (!zoneRings) {
           const zoneRes = await fetch('./data/zone_a.json');
-          if (!zoneRes.ok) return;
+          if (!zoneRes.ok) {
+            await loadFallbackBixi();
+            return;
+          }
           const zoneJson = (await zoneRes.json()) as ZoneADataset;
           zoneRings = extractIslandRings(zoneJson.island);
         }
@@ -363,10 +384,14 @@ export function useMontrealWorld(): UseMontrealWorldResult {
             });
           }
         }
-        setLiveDocks(mapped);
-        engineRef.current?.setLiveBixiDocks(mapped);
+        if (mapped.length > 0) {
+          hasLiveBixi = true;
+          applyDocks(mapped);
+        } else {
+          await loadFallbackBixi();
+        }
       } catch {
-        // Optional offline fallback
+        await loadFallbackBixi();
       }
     };
 

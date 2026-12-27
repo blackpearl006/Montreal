@@ -41,7 +41,8 @@ const VIEW_TOOL_SHORTCUTS: ShortcutRow[] = [
 const STM_LINES: MetroLine[] = ['green', 'orange', 'yellow', 'blue'];
 
 /**
- * Apple macOS-style two-column Keyboard & Controls cheat-sheet dialog (`?` shortcut).
+ * Apple macOS-style two-column Keyboard & Controls cheat-sheet dialog (`?` shortcut)
+ * with complete bilingual data, asset, and open-source attributions.
  */
 export function KeyboardHelpModal({
   open,
@@ -62,6 +63,8 @@ export function KeyboardHelpModal({
   const kbdClass = isDark
     ? 'border-white/20 bg-white/12 text-white shadow-[0_1px_0_rgba(255,255,255,0.12)]'
     : 'border-black/15 bg-white text-[#1d1d1f] shadow-[0_1px_0_rgba(15,23,42,0.12)]';
+
+  const linkClass = 'underline decoration-current/40 hover:decoration-current';
 
   const renderRows = (rows: ShortcutRow[]) => (
     <dl className="space-y-2">
@@ -101,7 +104,7 @@ export function KeyboardHelpModal({
         aria-describedby={descId}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className={`apple-modal max-h-[88dvh] w-full max-w-2xl overflow-y-auto rounded-[28px] p-4 outline-none sm:p-6 ${
+        className={`apple-modal max-h-[88dvh] w-full max-w-2xl overflow-y-auto rounded-[28px] p-4 outline-none thin-scroll sm:p-6 ${
           isDark ? 'apple-glass-dark' : 'apple-glass'
         }`}
       >
@@ -110,7 +113,7 @@ export function KeyboardHelpModal({
             <span
               aria-hidden="true"
               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl ${
-                isDark ? 'bg-white/10 text-sky-400' : 'bg-[#0071e3]/10 text-[#0071e3]'
+                isDark ? 'bg-[#0071e3]/25 text-[#60a5fa]' : 'bg-[#0071e3]/10 text-[#0071e3]'
               }`}
             >
               <Keyboard className="h-4.5 w-4.5" />
@@ -199,181 +202,99 @@ export function KeyboardHelpModal({
           </div>
         </div>
 
-        {/* Data, Textures & Credits */}
+        {/* Complete Bilingual Data, Assets & Open-Source Credits */}
         <div
-          className={`mt-3 space-y-1.5 rounded-2xl border px-3 py-2.5 text-[11px] leading-relaxed ${
+          className={`mt-3 space-y-2 rounded-2xl border px-3 py-3 text-[11px] leading-relaxed ${
             isDark
               ? 'border-white/12 bg-white/[0.04] text-slate-300'
               : 'border-black/8 bg-black/[0.03] text-[#52525b]'
           }`}
         >
           <div className="text-[10px] font-semibold tracking-wider uppercase opacity-80">
-            {isFr ? 'Données, textures et crédits' : 'Data, Textures & Credits'}
+            {isFr ? 'Données, textures, modèles et crédits' : 'Data, Textures, Models & Credits'}
           </div>
+
           <p>
             <span className="font-semibold">
-              {isFr ? 'Ville de Montréal — Données ouvertes :' : 'Ville de Montréal — Open Data:'}
+              {isFr ? 'Données géographiques et temps réel :' : 'Civic Data & Live Feeds:'}
             </span>{' '}
-            <a
-              href="https://donnees.montreal.ca/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              Maquette numérique 3D (Bâtiments LOD2 avec textures)
+            <a href="https://donnees.montreal.ca/" target="_blank" rel="noreferrer" className={linkClass}>
+              Ville de Montréal
             </a>{' '}
-            — CC-BY 4.0 (
-            {isFr
-              ? 'pipeline expérimental optionnel via ?lod2=1'
-              : 'opt-in experimental pipeline via ?lod2=1'}
-            ,{' '}
-            <a
-              href="https://donnees.montreal.ca/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              donnees.montreal.ca
-            </a>
-            ).
-          </p>
-          <p>
-            <span className="font-semibold">
-              <a
-                href="https://polyhaven.com/"
-                target="_blank"
-                rel="noreferrer"
-                className="underline decoration-current/40 hover:decoration-current"
-              >
-                Poly Haven
-              </a>
-              {' '}(CC0 1.0):
-            </span>{' '}
-            {isFr ? 'Textures PBR scannées' : 'Scanned PBR textures'} —{' '}
-            <code className="font-mono text-[10px]">asphalt_02</code>,{' '}
-            <code className="font-mono text-[10px]">cobblestone_floor_04</code>,{' '}
-            <code className="font-mono text-[10px]">rocky_trail</code>,{' '}
-            <code className="font-mono text-[10px]">concrete_floor_worn_001</code>,{' '}
-            <code className="font-mono text-[10px]">leafy_grass</code>,{' '}
-            <code className="font-mono text-[10px]">red_brick</code>,{' '}
-            <code className="font-mono text-[10px]">rustic_stone_wall_02</code>,{' '}
-            <code className="font-mono text-[10px]">bark_brown_02</code>,{' '}
-            <code className="font-mono text-[10px]">pine_bark</code>,{' '}
-            <code className="font-mono text-[10px]">castle_wall_slates</code> (
-            <a
-              href="https://polyhaven.com/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              polyhaven.com
-            </a>
-            ).
-          </p>
-          <p>
-            <span className="font-semibold">{isFr ? 'Cartes et données en direct :' : 'Maps & Live Feeds:'}</span>{' '}
-            <a
-              href="https://overturemaps.org/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
+            — {isFr ? 'Maquette numérique 3D (géométrie LOD2, CC-BY 4.0)' : 'Maquette numérique 3D (LOD2 geometry, CC-BY 4.0)'};{' '}
+            <a href="https://overturemaps.org/" target="_blank" rel="noreferrer" className={linkClass}>
               Overture Maps Foundation
             </a>{' '}
             &amp;{' '}
-            <a
-              href="https://www.openstreetmap.org/copyright"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              OpenStreetMap contributors
+            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className={linkClass}>
+              OpenStreetMap
             </a>{' '}
-            (ODbL),{' '}
-            <a
-              href="https://gbfs.velobixi.com/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
+            (ODbL);{' '}
+            <a href="https://gbfs.velobixi.com/" target="_blank" rel="noreferrer" className={linkClass}>
               BIXI Montréal
             </a>{' '}
-            (GBFS Open Data), STM (GTFS),{' '}
-            <a
-              href="https://open-meteo.com/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
+            (GBFS);{' '}
+            <a href="https://www.stm.info/" target="_blank" rel="noreferrer" className={linkClass}>
+              STM
+            </a>{' '}
+            (GTFS);{' '}
+            <a href="https://open-meteo.com/" target="_blank" rel="noreferrer" className={linkClass}>
               Open-Meteo
             </a>
             .
           </p>
+
           <p>
-            <span className="font-semibold">{isFr ? 'Inspiré par :' : 'Inspired by:'}</span>{' '}
-            <a
-              href="https://github.com/william-wei-zhu/opencities"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              OpenCities (MIT)
-            </a>
-            ,{' '}
-            <a
-              href="https://virtua.city/canada/montreal"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              Virtua.City
-            </a>
-            ,{' '}
-            <a
-              href="https://ridecambridge.com/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              ridecambridge.com
-            </a>
-            ,{' '}
-            <a
-              href="https://ridearoundsf.com/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              ridearoundsf.com
-            </a>
-            ,{' '}
-            <a
-              href="https://bikenyc.netlify.app/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              bikenyc.netlify.app
-            </a>
-            ,{' '}
-            <a
-              href="https://bangalore-metro.pages.dev/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              bangalore-metro.pages.dev
-            </a>
-            , and{' '}
-            <a
-              href="https://flyaroundbkk.vercel.app/"
-              target="_blank"
-              rel="noreferrer"
-              className="underline decoration-current/40 hover:decoration-current"
-            >
-              flyaroundbkk.vercel.app
-            </a>
-            .
+            <span className="font-semibold">
+              {isFr ? 'Textures PBR et ciels HDRI :' : 'PBR Scans & HDRI Skies:'}
+            </span>{' '}
+            <a href="https://polyhaven.com/" target="_blank" rel="noreferrer" className={linkClass}>
+              Poly Haven
+            </a>{' '}
+            (CC0 1.0) —{' '}
+            {isFr
+              ? 'asphalte, pavés, brique, pierre, béton, écorces, gazon, ardoise et ciel HDRI 1K'
+              : 'asphalt, cobblestone, brick, stone, concrete, bark, grass, slate & 1K sky HDRI'}.
+          </p>
+
+          <p>
+            <span className="font-semibold">
+              {isFr ? 'Modèles 3D, foules et animation :' : '3D Assets, Crowds & Motion:'}
+            </span>{' '}
+            <a href="https://github.com/terminum-labs/boris-bikes" target="_blank" rel="noreferrer" className={linkClass}>
+              terminum-labs/boris-bikes
+            </a>{' '}
+            (MIT — {isFr ? 'véhicules précalculés, pipeline MakeHuman et poses' : 'baked vehicles, MakeHuman crowd pipeline & poses'});{' '}
+            <a href="https://github.com/Parthgit0/mumbai-darshan" target="_blank" rel="noreferrer" className={linkClass}>
+              Parthgit0/mumbai-darshan
+            </a>{' '}
+            (MIT — {isFr ? 'navigation routière' : 'road-following nav pattern'});{' '}
+            <a href="http://www.makehumancommunity.org/" target="_blank" rel="noreferrer" className={linkClass}>
+              MakeHuman / MPFB2
+            </a>{' '}
+            (CC0 — {isFr ? 'maillages humains adultes réalistes et morphs' : 'realistic adult human base meshes & morph targets'});{' '}
+            <a href="https://www.ianmason.com/100style/" target="_blank" rel="noreferrer" className={linkClass}>
+              100STYLE
+            </a>{' '}
+            (CC-BY 4.0 — Mason, Starke, Komura,{' '}
+            <em>Real-Time Style Modelling of Human Locomotion</em>, 2022);{' '}
+            <a href="https://github.com/majidmanzarpour/threejs-procedural-animals" target="_blank" rel="noreferrer" className={linkClass}>
+              majidmanzarpour/threejs-procedural-animals
+            </a>{' '}
+            (MIT — {isFr ? 'référence de chien procédural' : 'procedural dog reference'});{' '}
+            <a href="https://github.com/yomotsu/camera-controls" target="_blank" rel="noreferrer" className={linkClass}>
+              yomotsu/camera-controls
+            </a>{' '}
+            (MIT).
+          </p>
+
+          <p>
+            <span className="font-semibold">
+              {isFr ? 'Photographies de repères :' : 'Landmark Reference Photos:'}
+            </span>{' '}
+            {isFr
+              ? 'Photographies publiques de référence (Wikimedia Commons / références ouvertes de Montréal).'
+              : 'Public reference photographs of Montreal landmarks (Wikimedia Commons / open public refs).'}
           </p>
         </div>
       </div>

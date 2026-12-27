@@ -99,17 +99,6 @@ export const DesktopDock = memo(function DesktopDock({
     }
   }, [activeOverlay]);
 
-  useEffect(() => {
-    if (!viewMenuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-popover-root]')) return;
-      actions.closeOverlay();
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [viewMenuOpen, actions]);
-
   const handleViewMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -158,7 +147,7 @@ export const DesktopDock = memo(function DesktopDock({
                 aria-current={active ? 'location' : undefined}
                 style={{ touchAction: 'pan-x' }}
                 className={`apple-btn shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 text-[11px] font-medium ${controlBtnHeight} ${focusCls} ${
-                  active ? 'bg-[#1d1d1f] text-white' : hoverCls
+                  active ? 'bg-[#0071e3] text-white' : hoverCls
                 }`}
               >
                 {locale === 'fr' ? spot.shortFr : spot.shortEn}
@@ -242,7 +231,7 @@ export const DesktopDock = memo(function DesktopDock({
               }
               style={{ touchAction: 'manipulation' }}
               className={`apple-btn flex cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium ${controlBtnHeight} ${focusCls} ${
-                isAutoTourActive ? 'bg-cyan-500 text-slate-950' : hoverCls
+                isAutoTourActive ? 'bg-[#0071e3] text-white' : hoverCls
               }`}
             >
               <Route className="h-3.5 w-3.5" aria-hidden="true" />

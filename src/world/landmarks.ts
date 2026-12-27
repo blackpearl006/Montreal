@@ -462,7 +462,6 @@ export class MontrealLandmarks {
   private readonly oratoryHillMat: THREE.MeshStandardMaterial;
   private readonly canalParkMat: THREE.MeshStandardMaterial;
   private readonly bridgeLedMat: THREE.MeshBasicMaterial;
-  private biosphereGlowMat: THREE.MeshStandardMaterial | null = null;
   private habitatWinMat: THREE.MeshStandardMaterial | null = null;
   private readonly canalWaterMat: THREE.MeshPhysicalMaterial;
   private readonly canalWaterRippleTex: THREE.CanvasTexture;
@@ -1117,7 +1116,7 @@ export class MontrealLandmarks {
     const towerGrp = new THREE.Group();
     towerGrp.name = 'place-ville-marie-tower';
     towerGrp.position.set(px, gy, pz);
-    towerGrp.rotation.y = 0.56;
+    towerGrp.rotation.y = 0.98;
 
     // Crisp horizontal brushed-aluminum spandrels + dark reflective ribbon glass CanvasTexture
     let facadeTex: THREE.CanvasTexture | null = null;
@@ -1315,112 +1314,163 @@ export class MontrealLandmarks {
 
   /**
    * 3. Buckminster Fuller's Biosphère geodesic dome on Parc Jean-Drapeau (45.5142, -73.5314)
-   * Upgraded monumental 76 m diameter 3D steel-strut geodesic sphere with translucent
-   * iridescent outer shell and glowing cantilevered exhibition pavilions visible from Old Port!
+   * Bare silver-white steel double-layer geodesic dome (62 m tall × 76 m diameter) seated
+   * directly at grade with fine detail-3 triangulated lattice struts and concrete interior decks.
    */
   private buildBiosphere(): void {
-    const bx = 2855.5;
-    const bz = -1022.4;
-    const by = Math.max(4.0, this.terrain.getHeight(bx, bz));
+    const bx = 2824.0;
+    const bz = -1011.0;
+    const by = this.terrain.getHeight(bx, bz);
 
     const grp = new THREE.Group();
     grp.name = 'la-biosphere';
     grp.position.set(bx, by, bz);
 
-    // Circular waterfront stone plinth raising La Biosphère prominently above the island trees
-    const plinthGeo = new THREE.CylinderGeometry(42, 46, 8, 24);
-    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.9 });
-    const plinth = new THREE.Mesh(plinthGeo, plinthMat);
-    plinth.position.y = 4;
-    grp.add(plinth);
+    // Subtle low concrete base curb flush at grade (no 8 m plinth)
+    const curbGeo = new THREE.CylinderGeometry(31.2, 32.2, 1.2, 32);
+    const curbMat = new THREE.MeshStandardMaterial({ color: 0xc2c0ba, roughness: 0.9 });
+    const curb = new THREE.Mesh(curbGeo, curbMat);
+    curb.position.y = 0.1; // -0.5 to +0.7 m so it hugs slope cleanly at grade
+    grp.add(curb);
 
-    // Outer 3D structural steel geodesic lattice built from merged solid struts (readable 1.5 km away!)
-    const ico = new THREE.IcosahedronGeometry(38, 2);
+    // Fine double-layer Buckminster Fuller geodesic lattice (detail 3, radius 38 m -> 76 m diameter,
+    // centered at y = 24 m and trimmed below y < -24 m so dome stands 62 m tall directly at grade).
+    const sphereCenterY = 24;
+    const outerRadius = 38.0;
+    const innerRadius = 36.85;
+    const trimY = -24.0;
+    const ico = new THREE.IcosahedronGeometry(outerRadius, 3);
     const edges = new THREE.EdgesGeometry(ico, 1);
     const ePos = edges.attributes.position as THREE.BufferAttribute;
-    const strutParts: THREE.BufferGeometry[] = [];
+
+    const strutTransforms: THREE.Matrix4[] = [];
     const va = new THREE.Vector3();
     const vb = new THREE.Vector3();
+    const mid = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const innerA = new THREE.Vector3();
+    const innerB = new THREE.Vector3();
+    const seenVerts = new Set<string>();
+    const nodePositions: THREE.Vector3[] = [];
+
+    const pushStrut = (a: THREE.Vector3, b: THREE.Vector3, thickness: number): void => {
+      dir.subVectors(b, a);
+      const len = dir.length();
+      if (len < 0.05) return;
+      mid.addVectors(a, b).multiplyScalar(0.5);
+      dir.normalize();
+      quat.setFromUnitVectors(up, dir);
+      scale.set(thickness, len, thickness);
+      const m = new THREE.Matrix4();
+      m.compose(mid, quat, scale);
+      strutTransforms.push(m);
+    };
+
+    const innerScale = innerRadius / outerRadius;
     for (let i = 0; i < ePos.count; i += 2) {
       va.fromBufferAttribute(ePos, i);
       vb.fromBufferAttribute(ePos, i + 1);
-      // Trim the bottom buried cap slightly so the sphere rests naturally on the plinth
-      if (va.y < -22 && vb.y < -22) continue;
-      strutParts.push(makeBeam(va, vb, 0.72, 0.72));
+      if (va.y < trimY && vb.y < trimY) continue;
+      // Outer triangulated steel chord
+      pushStrut(va, vb, 0.28);
+      // Inner space-frame chord
+      innerA.copy(va).multiplyScalar(innerScale);
+      innerB.copy(vb).multiplyScalar(innerScale);
+      pushStrut(innerA, innerB, 0.20);
+
+      for (const v of [va, vb]) {
+        const key = `${Math.round(v.x * 10)},${Math.round(v.y * 10)},${Math.round(v.z * 10)}`;
+        if (!seenVerts.has(key)) {
+          seenVerts.add(key);
+          nodePositions.push(v.clone());
+          // Radial space-frame web strut connecting outer & inner lattice shells
+          innerA.copy(v).multiplyScalar(innerScale);
+          pushStrut(innerA, v, 0.16);
+        }
+      }
     }
-    const latticeGeo = mergeGeometries(strutParts);
+
+    // Bare painted white/silver steel (emissive: 0, no translucent inner shell)
+    const strutGeo = new THREE.CylinderGeometry(0.5, 0.5, 1.0, 5);
     const latticeMat = new THREE.MeshStandardMaterial({
-      color: 0xf1f5f9,
-      metalness: 0.65,
-      roughness: 0.24,
-      emissive: 0x93c5fd,
-      emissiveIntensity: 0.62,
-      fog: false,
+      color: 0xebeef2,
+      metalness: 0.55,
+      roughness: 0.34,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
     });
-    const lattice = new THREE.Mesh(latticeGeo, latticeMat);
-    lattice.position.y = 32;
-    grp.add(lattice);
+    const latticeInst = new THREE.InstancedMesh(strutGeo, latticeMat, strutTransforms.length);
+    for (let i = 0; i < strutTransforms.length; i++) {
+      latticeInst.setMatrixAt(i, strutTransforms[i]);
+    }
+    latticeInst.instanceMatrix.needsUpdate = true;
+    latticeInst.position.y = sphereCenterY;
+    latticeInst.castShadow = true;
+    grp.add(latticeInst);
 
-    // Subtle gleaming translucent inner geodesic dome catching sunlight & twilight glow from Old Port
-    const innerGeo = new THREE.IcosahedronGeometry(36.9, 2);
-    this.biosphereGlowMat = new THREE.MeshStandardMaterial({
-      color: 0xe0f2fe,
-      emissive: 0x38bdf8,
-      emissiveIntensity: 0.52,
-      metalness: 0.35,
-      roughness: 0.16,
-      transparent: true,
-      opacity: 0.38,
-      fog: false,
-    });
-    const innerShell = new THREE.Mesh(innerGeo, this.biosphereGlowMat);
-    innerShell.position.y = 32;
-    grp.add(innerShell);
+    const nodeGeo = new THREE.SphereGeometry(0.28, 6, 5);
+    const nodeInst = new THREE.InstancedMesh(nodeGeo, latticeMat, nodePositions.length);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < nodePositions.length; i++) {
+      dummy.position.copy(nodePositions[i]);
+      dummy.updateMatrix();
+      nodeInst.setMatrixAt(i, dummy.matrix);
+    }
+    nodeInst.instanceMatrix.needsUpdate = true;
+    nodeInst.position.y = sphereCenterY;
+    grp.add(nodeInst);
 
-    // Multi-tier Brutalist concrete interior exhibition decks + glowing glass galleries
+    // Multi-tier Brutalist concrete interior exhibition decks + restrained glass galleries
     const deckParts: THREE.BufferGeometry[] = [];
     const glassParts: THREE.BufferGeometry[] = [];
+    const entryBase = new THREE.BoxGeometry(28, 5.2, 22);
+    entryBase.translate(0, 2.4, 0);
+    deckParts.push(entryBase);
     const tiers = [
-      { w: 40, h: 4.5, d: 28, y: 12 },
-      { w: 34, h: 4.0, d: 22, y: 24 },
-      { w: 26, h: 3.5, d: 18, y: 36 },
+      { w: 36, h: 3.6, d: 24, y: 11 },
+      { w: 30, h: 3.2, d: 20, y: 21 },
+      { w: 22, h: 2.8, d: 16, y: 31 },
     ];
     for (const t of tiers) {
       const slab = new THREE.BoxGeometry(t.w, t.h, t.d);
       slab.translate(0, t.y, 0);
       deckParts.push(slab);
-      const gl = new THREE.BoxGeometry(t.w - 3, t.h + 4.5, t.d - 3);
-      gl.translate(0, t.y + 4.2, 0);
+      const gl = new THREE.BoxGeometry(t.w - 3.5, t.h + 3.0, t.d - 3.5);
+      gl.translate(0, t.y + 3.4, 0);
       glassParts.push(gl);
     }
-    const core = new THREE.BoxGeometry(10, 42, 10);
-    core.translate(0, 26, 0);
+    const core = new THREE.BoxGeometry(8.5, 36, 8.5);
+    core.translate(0, 18, 0);
     deckParts.push(core);
 
     const decksGeo = mergeGeometries(deckParts);
-    const decksMat = new THREE.MeshStandardMaterial({ color: 0xd8d4cc, roughness: 0.86 });
+    const decksMat = new THREE.MeshStandardMaterial({ color: 0xd4d0c8, roughness: 0.88 });
     grp.add(new THREE.Mesh(decksGeo, decksMat));
 
     const glGeo = mergeGeometries(glassParts);
     const glMat = new THREE.MeshStandardMaterial({
-      color: 0xfff3d4,
+      color: 0xdce6ee,
       emissive: 0xffd088,
-      emissiveIntensity: 1.25,
-      roughness: 0.2,
-      fog: false,
+      emissiveIntensity: 0.35,
+      roughness: 0.22,
+      metalness: 0.18,
     });
     grp.add(new THREE.Mesh(glGeo, glMat));
-    this.twilightGlowMats.push({ mat: glMat, base: 0.45, boost: 1.35 });
+    this.twilightGlowMats.push({ mat: glMat, base: 0.12, boost: 0.85 });
 
     ico.dispose();
     edges.dispose();
     this.disposables.push(
-      plinthGeo,
-      plinthMat,
-      latticeGeo,
+      curbGeo,
+      curbMat,
+      strutGeo,
       latticeMat,
-      innerGeo,
-      this.biosphereGlowMat,
+      latticeInst,
+      nodeGeo,
+      nodeInst,
       decksGeo,
       decksMat,
       glGeo,
@@ -3244,11 +3294,54 @@ export class MontrealLandmarks {
       );
     }
 
-    // 7. Re-Aligned Grassy Bank Picnic Blankets (+ coolers) & 2-Segment Griffintown Bistro String Lights
+    // 7. Re-Aligned Grassy Bank Picnic Blankets (woven gingham canvas + coolers) & Bistro String Lights
     {
-      const picnicParts: Array<{ geo: THREE.BufferGeometry; color: number }> = [];
-      const blanketPalette = [0xd94848, 0x5ab89d, 0xf2c14e, 0x7494ea, 0xe87ea1, 0x95d5b2];
-      const coolerPalette = [0xe63946, 0x2a9d8f, 0x457b9d, 0xf4a261];
+      const coolerParts: Array<{ geo: THREE.BufferGeometry; color: number }> = [];
+      const blanketHexPalette = ['#c94040', '#4d8f7e', '#c99b3b', '#5274b8', '#b85c7e', '#5a8f6a'];
+      const coolerPalette = [0xd64545, 0x2f7f78, 0x456b8e, 0xd48e4d];
+
+      const makeGinghamTexture = (accentHex: string): THREE.CanvasTexture => {
+        const c = document.createElement('canvas');
+        c.width = 128;
+        c.height = 128;
+        const ctx = c.getContext('2d')!;
+        // Soft natural unbleached linen base
+        ctx.fillStyle = '#f2ede1';
+        ctx.fillRect(0, 0, 128, 128);
+        // Classic translucent gingham stripes (overlap creates authentic deeper plaid squares!)
+        ctx.globalAlpha = 0.48;
+        ctx.fillStyle = accentHex;
+        const step = 16;
+        for (let x = 0; x < 128; x += step * 2) ctx.fillRect(x, 0, step, 128);
+        for (let y = 0; y < 128; y += step * 2) ctx.fillRect(0, y, 128, step);
+        // Subtle woven linen thread texture
+        ctx.globalAlpha = 0.08;
+        ctx.fillStyle = '#2b2620';
+        for (let k = 0; k < 128; k += 4) {
+          ctx.fillRect(k, 0, 1, 128);
+          ctx.fillRect(0, k, 128, 1);
+        }
+        ctx.globalAlpha = 1.0;
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(2, 1.5);
+        return tex;
+      };
+
+      const blanketMats = blanketHexPalette.map((hex) => {
+        const tex = makeGinghamTexture(hex);
+        const mat = new THREE.MeshStandardMaterial({
+          map: tex,
+          roughness: 0.96,
+          metalness: 0.0,
+        });
+        this.disposables.push(tex, mat);
+        return mat;
+      });
+      const blanketGeo = new THREE.BoxGeometry(2.8, 0.04, 2.2);
+      this.disposables.push(blanketGeo);
 
       // 14 verified zero-collision picnic blankets along north & south emerald canal park strips
       const picnicSpots: Array<{ x: number; z: number; bankOffset: number; yaw: number }> = [
@@ -3275,46 +3368,35 @@ export class MontrealLandmarks {
         const px = st.centerX + st.nx * sp.bankOffset;
         const pz = st.centerZ + st.nz * sp.bankOffset;
         const py = this.terrain.getHeight(px, pz) + 0.08;
-        const mainCol = blanketPalette[i % blanketPalette.length];
 
-        // Checkered quilt base + contrasting pastel center border
-        const matBase = new THREE.BoxGeometry(2.8, 0.06, 2.2);
-        matBase.rotateY(sp.yaw);
-        matBase.translate(px, py, pz);
-        picnicParts.push({ geo: matBase, color: mainCol });
-
-        const stripeA = new THREE.BoxGeometry(2.4, 0.07, 0.55);
-        stripeA.rotateY(sp.yaw);
-        stripeA.translate(px, py + 0.01, pz);
-        picnicParts.push({ geo: stripeA, color: 0xfbf8f1 });
-
-        const stripeB = new THREE.BoxGeometry(0.55, 0.07, 1.9);
-        stripeB.rotateY(sp.yaw);
-        stripeB.translate(px, py + 0.01, pz);
-        picnicParts.push({ geo: stripeB, color: 0xfbf8f1 });
+        const blanket = new THREE.Mesh(blanketGeo, blanketMats[i % blanketMats.length]);
+        blanket.position.set(px, py, pz);
+        blanket.rotation.y = sp.yaw;
+        blanket.receiveShadow = true;
+        this.root.add(blanket);
 
         // Tiny retro picnic cooler + crisp white lid sitting on the corner of the mat
         const cx = px + Math.cos(sp.yaw) * 0.85;
         const cz = pz - Math.sin(sp.yaw) * 0.85;
         const coolerBody = new THREE.BoxGeometry(0.58, 0.42, 0.4);
         coolerBody.rotateY(sp.yaw + 0.25);
-        coolerBody.translate(cx, py + 0.24, cz);
-        picnicParts.push({ geo: coolerBody, color: coolerPalette[i % coolerPalette.length] });
+        coolerBody.translate(cx, py + 0.22, cz);
+        coolerParts.push({ geo: coolerBody, color: coolerPalette[i % coolerPalette.length] });
 
         const coolerLid = new THREE.BoxGeometry(0.61, 0.09, 0.43);
         coolerLid.rotateY(sp.yaw + 0.25);
-        coolerLid.translate(cx, py + 0.48, cz);
-        picnicParts.push({ geo: coolerLid, color: 0xf8fafc });
+        coolerLid.translate(cx, py + 0.46, cz);
+        coolerParts.push({ geo: coolerLid, color: 0xf8fafc });
       });
 
-      const picnicGeo = mergeColoredGeometries(picnicParts);
-      const picnicMat = new THREE.MeshStandardMaterial({
+      const coolerGeo = mergeColoredGeometries(coolerParts);
+      const coolerMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         vertexColors: true,
-        roughness: 0.9,
+        roughness: 0.85,
       });
-      this.root.add(new THREE.Mesh(picnicGeo, picnicMat));
-      this.disposables.push(picnicGeo, picnicMat);
+      this.root.add(new THREE.Mesh(coolerGeo, coolerMat));
+      this.disposables.push(coolerGeo, coolerMat);
 
       // 2-segment overhead bistro string lights along Griffintown's north waterfront promenade (zero basin/building collisions)
       const bistroStations: LachineCanalStation[] = stations.filter(
@@ -4869,7 +4951,7 @@ export class MontrealLandmarks {
       });
       grp.add(new THREE.Mesh(pinkGeo, pinkMat));
 
-      // 3 crisp canvas-textured glowing conference marquee banners facing both Place Riopelle & Saint-Antoine
+      // Single clean architectural Palais des congrès venue sign (no stacked ad-copy banners)
       const bannerConfigs: Array<{
         x: number;
         title: string;
@@ -4880,31 +4962,13 @@ export class MontrealLandmarks {
         glow: string;
       }> = [
         {
-          x: -22.5,
-          title: 'ALL IN · AI MONTRÉAL',
-          sub: 'CANADA’S LARGEST AI SUMMIT',
-          bgTop: '#0b1838',
-          bgBottom: '#132d5e',
-          accent: '#18d8ff',
-          glow: '#18d8ff',
-        },
-        {
           x: 0,
-          title: 'COMPUTER VISION & MILA',
-          sub: 'PALAIS DES CONGRÈS · MONTRÉAL',
-          bgTop: '#1f0d3b',
-          bgBottom: '#3c1466',
-          accent: '#ff3ba7',
-          glow: '#ff52b8',
-        },
-        {
-          x: 22.5,
-          title: 'STARTUPFEST',
-          sub: 'FOUNDERS · INVESTORS · TECH',
-          bgTop: '#2b1218',
-          bgBottom: '#4a1b24',
-          accent: '#ffae2b',
-          glow: '#ff8c2b',
+          title: 'PALAIS DES CONGRÈS',
+          sub: 'MONTRÉAL',
+          bgTop: '#141d29',
+          bgBottom: '#1e2c3e',
+          accent: '#e2e8f0',
+          glow: '#cbd5e1',
         },
       ];
 
@@ -5036,86 +5100,8 @@ export class MontrealLandmarks {
         new THREE.Mesh(fGeo, flagMat),
       );
 
-      // Glowing neon STARTUPFEST · IGLOOFEST illuminated arch on the open Old Port promenade facing the waterfront
-      const archZ = -18.5;
-      const archFrameParts: THREE.BufferGeometry[] = [];
-      const archNeonParts: THREE.BufferGeometry[] = [];
-      for (const side of [-1, 1]) {
-        const leg = new THREE.BoxGeometry(1.1, 10.2, 1.1);
-        leg.translate(side * 9.5, 5.1, archZ);
-        archFrameParts.push(leg);
-
-        const neonStrip = new THREE.BoxGeometry(0.28, 9.6, 1.24);
-        neonStrip.translate(side * 8.95, 5.1, archZ);
-        archNeonParts.push(neonStrip);
-      }
-      const archHeader = new THREE.BoxGeometry(20.4, 3.8, 1.2);
-      archHeader.translate(0, 10.6, archZ);
-      archFrameParts.push(archHeader);
-
-      const topNeon = new THREE.BoxGeometry(20.8, 0.34, 1.38);
-      topNeon.translate(0, 12.6, archZ);
-      archNeonParts.push(topNeon);
-      const botNeon = new THREE.BoxGeometry(20.8, 0.34, 1.38);
-      botNeon.translate(0, 8.6, archZ);
-      archNeonParts.push(botNeon);
-
-      const archFrameGeo = mergeGeometries(archFrameParts);
-      const archNeonGeo = mergeGeometries(archNeonParts);
-      grp.add(
-        new THREE.Mesh(archFrameGeo, poleMat),
-        new THREE.Mesh(archNeonGeo, this.festivalAccentMatB),
-      );
-
-      const sfTex = createBannerTexture(
-        [
-          {
-            text: 'STARTUPFEST · IGLOOFEST',
-            font: '800 36px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
-            color: '#ffffff',
-            glow: '#24e2ff',
-            y: 48,
-          },
-          {
-            text: 'OLD PORT · THE VILLAGE · MONTRÉAL',
-            font: '700 20px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
-            color: '#ffdf6b',
-            y: 92,
-          },
-        ],
-        {
-          width: 512,
-          height: 128,
-          bgTop: '#0c1c3d',
-          bgBottom: '#2b0f47',
-          borderColor: '#24e2ff',
-          accentStripe: '#ff3fa4',
-        },
-      );
-      const sfMat = new THREE.MeshBasicMaterial({ map: sfTex, toneMapped: false });
-      this.marqueeMats.push(sfMat);
-      const sfPlaneGeo = new THREE.PlaneGeometry(18.6, 3.3);
-      const sfFront = new THREE.Mesh(sfPlaneGeo, sfMat);
-      sfFront.position.set(0, 10.6, archZ - 0.66);
-      sfFront.rotation.y = Math.PI;
-      const sfBack = new THREE.Mesh(sfPlaneGeo, sfMat);
-      sfBack.position.set(0, 10.6, archZ + 0.66);
-      grp.add(sfFront, sfBack);
-
       this.root.add(grp);
-      this.disposables.push(
-        tGeo,
-        pGeo,
-        fGeo,
-        tentMat,
-        poleMat,
-        flagMat,
-        archFrameGeo,
-        archNeonGeo,
-        sfTex,
-        sfMat,
-        sfPlaneGeo,
-      );
+      this.disposables.push(tGeo, pGeo, fGeo, tentMat, poleMat, flagMat);
     }
   }
 
@@ -5137,8 +5123,8 @@ export class MontrealLandmarks {
       const qy = this.terrain.getHeight(qx, qz);
       const grp = new THREE.Group();
       grp.position.set(qx, qy, qz);
-      // Aligned cleanly with Rue Sainte-Catherine Ouest (-58.5 deg)
-      grp.rotation.y = 0.56;
+      // Aligned cleanly with Place des Arts & Rue Sainte-Catherine Ouest grid (0.98 rad)
+      grp.rotation.y = 0.98;
 
       const whiteArchParts: THREE.BufferGeometry[] = [];
       const neonA: THREE.BufferGeometry[] = [];
@@ -5255,48 +5241,43 @@ export class MontrealLandmarks {
         new THREE.Mesh(stGeo, stageMat),
       );
 
-      // Glowing festival stage backdrop: QUARTIER DES SPECTACLES · JAZZ · MURAL
+      // Single clean subtle stage backdrop sign: QUARTIER DES SPECTACLES
       const qdsTex = createBannerTexture(
         [
           {
             text: 'QUARTIER DES SPECTACLES',
-            font: '800 34px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
-            color: '#ffffff',
-            glow: '#ff3ea5',
-            y: 52,
+            font: '700 32px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#f8fafc',
+            y: 62,
           },
           {
-            text: 'JAZZ · MURAL · FRANCOFOLIES · LIVE',
-            font: '700 22px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
-            color: '#4de8ff',
-            glow: '#24d8ff',
-            y: 102,
+            text: 'PLACE DES FESTIVALS',
+            font: '500 20px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+            color: '#cbd5e1',
+            y: 108,
           },
         ],
         {
           width: 512,
           height: 160,
-          bgTop: '#16072b',
-          bgBottom: '#2d0c42',
-          borderColor: '#ff3ea5',
-          accentStripe: '#24d8ff',
+          bgTop: '#161b24',
+          bgBottom: '#1f2633',
+          borderColor: '#d9468f',
         },
       );
       const qdsMat = new THREE.MeshBasicMaterial({ map: qdsTex, toneMapped: false });
       this.marqueeMats.push(qdsMat);
-      const qdsGeo = new THREE.PlaneGeometry(16.8, 6.2);
-      const qdsBack = new THREE.Mesh(qdsGeo, qdsMat);
-      qdsBack.position.set(0, 5.4, stageZ + 4.3);
-      qdsBack.rotation.y = Math.PI;
-      const qdsRear = new THREE.Mesh(qdsGeo, qdsMat);
-      qdsRear.position.set(0, 5.4, stageZ + 5.75);
-      grp.add(qdsBack, qdsRear);
+      const qdsGeo = new THREE.PlaneGeometry(16.0, 5.2);
+      const qdsFront = new THREE.Mesh(qdsGeo, qdsMat);
+      qdsFront.position.set(0, 5.6, stageZ - 4.8);
+      qdsFront.rotation.y = Math.PI;
+      grp.add(qdsFront);
 
       // Luminous rooftop beacon crown directly at Place des Arts anchor (109, -311)
       const pdaCrownGeo = new THREE.BoxGeometry(24, 0.7, 0.7);
       const pdaCrown = new THREE.Mesh(pdaCrownGeo, this.festivalAccentMatA);
       pdaCrown.position.set(109, this.terrain.getHeight(109, -311) + 15.6, -311);
-      pdaCrown.rotation.y = 0.56;
+      pdaCrown.rotation.y = 0.98;
       this.root.add(pdaCrown);
 
       this.root.add(grp);
@@ -5473,58 +5454,56 @@ export class MontrealLandmarks {
     addFestoonCorridor([-495, -994], [-405, -936], 6.4, 6, 7.6);
     addFestoonCorridor([-365, -994], [-465, -1059], 6.8, 6, 7.7);
 
-    // ST-LAURENT · LIVE DJ · BAR glowing neon marquee overhead portal
+    // Single clean understated sign per nightlife corridor
     addNeonMarqueeSign({
       x: -453.4,
       z: -967.2,
       rotY: 0.99,
-      width: 11.4,
-      height: 2.6,
+      width: 9.2,
+      height: 1.9,
       mountY: 8.6,
-      line1: 'ST-LAURENT · LIVE DJ · BAR',
-      line2: 'THE MAIN · TERRASSES & CLUBS',
-      bgTop: '#1a092b',
-      bgBottom: '#35104a',
-      border: '#ff3fa4',
-      textGlow: '#ff3fa4',
-      subColor: '#4be3ff',
+      line1: 'BOUL. SAINT-LAURENT',
+      line2: 'LA MAIN',
+      bgTop: '#191c24',
+      bgBottom: '#232833',
+      border: '#d6a45a',
+      textGlow: '#000000',
+      subColor: '#d9d2c4',
     });
 
-    // SCHWARTZ'S · DELI iconic red/gold neon marquee on Boulevard Saint-Laurent
     addNeonMarqueeSign({
       x: -414.6,
       z: -1026.5,
       rotY: 0.99,
-      width: 11.8,
-      height: 2.7,
+      width: 9.0,
+      height: 1.9,
       mountY: 8.7,
-      line1: "SCHWARTZ'S · DELI",
-      line2: 'SMOKED MEAT · BOUL. SAINT-LAURENT · 1928',
+      line1: "SCHWARTZ'S",
+      line2: '1928',
       bgTop: '#36090b',
-      bgBottom: '#5e1116',
-      border: '#ffbe33',
-      textGlow: '#ff3b30',
-      subColor: '#ffe07a',
+      bgBottom: '#4e0f14',
+      border: '#d9a441',
+      textGlow: '#c92a2a',
+      subColor: '#f3d9a4',
     });
 
     // Rue Crescent (Downtown Nightlife) along (-648, 789) -> exact Rue Crescent centerline (-726, 782) to (-612, 861)
     addFestoonCorridor([-726, 782], [-612, 861], 6.6, 8, 7.6);
 
-    // CRESCENT · PUBS & NIGHTLIFE glowing neon portal right over Rue Crescent near (-648, 789)
     addNeonMarqueeSign({
       x: -670.0,
       z: 820.7,
       rotY: 0.965,
-      width: 11.8,
-      height: 2.65,
+      width: 9.0,
+      height: 1.9,
       mountY: 8.6,
-      line1: 'CRESCENT · PUBS & NIGHTLIFE',
-      line2: 'DOWNTOWN · TERRASSES · LIVE MUSIC',
-      bgTop: '#0d1e2b',
-      bgBottom: '#1a384d',
-      border: '#ffb838',
-      textGlow: '#ffae2b',
-      subColor: '#72ebff',
+      line1: 'RUE CRESCENT',
+      line2: 'MONTRÉAL',
+      bgTop: '#161e26',
+      bgBottom: '#202b36',
+      border: '#c7a45b',
+      textGlow: '#000000',
+      subColor: '#cfd8e0',
     });
 
     const fIronGeo = mergeGeometries(festoonIronParts);
@@ -5694,9 +5673,6 @@ export class MontrealLandmarks {
     const bridgeHue = (0.50 + Math.sin(this.elapsed * 0.22) * 0.16 + 1.0) % 1.0; // turquoise -> emerald -> violet sweep
     const bridgeGain = 0.95 + twilightFactor * 0.55;
     this.bridgeLedMat.color.setHSL(bridgeHue, 0.92, 0.58).multiplyScalar(bridgeGain);
-    if (this.biosphereGlowMat) {
-      this.biosphereGlowMat.emissiveIntensity = 0.52 + twilightFactor * 1.15;
-    }
     if (this.habitatWinMat) {
       this.habitatWinMat.emissiveIntensity = 0.06 + twilightFactor * 1.15;
     }

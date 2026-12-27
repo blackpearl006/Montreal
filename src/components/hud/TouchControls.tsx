@@ -23,6 +23,7 @@ export interface TouchControlsProps {
   cameraAltitudeM?: number;
   isEbike: boolean;
   isCruising: boolean;
+  realMontreal?: boolean;
   viewMode: CameraMode;
   actions: Pick<
     RideActions,
@@ -59,6 +60,7 @@ export const TouchControls = memo(function TouchControls({
   cameraAltitudeM,
   isEbike,
   isCruising,
+  realMontreal = false,
   viewMode,
   actions,
 }: TouchControlsProps) {
@@ -240,12 +242,12 @@ export const TouchControls = memo(function TouchControls({
 
       {/* Right Thumb: Preserves wide open center gap over BIXI handlebars! */}
       <div className={`flex flex-col items-end ${isLandscape ? 'gap-1.5' : 'gap-2'}`}>
-        {/* Portrait Phone: Stack Hop + Cruise + E-Bike neatly above the main thumb pill */}
+        {/* Portrait Phone: Stack Cruise + E-Bike (+ Hop only in Real Montreal) neatly above thumb pill */}
         {!inlineRightCluster && (
           <div className="pointer-events-auto flex items-center gap-1.5">
             {cruiseButton}
             {ebikeButton}
-            {hopButton}
+            {realMontreal && hopButton}
           </div>
         )}
 
@@ -286,7 +288,7 @@ export const TouchControls = memo(function TouchControls({
             <Bell className="h-4 w-4" aria-hidden="true" />
           </button>
 
-          {inlineRightCluster && hopButton}
+          {inlineRightCluster && realMontreal && hopButton}
 
           <button
             type="button"

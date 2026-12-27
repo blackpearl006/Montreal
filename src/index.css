@@ -150,6 +150,14 @@
     display 180ms allow-discrete;
 }
 
+.apple-sheet {
+  transform-origin: bottom center;
+  transition:
+    opacity 280ms var(--ease-apple-sheet),
+    transform 340ms var(--ease-apple-sheet),
+    display 340ms allow-discrete;
+}
+
 @starting-style {
   .apple-popover {
     opacity: 0;
@@ -164,6 +172,11 @@
   .apple-bubble {
     opacity: 0;
     transform: translateY(var(--enter-y, -6px)) scale(0.96);
+  }
+
+  .apple-sheet {
+    opacity: 0;
+    transform: translateY(100%);
   }
 }
 
@@ -180,9 +193,21 @@
     display 140ms allow-discrete;
 }
 
+.apple-sheet[data-state="closed"] {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(100%);
+  transition:
+    opacity 180ms var(--ease-apple-out),
+    transform 220ms var(--ease-apple-sheet),
+    display 220ms allow-discrete;
+}
+
 .apple-popover[data-state="open"],
 .apple-modal[data-state="open"],
-.apple-bubble[data-state="open"] {
+.apple-bubble[data-state="open"],
+.apple-sheet[data-state="open"] {
   opacity: 1;
   transform: translateY(0) scale(1);
 }
@@ -198,6 +223,21 @@
 
   .apple-bubble {
     animation: appleBubbleIn 180ms var(--ease-apple-out) both;
+  }
+
+  .apple-sheet {
+    animation: appleSheetIn 320ms var(--ease-apple-sheet) both;
+  }
+}
+
+@keyframes appleSheetIn {
+  from {
+    opacity: 0.4;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -261,21 +301,24 @@
 @media (prefers-reduced-motion: reduce) {
   .apple-popover,
   .apple-modal,
-  .apple-bubble {
+  .apple-bubble,
+  .apple-sheet {
     animation: none;
     transition: opacity 140ms ease, display 140ms allow-discrete;
   }
 
   .apple-popover[data-state="closed"],
   .apple-modal[data-state="closed"],
-  .apple-bubble[data-state="closed"] {
+  .apple-bubble[data-state="closed"],
+  .apple-sheet[data-state="closed"] {
     transform: none;
   }
 
   @starting-style {
     .apple-popover,
     .apple-modal,
-    .apple-bubble {
+    .apple-bubble,
+    .apple-sheet {
       opacity: 0;
       transform: none;
     }

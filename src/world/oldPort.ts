@@ -57,8 +57,8 @@ export const OLD_PORT_LANDMARK_META: readonly OldPortLandmarkMeta[] = [
   },
   {
     id: 'lm-zipline-bungee',
-    name: 'MTL Zipline & Old Port Bungee Tower',
-    nameFr: 'Tyrolienne MTL & Tour de bungee',
+    name: 'MTL Zipline',
+    nameFr: 'Tyrolienne MTL',
     category: 'landmark',
     x: 1545.0,
     z: -415.0,
@@ -68,9 +68,9 @@ export const OLD_PORT_LANDMARK_META: readonly OldPortLandmarkMeta[] = [
     neighborhoodEn: 'Old Port · Bassin Bonsecours',
     neighborhoodFr: 'Vieux-Port · Bassin Bonsecours',
     descriptionEn:
-      'Canada’s first urban zipline & cantilevered bungee jump tower launching thrill-seekers high across Bassin Bonsecours toward Quai Jacques-Cartier.',
+      'Canada’s first urban zipline launching riders high across Bassin Bonsecours toward Quai Jacques-Cartier.',
     descriptionFr:
-      'Première tyrolienne urbaine au Canada et tour de saut à l’élastique surplombant le bassin Bonsecours.',
+      'Première tyrolienne urbaine au Canada surplombant le bassin Bonsecours vers le quai Jacques-Cartier.',
   },
   {
     id: 'lm-clock-tower',
@@ -596,11 +596,10 @@ export class MontrealOldPort {
     // (shifted waterward at x=1434, width=22 m so zero slab bleeds onto Rue de la Commune!)
     this.addQuaySlab(1434, -356, 22, 146, 0.42, paveMat, seawallMat);
 
-    // 3 Iconic Old Port Food Trucks & Solar-Panel Lobster Rolls Kiosk (all signs solid 3D backed!)
+    // 2 Iconic Old Port Food Trucks (all signs solid 3D backed!)
     const truckDefs: ReadonlyArray<{ x: number; z: number; rot: number; color: number; label: string; sub: string; solar?: boolean }> = [
       { x: 1418, z: -332, rot: 0.42, color: 0xe11d48, label: 'CRÈME GLACÉE', sub: 'VIEUX-PORT' },
       { x: 1428, z: -386, rot: 0.42, color: 0xfef3c7, label: 'POUTINE', sub: 'VIEUX-PORT' },
-      { x: 1332, z: -136, rot: 0.36, color: 0xdc2626, label: 'LOBSTER ROLLS', sub: 'KIOSQUE SOLAIRE', solar: true },
     ];
     const tireMat = this.track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 }));
     const winMat = this.track(new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2, metalness: 0.5 }));
@@ -835,13 +834,7 @@ export class MontrealOldPort {
       root.add(sideTransom);
     }
 
-    // Solid 3D roof-mounted IMAX® TELUS letterboard marquee on steel struts (visible 360°!)
-    const strutGeo = this.track(new THREE.BoxGeometry(0.65, 3.2, 0.65));
-    for (const sx of [-9.5, 0, 9.5]) {
-      const st = new THREE.Mesh(strutGeo, steelMat);
-      st.position.set(sx, 20.9, -60.5);
-      root.add(st);
-    }
+    // Single clean facade IMAX® TELUS sign matching the Science Centre reference photo
     const imaxSign = createOldPortSignTex(
       'IMAX® TELUS',
       'CENTRE DES SCIENCES DE MONTRÉAL',
@@ -853,11 +846,7 @@ export class MontrealOldPort {
     );
     if (imaxSign) {
       this.track(imaxSign);
-      // Roof-mounted solid 3D letterboard housing
-      this.addSolidSignBox(root, imaxSign, 24.5, 6.2, 1.15, 0, 23.8, -60.5, Math.PI, 0x0b2a4a, true);
-      // Side facade solid 3D signage boxes
-      this.addSolidSignBox(root, imaxSign, 20.5, 5.0, 0.65, -14.8, 15.0, -48, -Math.PI / 2, 0x0b2a4a, true);
-      this.addSolidSignBox(root, imaxSign, 20.5, 5.0, 0.65, 14.8, 15.0, -48, Math.PI / 2, 0x0b2a4a, true);
+      this.addSolidSignBox(root, imaxSign, 20.5, 4.8, 0.52, -14.7, 14.8, -48, -Math.PI / 2, 0x0b2a4a, true);
     }
 
     this.group.add(root);
@@ -1083,7 +1072,7 @@ export class MontrealOldPort {
     arm.castShadow = true;
     tower.add(arm);
 
-    const zSign = createOldPortSignTex('TYROLIENNE · BUNGEE MTL', 'OLD PORT THRILLS', '#111827', '#ffffff', '#22d3ee', 512, 112);
+    const zSign = createOldPortSignTex('TYROLIENNE MTL', 'VIEUX-PORT · MONTRÉAL', '#111827', '#ffffff', '#22d3ee', 512, 112);
     if (zSign) {
       this.track(zSign);
       this.addSolidSignBox(tower, zSign, 10.5, 2.4, 0.36, 0, towerH - 2.0, hw + 0.65, 0, 0x111827, true);
@@ -1165,37 +1154,82 @@ export class MontrealOldPort {
     tower.position.set(cx, OLD_PORT_QUAY_Y, cz);
     tower.rotation.y = 0.36;
 
-    // Stepped maritime memorial base -> tapered white shaft -> arched belfry -> copper pyramid roof
-    const base = new THREE.Mesh(this.track(new THREE.BoxGeometry(12.6, 5.2, 12.6)), whiteConcreteMat);
-    base.position.y = 2.6;
-    base.castShadow = true;
-    const shaft = new THREE.Mesh(this.track(new THREE.BoxGeometry(8.8, 25.5, 8.8)), whiteConcreteMat);
-    shaft.position.y = 17.8;
-    shaft.castShadow = true;
-    const cornice = new THREE.Mesh(this.track(new THREE.BoxGeometry(10.6, 1.8, 10.6)), whiteConcreteMat);
-    cornice.position.y = 31.2;
-    const belfry = new THREE.Mesh(this.track(new THREE.BoxGeometry(7.8, 6.2, 7.8)), whiteConcreteMat);
-    belfry.position.y = 35.0;
-    const roof = new THREE.Mesh(this.track(new THREE.ConeGeometry(6.2, 7.2, 4)), copperMat);
-    roof.rotation.y = Math.PI / 4;
-    roof.position.y = 41.6;
-    const spire = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.14, 0.24, 4.2, 6)), copperMat);
-    spire.position.y = 46.2;
-    tower.add(base, shaft, cornice, belfry, roof, spire);
+    // Stepped maritime memorial plinth -> fluted Art Deco white shaft -> stepped flat crown (no copper roof/spire)
+    const trimStoneMat = this.track(new THREE.MeshStandardMaterial({ color: 0xddd8cd, roughness: 0.82 }));
+    const flagpoleMat = this.track(new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.42, metalness: 0.72 }));
 
-    // 4 illuminated circular clock faces on all 4 sides of the tower!
-    const clockGeo = this.track(new THREE.CircleGeometry(2.3, 20));
+    const plinthSub = new THREE.Mesh(this.track(new THREE.BoxGeometry(14.0, 1.6, 14.0)), trimStoneMat);
+    plinthSub.position.y = 0.8;
+    plinthSub.receiveShadow = true;
+    const base = new THREE.Mesh(this.track(new THREE.BoxGeometry(12.2, 4.6, 12.2)), whiteConcreteMat);
+    base.position.y = 3.9;
+    base.castShadow = true;
+    const baseTrim = new THREE.Mesh(this.track(new THREE.BoxGeometry(13.0, 0.75, 13.0)), trimStoneMat);
+    baseTrim.position.y = 6.45;
+    const shaft = new THREE.Mesh(this.track(new THREE.BoxGeometry(8.8, 30.2, 8.8)), whiteConcreteMat);
+    shaft.position.y = 21.8;
+    shaft.castShadow = true;
+    tower.add(plinthSub, base, baseTrim, shaft);
+
+    // Fluted vertical Art Deco pilasters along all 4 faces & chamfered corner piers
+    const pilasterGeo = this.track(new THREE.BoxGeometry(0.68, 29.6, 0.46));
+    const cornerPierGeo = this.track(new THREE.BoxGeometry(1.18, 30.4, 1.18));
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const cp = new THREE.Mesh(cornerPierGeo, trimStoneMat);
+        cp.position.set(sx * 4.18, 21.9, sz * 4.18);
+        cp.castShadow = true;
+        tower.add(cp);
+      }
+    }
+    for (const off of [-2.4, -0.8, 0.8, 2.4]) {
+      const pN = new THREE.Mesh(pilasterGeo, trimStoneMat);
+      pN.position.set(off, 21.8, 4.46);
+      const pS = new THREE.Mesh(pilasterGeo, trimStoneMat);
+      pS.position.set(off, 21.8, -4.46);
+      const pE = new THREE.Mesh(pilasterGeo, trimStoneMat);
+      pE.rotation.y = Math.PI / 2;
+      pE.position.set(4.46, 21.8, off);
+      const pW = new THREE.Mesh(pilasterGeo, trimStoneMat);
+      pW.rotation.y = Math.PI / 2;
+      pW.position.set(-4.46, 21.8, off);
+      tower.add(pN, pS, pE, pW);
+    }
+
+    // Stepped flat Art Deco crown (3 crisp recessed setbacks around clock tier — matches ref!)
+    const crownBand = new THREE.Mesh(this.track(new THREE.BoxGeometry(9.8, 0.9, 9.8)), trimStoneMat);
+    crownBand.position.y = 36.2;
+    const clockTier = new THREE.Mesh(this.track(new THREE.BoxGeometry(8.5, 5.4, 8.5)), whiteConcreteMat);
+    clockTier.position.y = 39.2;
+    clockTier.castShadow = true;
+    const setback1 = new THREE.Mesh(this.track(new THREE.BoxGeometry(9.2, 0.85, 9.2)), trimStoneMat);
+    setback1.position.y = 42.1;
+    const setback2 = new THREE.Mesh(this.track(new THREE.BoxGeometry(7.2, 1.8, 7.2)), whiteConcreteMat);
+    setback2.position.y = 43.4;
+    const setback3 = new THREE.Mesh(this.track(new THREE.BoxGeometry(5.2, 1.2, 5.2)), trimStoneMat);
+    setback3.position.y = 44.8;
+    // Slender flagpole rising from the stepped flat crown (no copper pyramid or spire)
+    const flagPole = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.08, 0.13, 6.2, 6)), flagpoleMat);
+    flagPole.position.y = 48.5;
+    tower.add(crownBand, clockTier, setback1, setback2, setback3, flagPole);
+
+    // 4 illuminated circular clock faces near the crown (~39 m) framed in subtle patina rings
+    const clockRimGeo = this.track(new THREE.TorusGeometry(2.2, 0.18, 8, 24));
+    const clockGeo = this.track(new THREE.CircleGeometry(2.1, 20));
     const faces: ReadonlyArray<[number, number, number]> = [
-      [0, 4.52, 0],
-      [0, -4.52, Math.PI],
-      [4.52, 0, Math.PI / 2],
-      [-4.52, 0, -Math.PI / 2],
+      [0, 4.38, 0],
+      [0, -4.38, Math.PI],
+      [4.38, 0, Math.PI / 2],
+      [-4.38, 0, -Math.PI / 2],
     ];
     for (const [fx, fz, fyaw] of faces) {
       const face = new THREE.Mesh(clockGeo, this.clockGlowMat);
-      face.position.set(fx, 27.6, fz);
+      face.position.set(fx, 39.0, fz);
       face.rotation.y = fyaw;
-      tower.add(face);
+      const rim = new THREE.Mesh(clockRimGeo, copperMat);
+      rim.position.set(fx, 39.0, fz);
+      rim.rotation.y = fyaw;
+      tower.add(face, rim);
     }
     this.group.add(tower);
 

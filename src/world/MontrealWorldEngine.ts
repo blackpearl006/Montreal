@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { MontrealWeather } from '../types/montreal';
 import { resolveMotionPolicy } from '../utils/a11y';
+import {
+  emitLandmarkFrame,
+  getLandmarkLocale,
+  hasLandmarkFrameSink,
+} from '../components/hud/landmarkFrameBridge';
 import type {
   BikeViewMode,
   CafeEntry,
@@ -179,6 +184,8 @@ export class MontrealWorldEngine {
   private lastPointer = { x: 0, y: 0 };
   private pointerDownPos = { x: 0, y: 0 };
   private lastHoverAt = 0;
+  private lastHoverActive = false;
+  private lastLandmarkCount = 0;
 
   private lastChunkStreamPos = { x: 1e9, z: 1e9 };
   private lastChunkRadius: 1 | 2 = 1;
@@ -1504,14 +1511,26 @@ export class MontrealWorldEngine {
   private readonly handlePointerMove = (e: PointerEvent) => {
     if (this.disposed) return;
 
-    // Hover raycast when not dragging (OpenCities pick.ts pattern)
+    // Hover raycast when not dragging (gated to orbit/drone/stroll or stopped bike)
     if (this.activePointerId === null) {
       if (e.pointerType !== 'mouse' || this.inputPaused) return;
+      const mode = this.cameraRig.getMode();
+      const speedKmh = this.physics.getState().speedMs * 3.6;
+      const allowHover = mode === 'orbit' || mode === 'drone' || mode === 'stroll' || speedKmh < 1;
+      if (!allowHover) {
+        if (this.lastHoverActive) {
+          this.lastHoverActive = false;
+          this.renderer.domElement.style.cursor = 'grab';
+          this.onHoverChange?.(null);
+        }
+        return;
+      }
       const now = performance.now();
       if (now - this.lastHoverAt < 35) return;
       this.lastHoverAt = now;
       const rect = this.renderer.domElement.getBoundingClientRect();
       const hover = this.picker.hoverAtClientPoint(e.clientX, e.clientY, rect, this.camera);
+      this.lastHoverActive = hover !== null;
       this.renderer.domElement.style.cursor = hover ? 'pointer' : 'grab';
       this.onHoverChange?.(hover);
       return;
@@ -2070,6 +2089,18 @@ export class MontrealWorldEngine {
     }
 
     this.renderer.render(this.scene, this.camera);
+
+    if (hasLandmarkFrameSink()) {
+      const mode = this.cameraRig.getMode();
+      if (mode === 'orbit' || mode === 'drone') {
+        const projected = this.getProjectedLandmarks(getLandmarkLocale());
+        this.lastLandmarkCount = projected.length;
+        emitLandmarkFrame(projected);
+      } else if (this.lastLandmarkCount > 0) {
+        this.lastLandmarkCount = 0;
+        emitLandmarkFrame([]);
+      }
+    }
 
     const nextBudget = this.quality.recordFrame(rawFrameMs, now);
     if (rawFrameMs > 0) {

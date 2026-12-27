@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { LiveBixiDock, MetroEntrance } from './types';
 import type { TerrainSampler } from './terrain';
 import type { RoadSegmentIndex } from './chunkBuilder';
-import type { VehicleCollider } from './collision';
+import type { BuildingCollider, VehicleCollider } from './collision';
+import { BixiStationManager, type PlacedBixiStation } from './bixiStations';
 import {
   RoadGraph,
   computeLaneOffset,
@@ -184,11 +185,12 @@ function computeRoadsFingerprint(roads: readonly RoadSegmentLike[]): string {
  *    smooth Bézier intersection turns, axle-sampled terrain pitch, and crimson brake lights.
  */
 export class CityPropsManager {
-  readonly bixiGroup = new THREE.Group();
+  readonly bixiGroup: THREE.Group;
   readonly metroGroup = new THREE.Group();
   readonly trafficGroup = new THREE.Group();
 
   private readonly terrain: TerrainSampler;
+  private readonly bixiStations: BixiStationManager;
   private readonly roadGraph = new RoadGraph();
   private readonly vehicleLibrary = new VehicleModelLibrary();
 
@@ -214,6 +216,8 @@ export class CityPropsManager {
 
   constructor(terrain: TerrainSampler, busStops?: BusStopIndex) {
     this.terrain = terrain;
+    this.bixiStations = new BixiStationManager(terrain);
+    this.bixiGroup = this.bixiStations.group;
     if (busStops) this.busStops = busStops;
   }
 
@@ -254,27 +258,7 @@ export class CityPropsManager {
   }
 
   private disposeBixiResources(): void {
-    const disposedGeos = new Set<THREE.BufferGeometry>();
-    const disposedMats = new Set<THREE.Material>();
-    for (const child of this.bixiGroup.children) {
-      if (child instanceof THREE.InstancedMesh) {
-        child.dispose();
-      }
-      if (child instanceof THREE.Mesh) {
-        if (child.geometry && !disposedGeos.has(child.geometry)) {
-          disposedGeos.add(child.geometry);
-          child.geometry.dispose();
-        }
-        const mats = Array.isArray(child.material) ? child.material : [child.material];
-        for (const m of mats) {
-          if (m && !disposedMats.has(m)) {
-            disposedMats.add(m);
-            m.dispose();
-          }
-        }
-      }
-    }
-    this.bixiGroup.clear();
+    this.bixiStations.dispose();
   }
 
   buildMetroEntrances(entrances: MetroEntrance[]): void {
@@ -366,98 +350,20 @@ export class CityPropsManager {
     }
   }
 
-  updateLiveBixiDocks(docks: LiveBixiDock[]): void {
-    this.disposeBixiResources();
-    if (docks.length === 0) return;
+  updateLiveBixiDocks(
+    docks: LiveBixiDock[],
+    roads?: readonly RoadSegmentIndex[],
+    buildings?: readonly BuildingCollider[],
+  ): void {
+    this.bixiStations.setLiveBixiDocks(docks, roads, buildings);
+  }
 
-    const kioskGeo = new THREE.BoxGeometry(0.65, 2.25, 0.45);
-    const capGeo = new THREE.BoxGeometry(0.7, 0.34, 0.5);
-    const railGeo = new THREE.BoxGeometry(10.5, 0.16, 0.55);
-    const bikeGeo = new THREE.BoxGeometry(0.22, 0.92, 1.45);
+  getBixiColliders(): BuildingCollider[] {
+    return this.bixiStations.getColliders();
+  }
 
-    const kioskMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45 });
-    const capMat = new THREE.MeshStandardMaterial({ color: 0xd92d38, roughness: 0.35 });
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5, metalness: 0.5 });
-    const classicMat = new THREE.MeshStandardMaterial({ color: 0xd92d38, roughness: 0.35 });
-    const ebikeMat = new THREE.MeshStandardMaterial({ color: 0x0071e3, roughness: 0.3 });
-
-    const kiosks = new THREE.InstancedMesh(kioskGeo, kioskMat, docks.length);
-    const caps = new THREE.InstancedMesh(capGeo, capMat, docks.length);
-    const rails = new THREE.InstancedMesh(railGeo, railMat, docks.length);
-    kiosks.castShadow = true;
-
-    let classicTotal = 0;
-    let ebikeTotal = 0;
-    for (const d of docks) {
-      classicTotal += Math.min(8, d.classicBikesAvailable);
-      ebikeTotal += Math.min(6, d.ebikesAvailable);
-    }
-
-    const classicBikes = new THREE.InstancedMesh(bikeGeo, classicMat, Math.max(1, classicTotal));
-    const ebikes = new THREE.InstancedMesh(bikeGeo, ebikeMat, Math.max(1, ebikeTotal));
-    classicBikes.count = classicTotal;
-    ebikes.count = ebikeTotal;
-
-    const dummy = new THREE.Object3D();
-    let ci = 0;
-    let ei = 0;
-
-    docks.forEach((d, i) => {
-      const y = this.terrain.getHeight(d.x, d.z);
-
-      dummy.position.set(d.x - 5.6, y + 1.12, d.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      kiosks.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(d.x - 5.6, y + 2.38, d.z);
-      dummy.updateMatrix();
-      caps.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(d.x, y + 0.14, d.z);
-      dummy.updateMatrix();
-      rails.setMatrixAt(i, dummy.matrix);
-
-      const cCount = Math.min(8, d.classicBikesAvailable);
-      const eCount = Math.min(6, d.ebikesAvailable);
-      let slot = 0;
-      for (let k = 0; k < cCount; k++) {
-        dummy.position.set(d.x - 4.4 + slot * 0.88, y + 0.54, d.z + 0.35);
-        dummy.updateMatrix();
-        classicBikes.setMatrixAt(ci++, dummy.matrix);
-        slot++;
-      }
-      for (let k = 0; k < eCount; k++) {
-        dummy.position.set(d.x - 4.4 + slot * 0.88, y + 0.54, d.z + 0.35);
-        dummy.updateMatrix();
-        ebikes.setMatrixAt(ei++, dummy.matrix);
-        slot++;
-      }
-    });
-
-    kiosks.instanceMatrix.needsUpdate = true;
-    caps.instanceMatrix.needsUpdate = true;
-    rails.instanceMatrix.needsUpdate = true;
-    classicBikes.instanceMatrix.needsUpdate = true;
-    ebikes.instanceMatrix.needsUpdate = true;
-
-    this.bixiGroup.add(kiosks, caps, rails);
-    if (classicTotal > 0) {
-      this.bixiGroup.add(classicBikes);
-    } else {
-      classicBikes.dispose();
-      classicMat.dispose();
-    }
-    if (ebikeTotal > 0) {
-      this.bixiGroup.add(ebikes);
-    } else {
-      ebikes.dispose();
-      ebikeMat.dispose();
-    }
-    if (classicTotal === 0 && ebikeTotal === 0) {
-      bikeGeo.dispose();
-    }
+  getPlacedBixiStations(): readonly PlacedBixiStation[] {
+    return this.bixiStations.getPlacedStations();
   }
 
   private removeAgentAt(index: number): void {
@@ -766,6 +672,7 @@ export class CityPropsManager {
 
     if (allRoads.length === 0) return;
 
+    this.bixiStations.syncStationPlacement(allRoads);
     this.syncParkedCars(allRoads, riderX, riderZ);
 
     // Rebuild RoadGraph only when loaded chunks/roads actually change

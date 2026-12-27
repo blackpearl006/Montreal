@@ -1,0 +1,1404 @@
+{
+  "source": "https://gbfs.velobixi.com/gbfs/2-2/en/",
+  "fetched_at": "2026-12-27T05:20:55.768Z",
+  "bounds": {
+    "originLat": 45.505,
+    "originLon": -73.568,
+    "minX": -3600,
+    "maxX": 3600,
+    "minZ": -3600,
+    "maxZ": 2800
+  },
+  "stations": [
+    {
+      "station_id": "3",
+      "name": "Clark / Ontario",
+      "lat": 45.51058,
+      "lon": -73.566851,
+      "capacity": 19,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 14
+    },
+    {
+      "station_id": "15",
+      "name": "Métro Berri-UQAM (St-Denis / de Maisonneuve)",
+      "lat": 45.51425,
+      "lon": -73.561497,
+      "capacity": 15,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 10
+    },
+    {
+      "station_id": "17",
+      "name": "Émile-Duployé / Sherbrooke",
+      "lat": 45.5272,
+      "lon": -73.56458,
+      "capacity": 53,
+      "num_bikes_available": 13,
+      "num_ebikes_available": 0,
+      "num_docks_available": 40
+    },
+    {
+      "station_id": "19",
+      "name": "Métro Sherbrooke (de Rigaud / Berri)",
+      "lat": 45.518093,
+      "lon": -73.568026,
+      "capacity": 27,
+      "num_bikes_available": 15,
+      "num_ebikes_available": 0,
+      "num_docks_available": 12
+    },
+    {
+      "station_id": "24",
+      "name": "Notre-Dame / St-Gabriel",
+      "lat": 45.507173,
+      "lon": -73.555087,
+      "capacity": 11,
+      "num_bikes_available": 1,
+      "num_ebikes_available": 0,
+      "num_docks_available": 10
+    },
+    {
+      "station_id": "25",
+      "name": "de la Commune / Place Jacques-Cartier",
+      "lat": 45.50761,
+      "lon": -73.551836,
+      "capacity": 81,
+      "num_bikes_available": 25,
+      "num_ebikes_available": 0,
+      "num_docks_available": 55
+    },
+    {
+      "station_id": "26",
+      "name": "de Maisonneuve / Mansfield (sud)",
+      "lat": 45.502061,
+      "lon": -73.573487,
+      "capacity": 27,
+      "num_bikes_available": 12,
+      "num_ebikes_available": 0,
+      "num_docks_available": 15
+    },
+    {
+      "station_id": "34",
+      "name": "Viger / Chenneville",
+      "lat": 45.505382,
+      "lon": -73.560937,
+      "capacity": 37,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 29
+    },
+    {
+      "station_id": "35",
+      "name": "de la Commune / St-Sulpice",
+      "lat": 45.504242,
+      "lon": -73.553469,
+      "capacity": 47,
+      "num_bikes_available": 36,
+      "num_ebikes_available": 0,
+      "num_docks_available": 11
+    },
+    {
+      "station_id": "40",
+      "name": "Métro Square-Victoria-OACI (St-Jacques)",
+      "lat": 45.501158,
+      "lon": -73.560831,
+      "capacity": 21,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "49",
+      "name": "Robert-Bourassa / St-Maurice",
+      "lat": 45.498484,
+      "lon": -73.560845,
+      "capacity": 23,
+      "num_bikes_available": 1,
+      "num_ebikes_available": 0,
+      "num_docks_available": 22
+    },
+    {
+      "station_id": "55",
+      "name": "Place du Canada (Peel / des Canadiens-de-Montréal)",
+      "lat": 45.497796,
+      "lon": -73.568251,
+      "capacity": 23,
+      "num_bikes_available": 0,
+      "num_ebikes_available": 0,
+      "num_docks_available": 23
+    },
+    {
+      "station_id": "59",
+      "name": "Cathcart / Mansfield",
+      "lat": 45.501188,
+      "lon": -73.570455,
+      "capacity": 27,
+      "num_bikes_available": 0,
+      "num_ebikes_available": 0,
+      "num_docks_available": 27
+    },
+    {
+      "station_id": "62",
+      "name": "Métro Peel (de Maisonneuve / Stanley)",
+      "lat": 45.50038,
+      "lon": -73.57507,
+      "capacity": 33,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 26
+    },
+    {
+      "station_id": "68",
+      "name": "de Maisonneuve / Aylmer (ouest)",
+      "lat": 45.505173,
+      "lon": -73.570652,
+      "capacity": 37,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 30
+    },
+    {
+      "station_id": "73",
+      "name": "Laurier / de Brébeuf",
+      "lat": 45.532549,
+      "lon": -73.584678,
+      "capacity": 61,
+      "num_bikes_available": 28,
+      "num_ebikes_available": 0,
+      "num_docks_available": 33
+    },
+    {
+      "station_id": "79",
+      "name": "Duke / Nazareth",
+      "lat": 45.49586,
+      "lon": -73.554749,
+      "capacity": 37,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 32
+    },
+    {
+      "station_id": "82",
+      "name": "Métro Beaubien (de St-Vallier / Beaubien)",
+      "lat": 45.534784,
+      "lon": -73.604633,
+      "capacity": 23,
+      "num_bikes_available": 16,
+      "num_ebikes_available": 0,
+      "num_docks_available": 7
+    },
+    {
+      "station_id": "86",
+      "name": "Chomedey / Ste-Catherine",
+      "lat": 45.491017,
+      "lon": -73.582846,
+      "capacity": 39,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 31
+    },
+    {
+      "station_id": "97",
+      "name": "Marquette / du Mont-Royal (sud)",
+      "lat": 45.53206,
+      "lon": -73.575104,
+      "capacity": 45,
+      "num_bikes_available": 29,
+      "num_ebikes_available": 0,
+      "num_docks_available": 16
+    },
+    {
+      "station_id": "99",
+      "name": "Frontenac / Ste-Catherine",
+      "lat": 45.530063,
+      "lon": -73.545592,
+      "capacity": 19,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "103",
+      "name": "Métro Papineau (Dorion / De Maisonneuve)",
+      "lat": 45.523845,
+      "lon": -73.552366,
+      "capacity": 32,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 26
+    },
+    {
+      "station_id": "106",
+      "name": "de Maisonneuve / Aylmer (est)",
+      "lat": 45.505386,
+      "lon": -73.570432,
+      "capacity": 21,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 15
+    },
+    {
+      "station_id": "107",
+      "name": "Square-Victoria (Viger)",
+      "lat": 45.502085,
+      "lon": -73.562941,
+      "capacity": 37,
+      "num_bikes_available": 9,
+      "num_ebikes_available": 0,
+      "num_docks_available": 28
+    },
+    {
+      "station_id": "109",
+      "name": "Métro Frontenac (Ontario / du Havre)",
+      "lat": 45.533706,
+      "lon": -73.552179,
+      "capacity": 23,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "111",
+      "name": "de Maisonneuve / de Bleury",
+      "lat": 45.507101,
+      "lon": -73.569077,
+      "capacity": 36,
+      "num_bikes_available": 9,
+      "num_ebikes_available": 0,
+      "num_docks_available": 27
+    },
+    {
+      "station_id": "120",
+      "name": "Messier / Rachel",
+      "lat": 45.534518,
+      "lon": -73.565325,
+      "capacity": 27,
+      "num_bikes_available": 2,
+      "num_ebikes_available": 0,
+      "num_docks_available": 25
+    },
+    {
+      "station_id": "126",
+      "name": "Atwater / Sherbrooke",
+      "lat": 45.491226,
+      "lon": -73.58763,
+      "capacity": 31,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 26
+    },
+    {
+      "station_id": "138",
+      "name": "Parc La Fontaine (Calixa-Lavallée)",
+      "lat": 45.527496,
+      "lon": -73.571074,
+      "capacity": 37,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 32
+    },
+    {
+      "station_id": "141",
+      "name": "Émile-Duployé / Rachel",
+      "lat": 45.529668,
+      "lon": -73.569846,
+      "capacity": 41,
+      "num_bikes_available": 18,
+      "num_ebikes_available": 0,
+      "num_docks_available": 23
+    },
+    {
+      "station_id": "148",
+      "name": "Métro Lucien-L'Allier (Argyle)",
+      "lat": 45.494922,
+      "lon": -73.571206,
+      "capacity": 21,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 17
+    },
+    {
+      "station_id": "151",
+      "name": "McGill College / de Maisonneuve",
+      "lat": 45.502748,
+      "lon": -73.57263,
+      "capacity": 61,
+      "num_bikes_available": 17,
+      "num_ebikes_available": 0,
+      "num_docks_available": 44
+    },
+    {
+      "station_id": "161",
+      "name": "Parthenais / du Mont-Royal",
+      "lat": 45.536467,
+      "lon": -73.571582,
+      "capacity": 45,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 41
+    },
+    {
+      "station_id": "165",
+      "name": "Marché St-Jacques (Atateken)",
+      "lat": 45.52065,
+      "lon": -73.563906,
+      "capacity": 53,
+      "num_bikes_available": 9,
+      "num_ebikes_available": 0,
+      "num_docks_available": 44
+    },
+    {
+      "station_id": "166",
+      "name": "St-Grégoire / Christophe-Colomb",
+      "lat": 45.532556,
+      "lon": -73.589939,
+      "capacity": 39,
+      "num_bikes_available": 1,
+      "num_ebikes_available": 0,
+      "num_docks_available": 38
+    },
+    {
+      "station_id": "169",
+      "name": "du Mont-Royal / Christophe-Colomb",
+      "lat": 45.527908,
+      "lon": -73.579376,
+      "capacity": 11,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 4
+    },
+    {
+      "station_id": "176",
+      "name": "du Parc-La Fontaine / Rachel",
+      "lat": 45.525512,
+      "lon": -73.574245,
+      "capacity": 15,
+      "num_bikes_available": 2,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "179",
+      "name": "Duluth / St-Denis",
+      "lat": 45.520628,
+      "lon": -73.575949,
+      "capacity": 15,
+      "num_bikes_available": 12,
+      "num_ebikes_available": 0,
+      "num_docks_available": 3
+    },
+    {
+      "station_id": "187",
+      "name": "McGill / Place d'Youville",
+      "lat": 45.500015,
+      "lon": -73.556253,
+      "capacity": 29,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 26
+    },
+    {
+      "station_id": "193",
+      "name": "Métro Mont-Royal (Rivard)",
+      "lat": 45.52446,
+      "lon": -73.581742,
+      "capacity": 45,
+      "num_bikes_available": 25,
+      "num_ebikes_available": 0,
+      "num_docks_available": 20
+    },
+    {
+      "station_id": "207",
+      "name": "Milton / St-Laurent",
+      "lat": 45.512902,
+      "lon": -73.570633,
+      "capacity": 21,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 15
+    },
+    {
+      "station_id": "209",
+      "name": "des Pins / St-Laurent",
+      "lat": 45.515228,
+      "lon": -73.575096,
+      "capacity": 23,
+      "num_bikes_available": 15,
+      "num_ebikes_available": 0,
+      "num_docks_available": 8
+    },
+    {
+      "station_id": "210",
+      "name": "Duluth / de l'Esplanade",
+      "lat": 45.515085,
+      "lon": -73.581086,
+      "capacity": 27,
+      "num_bikes_available": 23,
+      "num_ebikes_available": 0,
+      "num_docks_available": 4
+    },
+    {
+      "station_id": "214",
+      "name": "Parc Jeanne-Mance (du Parc)",
+      "lat": 45.514884,
+      "lon": -73.584838,
+      "capacity": 43,
+      "num_bikes_available": 11,
+      "num_ebikes_available": 0,
+      "num_docks_available": 32
+    },
+    {
+      "station_id": "217",
+      "name": "Rachel / de Brébeuf",
+      "lat": 45.526911,
+      "lon": -73.572701,
+      "capacity": 29,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 22
+    },
+    {
+      "station_id": "218",
+      "name": "du Mont-Royal / Clark",
+      "lat": 45.51941,
+      "lon": -73.58685,
+      "capacity": 39,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 36
+    },
+    {
+      "station_id": "228",
+      "name": "Clark / de l'Arcade",
+      "lat": 45.527445,
+      "lon": -73.604246,
+      "capacity": 19,
+      "num_bikes_available": 13,
+      "num_ebikes_available": 0,
+      "num_docks_available": 6
+    },
+    {
+      "station_id": "247",
+      "name": "de Gaspé / Dante",
+      "lat": 45.534311,
+      "lon": -73.612218,
+      "capacity": 23,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 20
+    },
+    {
+      "station_id": "286",
+      "name": "Bernard / Jeanne-Mance",
+      "lat": 45.524296,
+      "lon": -73.604912,
+      "capacity": 23,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 15
+    },
+    {
+      "station_id": "290",
+      "name": "du Séminaire / de la Montagne",
+      "lat": 45.492108,
+      "lon": -73.562463,
+      "capacity": 39,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 33
+    },
+    {
+      "station_id": "291",
+      "name": "de la Montagne / Notre-Dame",
+      "lat": 45.492913,
+      "lon": -73.564688,
+      "capacity": 23,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "301",
+      "name": "Notre-Dame / St-Martin",
+      "lat": 45.488302,
+      "lon": -73.568718,
+      "capacity": 19,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 15
+    },
+    {
+      "station_id": "302",
+      "name": "Métro Place-d'Armes (St-Urbain)",
+      "lat": 45.506256,
+      "lon": -73.559663,
+      "capacity": 27,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 24
+    },
+    {
+      "station_id": "309",
+      "name": "de l'Hôtel-de-Ville / Rachel",
+      "lat": 45.519897,
+      "lon": -73.580106,
+      "capacity": 14,
+      "num_bikes_available": 9,
+      "num_ebikes_available": 0,
+      "num_docks_available": 5
+    },
+    {
+      "station_id": "363",
+      "name": "Place de la Paix (St-Laurent)",
+      "lat": 45.50929,
+      "lon": -73.562416,
+      "capacity": 27,
+      "num_bikes_available": 0,
+      "num_ebikes_available": 0,
+      "num_docks_available": 27
+    },
+    {
+      "station_id": "381",
+      "name": "Ottawa / du Séminaire",
+      "lat": 45.491295,
+      "lon": -73.561599,
+      "capacity": 23,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 17
+    },
+    {
+      "station_id": "389",
+      "name": "Elmwood / McDougall",
+      "lat": 45.517786,
+      "lon": -73.60364,
+      "capacity": 15,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 4
+    },
+    {
+      "station_id": "390",
+      "name": "Parc Hilda-Ramacière (Hôtel-de-ville / Prince-Arthur)",
+      "lat": 45.515967,
+      "lon": -73.571692,
+      "capacity": 35,
+      "num_bikes_available": 18,
+      "num_ebikes_available": 0,
+      "num_docks_available": 17
+    },
+    {
+      "station_id": "393",
+      "name": "de la Côte-Ste-Catherine / Davaar",
+      "lat": 45.514225,
+      "lon": -73.611077,
+      "capacity": 11,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 3
+    },
+    {
+      "station_id": "399",
+      "name": "de l'Esplanade / Fairmount",
+      "lat": 45.521537,
+      "lon": -73.596915,
+      "capacity": 29,
+      "num_bikes_available": 23,
+      "num_ebikes_available": 0,
+      "num_docks_available": 6
+    },
+    {
+      "station_id": "404",
+      "name": "Prince-Arthur / St-Urbain",
+      "lat": 45.512523,
+      "lon": -73.573807,
+      "capacity": 23,
+      "num_bikes_available": 17,
+      "num_ebikes_available": 0,
+      "num_docks_available": 6
+    },
+    {
+      "station_id": "406",
+      "name": "Parc Jean-Drapeau (Chemin Mac Donald)",
+      "lat": 45.512477,
+      "lon": -73.532114,
+      "capacity": 35,
+      "num_bikes_available": 2,
+      "num_ebikes_available": 0,
+      "num_docks_available": 33
+    },
+    {
+      "station_id": "407",
+      "name": "Casino de Montréal",
+      "lat": 45.506373,
+      "lon": -73.524577,
+      "capacity": 34,
+      "num_bikes_available": 16,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "426",
+      "name": "Ste-Catherine / Union",
+      "lat": 45.503704,
+      "lon": -73.569415,
+      "capacity": 37,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 28
+    },
+    {
+      "station_id": "441",
+      "name": "de Maisonneuve / Greene",
+      "lat": 45.486952,
+      "lon": -73.589398,
+      "capacity": 11,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 5
+    },
+    {
+      "station_id": "504",
+      "name": "de Bleury / de Maisonneuve",
+      "lat": 45.507146,
+      "lon": -73.568502,
+      "capacity": 21,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "512",
+      "name": "Peel / St-Jacques",
+      "lat": 45.495791,
+      "lon": -73.564493,
+      "capacity": 27,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 23
+    },
+    {
+      "station_id": "537",
+      "name": "Métro Laurier (Berri / St-Joseph)",
+      "lat": 45.527231,
+      "lon": -73.586726,
+      "capacity": 21,
+      "num_bikes_available": 16,
+      "num_ebikes_available": 0,
+      "num_docks_available": 5
+    },
+    {
+      "station_id": "544",
+      "name": "Cartier / Marie-Anne",
+      "lat": 45.532804,
+      "lon": -73.571902,
+      "capacity": 27,
+      "num_bikes_available": 21,
+      "num_ebikes_available": 0,
+      "num_docks_available": 6
+    },
+    {
+      "station_id": "545",
+      "name": "Berri / Rachel",
+      "lat": 45.52275,
+      "lon": -73.577249,
+      "capacity": 19,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 8
+    },
+    {
+      "station_id": "558",
+      "name": "Laurier / St-Denis",
+      "lat": 45.527154,
+      "lon": -73.589439,
+      "capacity": 37,
+      "num_bikes_available": 15,
+      "num_ebikes_available": 0,
+      "num_docks_available": 22
+    },
+    {
+      "station_id": "559",
+      "name": "de Maisonneuve / Mansfield (nord)",
+      "lat": 45.502386,
+      "lon": -73.573338,
+      "capacity": 19,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "563",
+      "name": "des Vraquiers / Ottawa",
+      "lat": 45.489727,
+      "lon": -73.564063,
+      "capacity": 15,
+      "num_bikes_available": 1,
+      "num_ebikes_available": 0,
+      "num_docks_available": 14
+    },
+    {
+      "station_id": "571",
+      "name": "Place Jean-Paul-Riopelle (St-Antoine)",
+      "lat": 45.503069,
+      "lon": -73.560652,
+      "capacity": 23,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 19
+    },
+    {
+      "station_id": "575",
+      "name": "William / Robert-Bourassa",
+      "lat": 45.497165,
+      "lon": -73.55933,
+      "capacity": 21,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "581",
+      "name": "des Barges / des Bassins",
+      "lat": 45.488709,
+      "lon": -73.563606,
+      "capacity": 19,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 15
+    },
+    {
+      "station_id": "582",
+      "name": "de Maisonneuve / St-Laurent",
+      "lat": 45.510789,
+      "lon": -73.565374,
+      "capacity": 37,
+      "num_bikes_available": 1,
+      "num_ebikes_available": 0,
+      "num_docks_available": 36
+    },
+    {
+      "station_id": "586",
+      "name": "Bishop / de Maisonneuve",
+      "lat": 45.497204,
+      "lon": -73.577765,
+      "capacity": 35,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 27
+    },
+    {
+      "station_id": "594",
+      "name": "St-Hubert / de Maisonneuve",
+      "lat": 45.516132,
+      "lon": -73.560497,
+      "capacity": 23,
+      "num_bikes_available": 2,
+      "num_ebikes_available": 0,
+      "num_docks_available": 21
+    },
+    {
+      "station_id": "607",
+      "name": "Métro Lionel-Groulx (St-Jacques / Atwater)",
+      "lat": 45.482958,
+      "lon": -73.579758,
+      "capacity": 33,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 28
+    },
+    {
+      "station_id": "608",
+      "name": "McTavish / Sherbrooke",
+      "lat": 45.502776,
+      "lon": -73.575894,
+      "capacity": 54,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 48
+    },
+    {
+      "station_id": "631",
+      "name": "St-Viateur / Casgrain",
+      "lat": 45.527028,
+      "lon": -73.597986,
+      "capacity": 19,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 9
+    },
+    {
+      "station_id": "641",
+      "name": "Smith / Peel",
+      "lat": 45.492761,
+      "lon": -73.556411,
+      "capacity": 27,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 19
+    },
+    {
+      "station_id": "681",
+      "name": "Melville / de Maisonneuve",
+      "lat": 45.48184,
+      "lon": -73.595379,
+      "capacity": 15,
+      "num_bikes_available": 15,
+      "num_ebikes_available": 0,
+      "num_docks_available": 0
+    },
+    {
+      "station_id": "692",
+      "name": "de Gaspé / Marmier",
+      "lat": 45.529668,
+      "lon": -73.601669,
+      "capacity": 21,
+      "num_bikes_available": 16,
+      "num_ebikes_available": 0,
+      "num_docks_available": 4
+    },
+    {
+      "station_id": "697",
+      "name": "Place Jean-Guy-Dutil (Le Ber)",
+      "lat": 45.480706,
+      "lon": -73.552978,
+      "capacity": 15,
+      "num_bikes_available": 9,
+      "num_ebikes_available": 0,
+      "num_docks_available": 6
+    },
+    {
+      "station_id": "734",
+      "name": "BIXI K5",
+      "lat": 45.530298,
+      "lon": -73.601398,
+      "capacity": 14,
+      "num_bikes_available": 2,
+      "num_ebikes_available": 0,
+      "num_docks_available": 12
+    },
+    {
+      "station_id": "758",
+      "name": "St-Dominique / Rachel",
+      "lat": 45.518598,
+      "lon": -73.581542,
+      "capacity": 23,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "800",
+      "name": "Hôpital Notre-Dame (Alexandre-DeSève)",
+      "lat": 45.525184,
+      "lon": -73.561896,
+      "capacity": 21,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "806",
+      "name": "Parc Beaubien Outremont (Stuart / St-Viateur)",
+      "lat": 45.51597,
+      "lon": -73.608275,
+      "capacity": 15,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 9
+    },
+    {
+      "station_id": "822",
+      "name": "Place Émilie-Gamelin (St-Hubert / de Maisonneuve)",
+      "lat": 45.515868,
+      "lon": -73.560084,
+      "capacity": 23,
+      "num_bikes_available": 2,
+      "num_ebikes_available": 0,
+      "num_docks_available": 21
+    },
+    {
+      "station_id": "823",
+      "name": "Cégep du Vieux-Montréal (Ontario / de l'Hôtel-de-Ville)",
+      "lat": 45.514012,
+      "lon": -73.565987,
+      "capacity": 15,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 11
+    },
+    {
+      "station_id": "834",
+      "name": "Métro St-Laurent (de Maisonneuve / St-Laurent)",
+      "lat": 45.510748,
+      "lon": -73.565121,
+      "capacity": 24,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 20
+    },
+    {
+      "station_id": "839",
+      "name": "Square Viger (Berri / Viger)",
+      "lat": 45.512168,
+      "lon": -73.554816,
+      "capacity": 29,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 23
+    },
+    {
+      "station_id": "873",
+      "name": "Place Ville-Marie (Robert-Bourassa / René-Lévesque)",
+      "lat": 45.502183,
+      "lon": -73.568254,
+      "capacity": 33,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 25
+    },
+    {
+      "station_id": "888",
+      "name": "Complexe Desjardins (St-Urbain / René-Lévesque)",
+      "lat": 45.507885,
+      "lon": -73.563151,
+      "capacity": 41,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 36
+    },
+    {
+      "station_id": "899",
+      "name": "Ontario / Poupart",
+      "lat": 45.53188,
+      "lon": -73.553593,
+      "capacity": 23,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "901",
+      "name": "Gascon / Hochelaga",
+      "lat": 45.53607,
+      "lon": -73.557651,
+      "capacity": 19,
+      "num_bikes_available": 1,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "907",
+      "name": "Dorion / Ontario",
+      "lat": 45.527009,
+      "lon": -73.558227,
+      "capacity": 31,
+      "num_bikes_available": 14,
+      "num_ebikes_available": 0,
+      "num_docks_available": 17
+    },
+    {
+      "station_id": "912",
+      "name": "Garnier / du Mont-Royal",
+      "lat": 45.530756,
+      "lon": -73.576176,
+      "capacity": 23,
+      "num_bikes_available": 13,
+      "num_ebikes_available": 0,
+      "num_docks_available": 10
+    },
+    {
+      "station_id": "914",
+      "name": "St-Antoine / de la Montagne",
+      "lat": 45.49553,
+      "lon": -73.568374,
+      "capacity": 19,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 16
+    },
+    {
+      "station_id": "915",
+      "name": "Roy / St-Laurent",
+      "lat": 45.515652,
+      "lon": -73.575774,
+      "capacity": 23,
+      "num_bikes_available": 13,
+      "num_ebikes_available": 0,
+      "num_docks_available": 9
+    },
+    {
+      "station_id": "916",
+      "name": "de Bordeaux / Gilford",
+      "lat": 45.53609,
+      "lon": -73.576168,
+      "capacity": 23,
+      "num_bikes_available": 8,
+      "num_ebikes_available": 0,
+      "num_docks_available": 15
+    },
+    {
+      "station_id": "917",
+      "name": "René-Lévesque / Papineau",
+      "lat": 45.520881,
+      "lon": -73.550013,
+      "capacity": 35,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 29
+    },
+    {
+      "station_id": "923",
+      "name": "St-Urbain / Laurier",
+      "lat": 45.521622,
+      "lon": -73.59364,
+      "capacity": 19,
+      "num_bikes_available": 14,
+      "num_ebikes_available": 0,
+      "num_docks_available": 5
+    },
+    {
+      "station_id": "927",
+      "name": "Métro Atwater (Atwater / Ste-Catherine)",
+      "lat": 45.489588,
+      "lon": -73.584661,
+      "capacity": 43,
+      "num_bikes_available": 19,
+      "num_ebikes_available": 0,
+      "num_docks_available": 24
+    },
+    {
+      "station_id": "929",
+      "name": "REM McGill (de Maisonneuve / Mansfield)",
+      "lat": 45.50229,
+      "lon": -73.573264,
+      "capacity": 27,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 22
+    },
+    {
+      "station_id": "930",
+      "name": "Stanley / René-Lévesque",
+      "lat": 45.497876,
+      "lon": -73.570716,
+      "capacity": 39,
+      "num_bikes_available": 1,
+      "num_ebikes_available": 0,
+      "num_docks_available": 37
+    },
+    {
+      "station_id": "931",
+      "name": "Métro / REM Édouard-Montpetit (Vincent-d'Indy)",
+      "lat": 45.509885,
+      "lon": -73.611488,
+      "capacity": 23,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "932",
+      "name": "Alexandre-DeSève / Gareau",
+      "lat": 45.521015,
+      "lon": -73.553054,
+      "capacity": 23,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 20
+    },
+    {
+      "station_id": "934",
+      "name": "St-Antoine / Robert-Bourassa",
+      "lat": 45.49997,
+      "lon": -73.563038,
+      "capacity": 31,
+      "num_bikes_available": 11,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "949",
+      "name": "Métro Rosemont (de St-Vallier / Rosemont)",
+      "lat": 45.531805,
+      "lon": -73.597555,
+      "capacity": 15,
+      "num_bikes_available": 4,
+      "num_ebikes_available": 0,
+      "num_docks_available": 11
+    },
+    {
+      "station_id": "950",
+      "name": "Parc Hector-Toe-Blake (René-Lévesque)",
+      "lat": 45.489154,
+      "lon": -73.580888,
+      "capacity": 17,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 14
+    },
+    {
+      "station_id": "957",
+      "name": "Calixa-Lavallé / Rachel",
+      "lat": 45.527827,
+      "lon": -73.571845,
+      "capacity": 30,
+      "num_bikes_available": 16,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "960",
+      "name": "Roy / St-André",
+      "lat": 45.521563,
+      "lon": -73.570456,
+      "capacity": 23,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 16
+    },
+    {
+      "station_id": "966",
+      "name": "Jeanne-Mance / Sherbrooke",
+      "lat": 45.5093,
+      "lon": -73.571077,
+      "capacity": 25,
+      "num_bikes_available": 12,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "968",
+      "name": "Georges-Vanier / Notre-Dame",
+      "lat": 45.48507,
+      "lon": -73.57195,
+      "capacity": 19,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 12
+    },
+    {
+      "station_id": "971",
+      "name": "de la Porte-de-Québec / St-André",
+      "lat": 45.513278,
+      "lon": -73.550597,
+      "capacity": 23,
+      "num_bikes_available": 9,
+      "num_ebikes_available": 0,
+      "num_docks_available": 14
+    },
+    {
+      "station_id": "980",
+      "name": "Wellington / Queen",
+      "lat": 45.497704,
+      "lon": -73.555344,
+      "capacity": 21,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 16
+    },
+    {
+      "station_id": "1057",
+      "name": "de la Commune / Nazareth",
+      "lat": 45.493557,
+      "lon": -73.55336,
+      "capacity": 19,
+      "num_bikes_available": 9,
+      "num_ebikes_available": 0,
+      "num_docks_available": 10
+    },
+    {
+      "station_id": "1058",
+      "name": "de la Commune / McGill",
+      "lat": 45.498634,
+      "lon": -73.552751,
+      "capacity": 56,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 45
+    },
+    {
+      "station_id": "1061",
+      "name": "Métro Champ-de-Mars (Viger / Sanguinet)",
+      "lat": 45.510349,
+      "lon": -73.556686,
+      "capacity": 37,
+      "num_bikes_available": 13,
+      "num_ebikes_available": 0,
+      "num_docks_available": 24
+    },
+    {
+      "station_id": "1062",
+      "name": "Place des Montréalaises (St-Antoine)",
+      "lat": 45.508825,
+      "lon": -73.555984,
+      "capacity": 17,
+      "num_bikes_available": 5,
+      "num_ebikes_available": 0,
+      "num_docks_available": 12
+    },
+    {
+      "station_id": "1074",
+      "name": "de la Commune / Berri",
+      "lat": 45.510606,
+      "lon": -73.550132,
+      "capacity": 53,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 46
+    },
+    {
+      "station_id": "1133",
+      "name": "Durocher / Bernard",
+      "lat": 45.522315,
+      "lon": -73.606945,
+      "capacity": 21,
+      "num_bikes_available": 19,
+      "num_ebikes_available": 0,
+      "num_docks_available": 2
+    },
+    {
+      "station_id": "1141",
+      "name": "Parc des Gorilles (Beaubien / St-Urbain)",
+      "lat": 45.529301,
+      "lon": -73.610841,
+      "capacity": 21,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 14
+    },
+    {
+      "station_id": "1142",
+      "name": "Télé-Québec (René-Lévesque / de Lorimier)",
+      "lat": 45.524037,
+      "lon": -73.547002,
+      "capacity": 21,
+      "num_bikes_available": 3,
+      "num_ebikes_available": 0,
+      "num_docks_available": 18
+    },
+    {
+      "station_id": "1146",
+      "name": "de Maisonneuve / Mackay",
+      "lat": 45.496431,
+      "lon": -73.578845,
+      "capacity": 19,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    },
+    {
+      "station_id": "1148",
+      "name": "des Érables / Rachel",
+      "lat": 45.5335,
+      "lon": -73.566932,
+      "capacity": 31,
+      "num_bikes_available": 17,
+      "num_ebikes_available": 0,
+      "num_docks_available": 14
+    },
+    {
+      "station_id": "1149",
+      "name": "Parc du Mont-Royal (Remembrance)",
+      "lat": 45.499163,
+      "lon": -73.600594,
+      "capacity": 25,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 14
+    },
+    {
+      "station_id": "1150",
+      "name": "de l'Inspecteur / Notre-Dame",
+      "lat": 45.497117,
+      "lon": -73.562328,
+      "capacity": 19,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 12
+    },
+    {
+      "station_id": "1151",
+      "name": "Rose-de-Lima / Delisle",
+      "lat": 45.480765,
+      "lon": -73.581937,
+      "capacity": 21,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 14
+    },
+    {
+      "station_id": "1182",
+      "name": "St-Hubert / du Mont-Royal",
+      "lat": 45.525695,
+      "lon": -73.581171,
+      "capacity": 20,
+      "num_bikes_available": 19,
+      "num_ebikes_available": 0,
+      "num_docks_available": 1
+    },
+    {
+      "station_id": "1183",
+      "name": "Metcalfe / Ste-Catherine",
+      "lat": 45.500836,
+      "lon": -73.572406,
+      "capacity": 45,
+      "num_bikes_available": 7,
+      "num_ebikes_available": 0,
+      "num_docks_available": 38
+    },
+    {
+      "station_id": "1184",
+      "name": "St-Urbain / du Mont-Royal",
+      "lat": 45.518966,
+      "lon": -73.587815,
+      "capacity": 21,
+      "num_bikes_available": 14,
+      "num_ebikes_available": 0,
+      "num_docks_available": 6
+    },
+    {
+      "station_id": "1222",
+      "name": "St-Patrick / Island",
+      "lat": 45.483244,
+      "lon": -73.566862,
+      "capacity": 29,
+      "num_bikes_available": 10,
+      "num_ebikes_available": 0,
+      "num_docks_available": 19
+    },
+    {
+      "station_id": "1223",
+      "name": "Milton / Clark",
+      "lat": 45.51257,
+      "lon": -73.570595,
+      "capacity": 29,
+      "num_bikes_available": 6,
+      "num_ebikes_available": 0,
+      "num_docks_available": 20
+    },
+    {
+      "station_id": "1240",
+      "name": "Jeanne-Mance / René-Lévesque",
+      "lat": 45.506544,
+      "lon": -73.564681,
+      "capacity": 53,
+      "num_bikes_available": 11,
+      "num_ebikes_available": 0,
+      "num_docks_available": 42
+    },
+    {
+      "station_id": "1241",
+      "name": "de Maisonneuve / Fullum",
+      "lat": 45.528144,
+      "lon": -73.549446,
+      "capacity": 13,
+      "num_bikes_available": 0,
+      "num_ebikes_available": 0,
+      "num_docks_available": 13
+    }
+  ]
+}

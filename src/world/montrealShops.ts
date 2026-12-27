@@ -927,6 +927,49 @@ function createStripedAwningTexture(hex: string): THREE.CanvasTexture | null {
   return tex;
 }
 
+function createGreystoneTexture(): THREE.CanvasTexture | null {
+  const canvas = createCanvas(256, 256);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Mortar joint base
+  ctx.fillStyle = '#5c5b55';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Rough-dressed Montreal limestone ashlar courses
+  let s = 48271;
+  const rnd = () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+  const rows = 8;
+  const rh = 256 / rows;
+  for (let r = 0; r < rows; r++) {
+    let x = r % 2 === 0 ? 0 : -24;
+    while (x < 256) {
+      const bw = 38 + Math.floor(rnd() * 34);
+      const tone = 114 + Math.floor(rnd() * 36);
+      const warm = Math.floor(rnd() * 8) - 2;
+      ctx.fillStyle = `rgb(${tone + warm}, ${tone + Math.floor(warm * 0.5)}, ${tone - 5})`;
+      ctx.fillRect(x + 2, r * rh + 2, bw - 3, rh - 3);
+      // Subtle top highlight / chiseled bottom edge
+      ctx.fillStyle = 'rgba(255,252,244,0.12)';
+      ctx.fillRect(x + 2, r * rh + 2, bw - 3, 2);
+      ctx.fillStyle = 'rgba(30,28,24,0.18)';
+      ctx.fillRect(x + 2, (r + 1) * rh - 3, bw - 3, 2);
+      x += bw;
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1.5, 1.2);
+  tex.anisotropy = 4;
+  return tex;
+}
+
 function createCheckFloorTexture(): THREE.CanvasTexture | null {
   const canvas = createCanvas(256, 256);
   if (!canvas) return null;
@@ -1060,6 +1103,24 @@ export class MontrealShopsManager {
       roughness: 0.86,
       metalness: 0.06,
     });
+    const greystoneTex = createGreystoneTexture();
+    if (greystoneTex) this.disposables.push(greystoneTex);
+    const oldMontrealGreystoneMat = new THREE.MeshStandardMaterial({
+      map: greystoneTex,
+      color: 0xc2c0b8,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+    const carvedLintelMat = new THREE.MeshStandardMaterial({
+      color: 0x9b998f,
+      roughness: 0.82,
+      metalness: 0.03,
+    });
+    const darkWoodFrameMat = new THREE.MeshStandardMaterial({
+      color: 0x261f1a,
+      roughness: 0.56,
+      metalness: 0.08,
+    });
 
     this.disposables.push(
       floorMat,
@@ -1081,6 +1142,9 @@ export class MontrealShopsManager {
       bookMatB,
       exteriorMasonryMat,
       exteriorStoneMat,
+      oldMontrealGreystoneMat,
+      carvedLintelMat,
+      darkWoodFrameMat,
     );
 
     // Shared reusable geometries
@@ -1125,6 +1189,12 @@ export class MontrealShopsManager {
     const extSideGeo = new THREE.BoxGeometry(0.14, interiorH + 0.28, interiorD + 0.22);
     const extRoofGeo = new THREE.BoxGeometry(interiorW + 0.44, 0.22, interiorD + 0.34);
     const extPlinthGeo = new THREE.BoxGeometry(interiorW + 0.36, 1.24, interiorD + 0.28);
+    const stonePierGeo = new THREE.BoxGeometry(0.62, interiorH + 0.85, 0.52);
+    const carvedLintelGeo = new THREE.BoxGeometry(interiorW + 1.18, 0.46, 0.56);
+    const keystoneGeo = new THREE.BoxGeometry(0.46, 0.62, 0.62);
+    const stoneCorniceGeo = new THREE.BoxGeometry(interiorW + 1.4, 0.26, 0.66);
+    const brassStripGeo = new THREE.BoxGeometry(interiorW + 0.16, 0.055, 0.24);
+    const brassKickRailGeo = new THREE.BoxGeometry(interiorW + 0.12, 0.06, 0.06);
 
     this.disposables.push(
       floorGeo,
@@ -1162,27 +1232,41 @@ export class MontrealShopsManager {
       extSideGeo,
       extRoofGeo,
       extPlinthGeo,
+      stonePierGeo,
+      carvedLintelGeo,
+      keystoneGeo,
+      stoneCorniceGeo,
+      brassStripGeo,
+      brassKickRailGeo,
     );
 
     const awningMatCache = new Map<string, THREE.MeshStandardMaterial>();
     const trimMatCache = new Map<string, THREE.MeshStandardMaterial>();
 
     for (const shop of HERO_MONTREAL_SHOPS) {
+      const isOldMontreal =
+        shop.neighborhoodEn === 'Old Montreal' || shop.neighborhoodEn === 'Place Jacques-Cartier';
       const gy = sampleGroundY(shop.x, shop.z);
       const shopObj = new THREE.Group();
       shopObj.name = shop.id;
       shopObj.position.set(shop.x, gy, shop.z);
       shopObj.rotation.y = shop.rotY;
 
-      let trimMat = trimMatCache.get(shop.trimHex);
-      if (!trimMat) {
-        trimMat = new THREE.MeshStandardMaterial({
-          color: shop.trimHex,
-          roughness: 0.62,
-          metalness: 0.12,
-        });
-        trimMatCache.set(shop.trimHex, trimMat);
-        this.disposables.push(trimMat);
+      let trimMat: THREE.MeshStandardMaterial;
+      if (isOldMontreal) {
+        trimMat = darkWoodFrameMat;
+      } else {
+        let cached = trimMatCache.get(shop.trimHex);
+        if (!cached) {
+          cached = new THREE.MeshStandardMaterial({
+            color: shop.trimHex,
+            roughness: 0.62,
+            metalness: 0.12,
+          });
+          trimMatCache.set(shop.trimHex, cached);
+          this.disposables.push(cached);
+        }
+        trimMat = cached;
       }
 
       let awningMat = awningMatCache.get(shop.awningHex);
@@ -1220,18 +1304,38 @@ export class MontrealShopsManager {
       shopObj.add(ceil);
 
       // Solid exterior masonry enclosure (back/sides/roof parapet/hillside plinth)
-      // so rear & side views always show a complete 6-sided 3D storefront building
-      const extBack = new THREE.Mesh(extBackGeo, exteriorMasonryMat);
+      // Old Montreal uses authentic rough-dressed Montreal greystone with carved lintels & piers
+      const wallExtMat = isOldMontreal ? oldMontrealGreystoneMat : exteriorMasonryMat;
+      const roofExtMat = isOldMontreal ? carvedLintelMat : exteriorStoneMat;
+      const extBack = new THREE.Mesh(extBackGeo, wallExtMat);
       extBack.position.set(0, interiorH * 0.5 + 0.08, -interiorD - 0.15);
-      const extLeft = new THREE.Mesh(extSideGeo, exteriorMasonryMat);
+      const extLeft = new THREE.Mesh(extSideGeo, wallExtMat);
       extLeft.position.set(-interiorW * 0.5 - 0.14, interiorH * 0.5 + 0.08, -interiorD * 0.5 - 0.04);
-      const extRight = new THREE.Mesh(extSideGeo, exteriorMasonryMat);
+      const extRight = new THREE.Mesh(extSideGeo, wallExtMat);
       extRight.position.set(interiorW * 0.5 + 0.14, interiorH * 0.5 + 0.08, -interiorD * 0.5 - 0.04);
-      const extRoof = new THREE.Mesh(extRoofGeo, exteriorStoneMat);
+      const extRoof = new THREE.Mesh(extRoofGeo, roofExtMat);
       extRoof.position.set(0, interiorH + 0.62, -interiorD * 0.5 - 0.02);
-      const extPlinth = new THREE.Mesh(extPlinthGeo, exteriorStoneMat);
+      const extPlinth = new THREE.Mesh(extPlinthGeo, isOldMontreal ? oldMontrealGreystoneMat : exteriorStoneMat);
       extPlinth.position.set(0, -0.6, -interiorD * 0.5 - 0.04);
       shopObj.add(extBack, extLeft, extRight, extRoof, extPlinth);
+
+      if (isOldMontreal) {
+        const pierL = new THREE.Mesh(stonePierGeo, oldMontrealGreystoneMat);
+        pierL.position.set(-interiorW * 0.5 - 0.24, interiorH * 0.5 + 0.34, 0.06);
+        const pierR = new THREE.Mesh(stonePierGeo, oldMontrealGreystoneMat);
+        pierR.position.set(interiorW * 0.5 + 0.24, interiorH * 0.5 + 0.34, 0.06);
+        const lintel = new THREE.Mesh(carvedLintelGeo, carvedLintelMat);
+        lintel.position.set(0, interiorH + 0.72, 0.08);
+        const keystone = new THREE.Mesh(keystoneGeo, carvedLintelMat);
+        keystone.position.set(0, interiorH + 0.76, 0.12);
+        const cornice = new THREE.Mesh(stoneCorniceGeo, carvedLintelMat);
+        cornice.position.set(0, interiorH + 1.02, 0.16);
+        const brassTop = new THREE.Mesh(brassStripGeo, brassMat);
+        brassTop.position.set(0, interiorH - 0.22, 0.12);
+        const brassSill = new THREE.Mesh(brassKickRailGeo, brassMat);
+        brassSill.position.set(0, 0.66, 0.14);
+        shopObj.add(pierL, pierR, lintel, keystone, cornice, brassTop, brassSill);
+      }
 
       // 2. Interior furnishings visible clearly through the glass front!
       const counter = new THREE.Mesh(counterGeo, oakWoodMat);

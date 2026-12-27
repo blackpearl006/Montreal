@@ -8,7 +8,6 @@ import {
   useState,
   type SyntheticEvent,
 } from 'react';
-import { ArrowUp, CornerUpLeft, CornerUpRight, X } from 'lucide-react';
 import { Minimap } from './components/Minimap';
 import { PlaceCard } from './components/PlaceCard';
 import { ContextToast } from './components/hud/ContextToast';
@@ -18,10 +17,9 @@ import { LoadingOverlay } from './components/hud/LoadingOverlay';
 import { SpeechBubble } from './components/hud/SpeechBubble';
 import { TopBar } from './components/hud/TopBar';
 import { TouchControls } from './components/hud/TouchControls';
-import { formatDistanceM, glassSurfaceClass } from './components/hud/types';
 import { buildHudViewport, useMontrealWorld } from './hooks/useMontrealWorld';
 import { useViewportProfile } from './hooks/useViewportProfile';
-import { MONTREAL_SPOTS } from './world/types';
+import { MONTREAL_SPOTS, type TourMomentId } from './world/types';
 
 const prefetchMapModal = () => import('./components/MapModal');
 const prefetchHelpModal = () => import('./components/KeyboardHelpModal');
@@ -196,6 +194,35 @@ export default function App() {
     }
   }, [activeRoute?.isTour, dispatchRoadNav]);
 
+  const handleSelectTourMoment = useCallback(
+    (
+      spotId: string,
+      momentId: TourMomentId,
+      titleEn: string,
+      titleFr: string,
+      targetX: number,
+      targetZ: number,
+    ) => {
+      if (momentId === 'snow') actions.setMood('snow');
+      const spot = MONTREAL_SPOTS.find((s) => s.id === spotId);
+      if (spot) {
+        actions.setWaypoint({
+          id: `tour-${momentId}`,
+          label: locale === 'fr' ? titleFr : titleEn,
+          labelEn: titleEn,
+          labelFr: titleFr,
+          kind: 'landmark',
+          x: targetX,
+          z: targetZ,
+          tourMomentId: momentId,
+          spotId: spot.id,
+        });
+        actions.jumpSpot(spot);
+      }
+    },
+    [actions, locale],
+  );
+
   return (
     <>
       <main
@@ -218,6 +245,7 @@ export default function App() {
         <LandmarkLabels
           labels={landmarkLabels}
           hovered={hoveredPlace}
+          locale={locale}
           isDark={isDark}
           onSelectLabel={selectPlaceById}
         />
@@ -253,40 +281,6 @@ export default function App() {
           />
         )}
 
-        {activeRoute && (
-          <div
-            role="status"
-            aria-live="polite"
-            className={`pointer-events-auto fixed left-1/2 top-[76px] z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full px-3.5 py-1.5 text-xs font-semibold shadow-lg ${glassSurfaceClass(isDark)} ${
-              isDark ? 'text-white' : 'text-slate-900'
-            }`}
-          >
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-cyan-500/20 text-cyan-400">
-              {activeRoute.turnSide < 0 ? (
-                <CornerUpLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : activeRoute.turnSide > 0 ? (
-                <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </span>
-            <span className="max-w-[180px] truncate">{activeRoute.label}</span>
-            <span className={`tabular-nums text-[11px] font-medium ${isDark ? 'text-cyan-200/90' : 'text-sky-700'}`}>
-              {formatDistanceM(activeRoute.remainingM)}
-            </span>
-            <button
-              type="button"
-              onClick={() => dispatchRoadNav({ action: 'stop' })}
-              aria-label={locale === 'fr' ? 'Arrêter la navigation' : 'Cancel route'}
-              className={`ml-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full transition ${
-                isDark ? 'hover:bg-white/15' : 'hover:bg-slate-900/10'
-              }`}
-            >
-              <X className="h-3 w-3" aria-hidden="true" />
-            </button>
-          </div>
-        )}
-
         <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
           <div
             className="flex flex-col gap-2"
@@ -300,8 +294,10 @@ export default function App() {
               driftPhaseEn={hud.driftPhaseEn} driftPhaseFr={hud.driftPhaseFr}
               activeSpotId={activeSpotId} streetName={hud.streetName}
               neighborhoodEn={hud.neighborhoodEn} neighborhoodFr={hud.neighborhoodFr}
-              gradePct={hud.gradePct} unlockedMoments={hud.unlockedMoments}
+              gradePct={hud.gradePct}
               activeOverlay={activeOverlay} wayfinder={wayfinder}
+              activeRoute={activeRoute}
+              onCancelRoute={() => dispatchRoadNav({ action: 'stop' })}
               riderX={hud.x} riderZ={hud.z} headingRad={hud.headingRad} roads={roads}
               bixiDocks={liveDocks} metroEntrances={manifest?.metroEntrances ?? []}
               minimap={
@@ -347,6 +343,7 @@ export default function App() {
                 locale={locale} isDark={isDark} viewport={hudViewport}
                 speedKmh={hud.speedKmh} cameraAltitudeM={hud.cameraAltitudeM}
                 isEbike={hud.isEbike} isCruising={hud.isCruising}
+                realMontreal={realMontreal}
                 viewMode={hud.viewMode} actions={hudActions}
               />
             ) : (
@@ -371,6 +368,9 @@ export default function App() {
             riderX={hud.x} riderZ={hud.z} riderHeadingRad={hud.headingRad} roads={roads}
             bixiDocks={liveDocks} loadedCafes={getLoadedCafes()}
             activeWaypoint={activeTarget} onPinWaypoint={actions.setWaypoint}
+            realMontreal={realMontreal} unlockedMoments={hud.unlockedMoments}
+            onSelectMoment={actions.applyMoment}
+            onSelectTourMoment={handleSelectTourMoment}
             onClose={actions.closeOverlay} onJumpSpot={actions.jumpSpot}
             onJumpXZ={(x, z, headingDeg) => actions.jumpXZ(x, z, headingDeg)}
           />

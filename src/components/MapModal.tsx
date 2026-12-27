@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Bike,
+  Check,
   Coffee,
   Compass,
   Landmark,
@@ -13,6 +14,7 @@ import {
   PinOff,
   Plus,
   Search,
+  Sparkles,
   TrainFront,
   X,
 } from 'lucide-react';
@@ -21,13 +23,20 @@ import type {
   LiveBixiDock,
   Locale,
   MetroLine,
+  MontrealMomentDef,
   NeighborhoodSpot,
   PoiKind,
   SearchCategory,
+  TourMomentId,
   WaypointTarget,
   WorldManifest,
 } from '../world/types';
-import { FEATURED_MONTREAL_CAFES, MONTREAL_SPOTS } from '../world/types';
+import {
+  FEATURED_MONTREAL_CAFES,
+  MONTREAL_MOMENTS,
+  MONTREAL_SPOTS,
+  getTourMoments,
+} from '../world/types';
 import type { RoadSegmentIndex } from '../world/chunkBuilder';
 import { TerrainHeightSampler, WATER_THRESHOLD_M } from '../world/terrainHeight';
 import { normalizeDiacritics } from '../utils/a11y';
@@ -46,11 +55,28 @@ export interface MapModalProps {
   bixiDocks: LiveBixiDock[];
   loadedCafes?: CafeEntry[];
   activeWaypoint?: WaypointTarget | null;
+  realMontreal?: boolean;
+  unlockedMoments?: TourMomentId[];
+  onSelectMoment?: (moment: MontrealMomentDef) => void;
+  onSelectTourMoment?: (
+    spotId: string,
+    momentId: TourMomentId,
+    titleEn: string,
+    titleFr: string,
+    targetX: number,
+    targetZ: number,
+  ) => void;
   onPinWaypoint?: (target: WaypointTarget | null) => void;
   onClose: () => void;
   onJumpSpot: (spot: NeighborhoodSpot) => void;
   onJumpXZ: (x: number, z: number, headingDeg?: number) => void;
 }
+
+/** Pothole tour stop world coordinates (colocated with map/tour data, moved out of TopBar). */
+const POTHOLE_TOUR_COORDS = {
+  realMontreal: { x: -230.5, z: 341.0 },
+  gentle: { x: -145, z: 595 },
+} as const;
 
 interface MapCamera {
   zoom: number;
@@ -486,6 +512,10 @@ export function MapModal({
   bixiDocks,
   loadedCafes,
   activeWaypoint,
+  realMontreal = false,
+  unlockedMoments = [],
+  onSelectMoment,
+  onSelectTourMoment,
   onPinWaypoint,
   onClose,
   onJumpSpot,
@@ -500,6 +530,7 @@ export function MapModal({
 
   useFocusTrap(dialogRef, open, onClose, searchInputRef);
 
+  const [panelTab, setPanelTab] = useState<'places' | 'moments' | 'tour'>('places');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<SearchCategory>('all');
   const [lineFilter, setLineFilter] = useState<MetroLine | null>(null);
@@ -509,6 +540,7 @@ export function MapModal({
     null,
   );
   const [waterWarning, setWaterWarning] = useState(false);
+  const tourMoments = useMemo(() => getTourMoments(realMontreal), [realMontreal]);
 
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 520, h: 420 });
   const defaultCamera = useMemo<MapCamera>(() => {
@@ -1724,7 +1756,9 @@ export function MapModal({
                       onClick={() => handlePinInspected(inspected)}
                       className={`apple-btn flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold ${
                         inspectedIsPinned
-                          ? 'bg-amber-500 text-white'
+                          ? isDark
+                            ? 'bg-white/20 text-white'
+                            : 'bg-[#1d1d1f] text-white'
                           : 'bg-[#0071e3] text-white'
                       }`}
                     >
@@ -1783,8 +1817,179 @@ export function MapModal({
             )}
           </div>
 
-          {/* RIGHT: Unified Diacritic-Insensitive Search + Filter Tabs + List */}
+          {/* RIGHT: Unified Search + Moments + Tour Checklist */}
           <div className="flex flex-col md:col-span-5">
+            {/* Segmented Mode Switcher: Places | Moments | Tour */}
+            <div
+              role="tablist"
+              aria-label={isFr ? 'Sections de la carte' : 'Map sections'}
+              className={`mb-2.5 grid grid-cols-3 gap-1 rounded-xl p-1 ${
+                isDark ? 'bg-white/8' : 'bg-black/6'
+              }`}
+            >
+              {(
+                [
+                  { id: 'places', en: 'Places', fr: 'Lieux' },
+                  { id: 'moments', en: 'Moments', fr: 'Moments' },
+                  {
+                    id: 'tour',
+                    en: `Tour ${unlockedMoments.length}/${tourMoments.length}`,
+                    fr: `Tour ${unlockedMoments.length}/${tourMoments.length}`,
+                  },
+                ] as const
+              ).map((seg) => {
+                const active = panelTab === seg.id;
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setPanelTab(seg.id)}
+                    className={`apple-btn cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-semibold tabular-nums ${
+                      active
+                        ? 'bg-[#0071e3] text-white shadow-sm'
+                        : isDark
+                          ? 'text-slate-300 hover:bg-white/10'
+                          : 'text-[#52525b] hover:bg-black/6'
+                    }`}
+                  >
+                    {isFr ? seg.fr : seg.en}
+                  </button>
+                );
+              })}
+            </div>
+
+            {panelTab === 'moments' ? (
+              <div className="thin-scroll max-h-[260px] space-y-1.5 overflow-y-auto pr-1 sm:max-h-[380px]">
+                <p className={`px-1 pb-1 text-[11px] ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
+                  {isFr
+                    ? 'Scènes emblématiques de Montréal avec lumière, saison et vue idéales.'
+                    : 'Curated Montreal scenes with lighting, season, and camera preset.'}
+                </p>
+                {MONTREAL_MOMENTS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      if (onSelectMoment) {
+                        onSelectMoment(m);
+                      } else {
+                        const spot = MONTREAL_SPOTS.find((s) => s.id === m.spotId);
+                        if (spot) onJumpSpot(spot);
+                      }
+                      onClose();
+                    }}
+                    className={`apple-btn flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left ${
+                      isDark
+                        ? 'bg-white/[0.06] text-white hover:bg-white/12'
+                        : 'bg-black/[0.03] text-[#1d1d1f] hover:bg-black/8'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        aria-hidden="true"
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                          isDark ? 'bg-[#0071e3]/25 text-[#60a5fa]' : 'bg-[#0071e3]/10 text-[#0071e3]'
+                        }`}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-semibold">
+                          {isFr ? m.titleFr : m.titleEn}
+                        </span>
+                        <span className={`block truncate text-[10px] capitalize ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
+                          {m.season} · {m.mood}
+                        </span>
+                      </span>
+                    </span>
+                    <Navigation className="h-3.5 w-3.5 shrink-0 text-[#0071e3]" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            ) : panelTab === 'tour' ? (
+              <div className="thin-scroll max-h-[260px] space-y-1.5 overflow-y-auto pr-1 sm:max-h-[380px]">
+                <p className={`px-1 pb-1 text-[11px] ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
+                  {isFr
+                    ? 'Complétez les 6 étapes du tour montréalais.'
+                    : 'Check off all 6 signature Montreal stops.'}
+                </p>
+                {tourMoments.map((m) => {
+                  const done = unlockedMoments.includes(m.id);
+                  const spot = MONTREAL_SPOTS.find((s) => s.id === m.spotId);
+                  const targetCoords =
+                    m.id === 'pothole'
+                      ? realMontreal
+                        ? POTHOLE_TOUR_COORDS.realMontreal
+                        : POTHOLE_TOUR_COORDS.gentle
+                      : { x: spot?.x ?? 0, z: spot?.z ?? 0 };
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        if (onSelectTourMoment) {
+                          onSelectTourMoment(
+                            m.spotId,
+                            m.id,
+                            m.titleEn,
+                            m.titleFr,
+                            targetCoords.x,
+                            targetCoords.z,
+                          );
+                        } else if (spot) {
+                          onPinWaypoint?.({
+                            id: `tour-${m.id}`,
+                            label: isFr ? m.titleFr : m.titleEn,
+                            labelEn: m.titleEn,
+                            labelFr: m.titleFr,
+                            kind: 'landmark',
+                            x: targetCoords.x,
+                            z: targetCoords.z,
+                            tourMomentId: m.id,
+                            spotId: spot.id,
+                          });
+                          onJumpSpot(spot);
+                        }
+                        onClose();
+                      }}
+                      className={`apple-btn flex w-full cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-left ${
+                        isDark
+                          ? 'bg-white/[0.06] text-white hover:bg-white/12'
+                          : 'bg-black/[0.03] text-[#1d1d1f] hover:bg-black/8'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full ${
+                          done
+                            ? 'bg-[#0071e3] text-white'
+                            : isDark
+                              ? 'border border-white/30'
+                              : 'border border-black/25'
+                        }`}
+                      >
+                        {done && <Check className="h-3 w-3 stroke-[3]" />}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span
+                          className={`block text-xs font-semibold ${
+                            done ? 'line-through opacity-65' : ''
+                          }`}
+                        >
+                          {isFr ? m.titleFr : m.titleEn}
+                        </span>
+                        <span className={`block text-[10px] ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
+                          {isFr ? m.hintFr : m.hintEn}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+            <>
             {/* Search Input */}
             <div
               className={`mb-2 flex items-center gap-2 rounded-xl px-3 py-2 text-xs focus-within:ring-2 focus-within:ring-[#0071e3] ${
@@ -1976,7 +2181,9 @@ export function MapModal({
                             title={isFr ? 'Épingler comme destination' : 'Pin Waypoint'}
                             className={`apple-btn flex h-7 w-7 cursor-pointer items-center justify-center rounded-full ${
                               isPinned
-                                ? 'bg-amber-500 text-white'
+                                ? isDark
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-[#1d1d1f] text-white'
                                 : isDark
                                   ? 'bg-white/10 hover:bg-white/18'
                                   : 'bg-black/6 hover:bg-black/12'
@@ -2002,6 +2209,8 @@ export function MapModal({
                 })
               )}
             </div>
+            </>
+            )}
           </div>
         </div>
       </div>
