@@ -1,28 +1,36 @@
 #!/usr/bin/env python3
 """
-Convert official City of Montréal LOD2 textured CityGML zips
-(https://donnees.montreal.ca/ — CC-BY 4.0) into compact, lazy-streamed
-binary mesh chunks (`public/lod2/{chunk}.bin`) + WebP mega-atlases
-(`public/lod2/{chunk}_a{i}.webp`) + `public/lod2/index.json`.
+Convert ALL official City of Montréal LOD2 CityGML zips overlapping Zone A
+(https://donnees.montreal.ca/ — CC-BY 4.0) into compact, geometry-only,
+lazy-streamed binary mesh chunks (`public/lod2/{chunk}.bin`) + `public/lod2/index.json`.
+
+- Geometry ONLY (WallSurface submesh 0, RoofSurface submesh 1), NO photo atlases (`*_a*.webp`).
+- Skips `GroundSurface` (used only for ground elevation + footprint AABB) to cut size & avoid
+  underground z-fighting.
+- Deduplicates vertices per submesh for ~40% smaller `.bin` files and faster GPU rendering.
+- Encodes semantic per-building style seed (`uv.x`) and height-above-ground (`uv.y = h / 64m`)
+  so world-space architectural PBR + interior-mapping shaders align floors cleanly on sloped terrain.
+- Excludes McGill Roddick Gates (`-537.3, 123.5`, r=22 m), hero landmarks, and the Lachine Canal.
+- Includes cross-chunk boundary footprints so `ChunkWorldStore` suppresses Overture overlaps cleanly.
 
 Usage:
   python3 scripts/build_lod2_chunks.py
 """
-import io
+import glob
 import json
 import math
 import os
 import struct
-import subprocess
 import sys
+import time
 import zipfile
 from collections import defaultdict
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from lxml import etree
-from PIL import Image
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ZIP_DIR = "/Users/ninad/Documents/Projects/Montreal/zipfiles"
@@ -30,35 +38,41 @@ MANIFEST_PATH = os.path.join(PROJECT_ROOT, "public", "chunks", "manifest.json")
 OUT_DIR = os.path.join(PROJECT_ROOT, "public", "lod2")
 os.makedirs(OUT_DIR, exist_ok=True)
 
-TARGET_CHUNKS = [
-    "-1_0", "0_0", "-1_1", "0_1", "1_0", "0_-1",
-    "-1_-1", "-1_-2", "-2_-2", "0_2", "1_2", "0_3",
-]
-TARGET_CHUNK_SET = set(TARGET_CHUNKS)
+MAGIC_LOD2 = 0x32444F4C  # "LOD2" little-endian
+SUBMESH_WALL = 0
+SUBMESH_ROOF = 1
+MAX_FILE_BYTES = 90 * 1024 * 1024  # Hard per-file cap (<90 MB)
+MAX_HEIGHT_ENCODE_M = 64.0
 
-SOURCE_ZIPS = [
-    "vm082013.zip",
-    "vm042013.zip",
-    "vm122013.zip",
-    "vm072013.zip",
-    "vm012013.zip",
-    "vm032013.zip",
-    "pmr012013.zip",
-    "pmr022013.zip",
-    "so092013.zip",
-    "so112013.zip",
+# Exact hero AABB exclusions matching src/world/workers/chunkBuffers.ts
+EXCLUDE_AABBS: List[Tuple[float, float, float, float]] = [
+    (161.0, -391.0, 397.0, -154.0),    # Complexe Desjardins full block (all 3 towers + podium)
+    (-892.0, 816.0, -810.0, 892.0),    # Concordia Hall Building
+    (1430.0, -520.0, 1620.0, -290.0),  # La Grande Roue + Bassin Bonsecours + Voiles en Voiles
+    (1245.0, -60.0, 1340.0, 110.0),    # Montreal Science Centre & IMAX pier
+    (1630.0, -835.0, 1770.0, -640.0),  # Tour de l'Horloge & Plage de l'Horloge
+    (1835.0, 455.0, 1995.0, 695.0),    # Habitat 67
 ]
 
-# Exact exclusion zones for our hand-sculpted hero churches & Palais des congrès
-# (keeps full sculpted Gothic spires, domes, and rainbow glass free of Z-fighting!)
-EXCLUDE_CIRCLES = [
+# Exact exclusion circles for hand-sculpted hero landmarks & Roddick Gates!
+EXCLUDE_CIRCLES: List[Tuple[float, float, float]] = [
+    (-537.3, 123.5, 22.0),   # McGill Roddick Gates (NEVER block hero gates & campus drive!)
+    (-757.0, -21.0, 44.0),   # McGill Arts Building (heroDistricts.ts)
+    (-717.8, 22.2, 24.0),    # McGill Lower Campus Drive plaza
+    (-851.4, 854.1, 44.0),   # Concordia Hall Building
+    (-802.1, 1046.8, 38.0),  # Concordia EV Building
+    (-868.2, 1079.7, 35.0),  # Concordia JMSB (MB)
     (919.9, 58.8, 42.0),     # Notre-Dame Basilica
     (-22.9, 644.5, 36.0),    # Mary, Queen of the World Cathedral
     (-166.7, 138.6, 32.0),   # Christ Church Cathedral
     (239.3, 160.3, 30.0),    # St. Patrick's Basilica
-    (624.1, 66.7, 46.0),     # Palais des congrès de Montréal (rainbow glass)
-    (1285.7, -435.0, 55.0),  # Marché Bonsecours (silver dome)
+    (624.1, 66.7, 46.0),     # Palais des congrès de Montréal
+    (1285.7, -435.0, 55.0),  # Marché Bonsecours
     (148.3, -313.9, 28.0),   # Quartier des Spectacles festival stage
+    (-1540.9, 150.0, 46.0),  # Chalet du Mont-Royal & Belvédère Kondiaronk
+    (-1544.8, -433.4, 22.0), # Mount Royal Cross
+    (2824.0, -1011.0, 52.0), # La Biosphère
+    (1138.3, 1232.4, 46.0),  # Farine Five Roses grain elevator
 ]
 
 # Exact 16-point Lachine Canal centerline (matches src/world/lachineCanal.ts)
@@ -81,14 +95,16 @@ CANAL_CTRL = [
     (975.0, 1542.0, 25.0),
 ]
 
-ATLAS_SIZE = 2048
-SLOT_PAD = 2  # 2px edge-bleed gutter to prevent mipmap bleeding
-MAGIC_LOD2 = 0x32444F4C  # "LOD2" little-endian
-MAX_ATLASES_PER_CHUNK = 3
-CHUNK_SIZE = 600.0
+BLDG_NS = "{http://www.opengis.net/citygml/building/1.0}"
+GML_NS = "{http://www.opengis.net/gml}"
+BLDG_TAG = f"{BLDG_NS}Building"
+BOUNDED_BY_TAG = f"{BLDG_NS}boundedBy"
+EXTERIOR_RING_PATH = f".//{GML_NS}exterior/{GML_NS}LinearRing"
+ANY_RING_PATH = f".//{GML_NS}LinearRing"
+POSLIST_TAG = f"{GML_NS}posList"
 
 
-def load_manifest():
+def load_manifest() -> dict:
     with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -123,7 +139,9 @@ class TerrainSampler:
         return h11 + (1.0 - tx) * (h01 - h11) + (1.0 - tz) * (h10 - h11)
 
 
-def mtm8_to_world_xz(E: float, N: float, origin_lat: float, origin_lon: float, mlat: float, mlon: float) -> Tuple[float, float]:
+def mtm8_to_world_xz(
+    E: float, N: float, origin_lat: float, origin_lon: float, mlat: float, mlon: float
+) -> Tuple[float, float]:
     """Exact NAD83 / MTM Zone 8 (EPSG:32188) -> WGS84 -> world (x, z)."""
     a = 6378137.0
     f = 1.0 / 298.257222101
@@ -156,7 +174,9 @@ def mtm8_to_world_xz(E: float, N: float, origin_lat: float, origin_lon: float, m
         * (
             D * D / 2.0
             - (5.0 + 3.0 * T1 + 10.0 * C1 - 4.0 * C1 * C1 - 9.0 * ep2) * (D ** 4) / 24.0
-            + (61.0 + 90.0 * T1 + 298.0 * C1 + 45.0 * T1 * T1 - 252.0 * ep2 - 3.0 * C1 * C1) * (D ** 6) / 720.0
+            + (61.0 + 90.0 * T1 + 298.0 * C1 + 45.0 * T1 * T1 - 252.0 * ep2 - 3.0 * C1 * C1)
+            * (D ** 6)
+            / 720.0
         )
     )
     lon = math.degrees(
@@ -164,7 +184,9 @@ def mtm8_to_world_xz(E: float, N: float, origin_lat: float, origin_lon: float, m
         + (
             D
             - (1.0 + 2.0 * T1 + C1) * (D ** 3) / 6.0
-            + (5.0 - 2.0 * C1 + 28.0 * T1 - 3.0 * C1 * C1 + 8.0 * ep2 + 24.0 * T1 * T1) * (D ** 5) / 120.0
+            + (5.0 - 2.0 * C1 + 28.0 * T1 - 3.0 * C1 * C1 + 8.0 * ep2 + 24.0 * T1 * T1)
+            * (D ** 5)
+            / 120.0
         )
         / cosp
     )
@@ -185,14 +207,99 @@ def is_in_canal(x: float, z: float) -> bool:
     return False
 
 
-def is_excluded(cx: float, cz: float) -> bool:
-    for ex, ez, r in EXCLUDE_CIRCLES:
-        if math.hypot(cx - ex, cz - ez) < r:
+def is_point_excluded(x: float, z: float) -> bool:
+    for min_x, min_z, max_x, max_z in EXCLUDE_AABBS:
+        if min_x <= x <= max_x and min_z <= z <= max_z:
             return True
-    return is_in_canal(cx, cz)
+    for ex, ez, r in EXCLUDE_CIRCLES:
+        dx = x - ex
+        dz = z - ez
+        if dx * dx + dz * dz < r * r:
+            return True
+    return is_in_canal(x, z)
 
 
-def triangulate_polygon_3d(pts: np.ndarray, uvs: np.ndarray) -> List[Tuple[int, int, int]]:
+def aabb_hits_roddick_gates(min_x: float, min_z: float, max_x: float, max_z: float) -> bool:
+    """Closest-point-on-AABB check against Roddick Gates (-537.3, 123.5, r=22m)."""
+    gx, gz, gr = -537.3, 123.5, 22.0
+    qx = max(min_x, min(gx, max_x))
+    qz = max(min_z, min(gz, max_z))
+    dx = qx - gx
+    dz = qz - gz
+    return dx * dx + dz * dz < gr * gr
+
+
+def hash_unit(cx: float, cz: float) -> float:
+    """Deterministic [0, 1) hash from rounded world centroid."""
+    v = math.sin(round(cx, 1) * 127.1 + round(cz, 1) * 311.7) * 43758.5453123
+    return v - math.floor(v)
+
+
+def compute_building_style_seed(cx: float, cz: float, height: float) -> float:
+    """
+    Encode district-authentic Montreal architectural palette + per-building variation into [0, 1]:
+      [0.00, 0.37) -> Montreal warm red / terracotta / brownstone triplex brick
+      [0.37, 0.72) -> Classic Montreal greystone & dressed limestone
+      [0.72, 1.00] -> Downtown glass curtain-wall & modernist charcoal/steel tower
+    """
+    h = hash_unit(cx, cz)
+    h2 = hash_unit(cx * 1.7 + 13.3, cz * 1.3 - 7.1)
+
+    if height >= 45.0:
+        # Tall towers: predominantly modern curtain-wall glass + limestone high-rises
+        if h < 0.65:
+            return 0.73 + h2 * 0.26
+        return 0.42 + h2 * 0.28
+
+    in_old_mtl = (350.0 <= cx <= 1650.0) and (-700.0 <= cz <= 650.0)
+    in_plateau = (-2600.0 <= cx <= 1200.0) and (cz <= -550.0)
+    in_sud_ouest = cz >= 900.0
+    in_downtown_core = (-950.0 <= cx <= 450.0) and (-550.0 <= cz <= 900.0)
+
+    if in_old_mtl:
+        # Historic Montreal greystone & warm limestone with heritage brick accents
+        if h < 0.72:
+            return 0.38 + h2 * 0.32
+        return 0.04 + h2 * 0.31
+
+    if in_downtown_core:
+        if height >= 22.0:
+            if h < 0.46:
+                return 0.73 + h2 * 0.26
+            if h < 0.80:
+                return 0.38 + h2 * 0.32
+            return 0.04 + h2 * 0.31
+        if h < 0.48:
+            return 0.38 + h2 * 0.32
+        if h < 0.82:
+            return 0.04 + h2 * 0.31
+        return 0.73 + h2 * 0.24
+
+    if in_plateau:
+        # Iconic Plateau / Mile End red, ochre, and brown triplex brick + greystone bays
+        if h < 0.68:
+            return 0.01 + h2 * 0.35
+        if h < 0.94:
+            return 0.38 + h2 * 0.32
+        return 0.73 + h2 * 0.20
+
+    if in_sud_ouest:
+        # Griffintown / Saint-Henri heritage industrial brick + contemporary glass lofts
+        if h < 0.56:
+            return 0.02 + h2 * 0.34
+        if h < 0.80:
+            return 0.38 + h2 * 0.32
+        return 0.73 + h2 * 0.24
+
+    # Outremont / Mount Royal flanks / East end: balanced brick & greystone
+    if h < 0.55:
+        return 0.02 + h2 * 0.34
+    if h < 0.92:
+        return 0.38 + h2 * 0.32
+    return 0.73 + h2 * 0.22
+
+
+def triangulate_polygon_3d(pts: np.ndarray) -> List[Tuple[int, int, int]]:
     """Fast reliable triangulation for CityGML building polygons (3, 4, or N-gons)."""
     n = len(pts)
     if n < 3:
@@ -207,8 +314,7 @@ def triangulate_polygon_3d(pts: np.ndarray, uvs: np.ndarray) -> List[Tuple[int, 
     if n == 4:
         return [(0, 1, 2), (0, 2, 3)]
 
-    # Project onto best-fit plane for ear clipping
-    e1 = pts[1] - pts[0]
+    # Newell normal for best-fit projection plane
     normal = np.zeros(3, dtype=np.float64)
     for i in range(n):
         j = (i + 1) % n
@@ -225,7 +331,7 @@ def triangulate_polygon_3d(pts: np.ndarray, uvs: np.ndarray) -> List[Tuple[int, 
     v_axis = np.cross(normal, u_axis)
     p2 = np.column_stack([(pts[:n] - pts[0]) @ u_axis, (pts[:n] - pts[0]) @ v_axis])
 
-    # Ear clipping on p2
+    # Ear clipping on p2 preserving original polygon winding
     area2 = 0.0
     for i in range(n):
         j = (i + 1) % n
@@ -245,7 +351,6 @@ def triangulate_polygon_3d(pts: np.ndarray, uvs: np.ndarray) -> List[Tuple[int, 
         a, b, c = p2[a_i], p2[b_i], p2[c_i]
         cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
         if cross > 1e-8:
-            # Check no other vertex strictly inside triangle (a, b, c)
             inside = False
             for k in idxs:
                 if k == a_i or k == b_i or k == c_i:
@@ -264,9 +369,12 @@ def triangulate_polygon_3d(pts: np.ndarray, uvs: np.ndarray) -> List[Tuple[int, 
                 continue
         i += 1
         if i > m * 2:
-            # Degenerate fallback: simple fan
             for k in range(1, len(idxs) - 1):
-                tris.append((idxs[0], idxs[k], idxs[k + 1]) if area2 >= 0 else (idxs[0], idxs[k + 1], idxs[k]))
+                tris.append(
+                    (idxs[0], idxs[k], idxs[k + 1])
+                    if area2 >= 0
+                    else (idxs[0], idxs[k + 1], idxs[k])
+                )
             return tris
     if len(idxs) == 3:
         tris.append((idxs[0], idxs[1], idxs[2]) if area2 >= 0 else (idxs[0], idxs[2], idxs[1]))
@@ -274,283 +382,181 @@ def triangulate_polygon_3d(pts: np.ndarray, uvs: np.ndarray) -> List[Tuple[int, 
 
 
 @dataclass
-class BuildingData:
-    zip_path: str
-    tex_uri: str
+class BuildingMesh:
     chunk_key: str
     cx: float
     cz: float
-    height: float
     min_x: float
     min_z: float
     max_x: float
     max_z: float
-    positions: np.ndarray   # (V, 3) float32
-    normals: np.ndarray     # (V, 3) float32
-    uvs: np.ndarray         # (V, 2) float32
+    wall_pos: Optional[np.ndarray]
+    wall_nrm: Optional[np.ndarray]
+    wall_uv: Optional[np.ndarray]
+    roof_pos: Optional[np.ndarray]
+    roof_nrm: Optional[np.ndarray]
+    roof_uv: Optional[np.ndarray]
 
 
-def choose_slot_size(height: float) -> int:
-    if height >= 55.0:
-        return 512
-    if height >= 26.0:
-        return 256
-    return 128
-
-
-def pack_chunk_atlases(chunk_key: str, buildings: List[BuildingData]) -> Tuple[List[str], List[Tuple[int, int, int, np.ndarray, np.ndarray, np.ndarray]], List[BuildingData]]:
-    """Pack chunk building textures into up to MAX_ATLASES_PER_CHUNK 2048x2048 WebP atlases."""
-    # Sort tallest first for optimal shelf packing & hero quality priority
-    buildings.sort(key=lambda b: (-b.height, -len(b.positions)))
-
-    atlas_imgs: List[Image.Image] = []
-    # Each atlas tracks (x, y, shelf_h)
-    shelves: List[Tuple[int, int, int]] = []
-    # Map zip_path -> ZipFile handle (keep open within chunk packing)
-    zip_handles: Dict[str, zipfile.ZipFile] = {}
-
-    packed_meshes: List[List[Tuple[np.ndarray, np.ndarray, np.ndarray]]] = []
-    placed_buildings: List[BuildingData] = []
-
-    def alloc_slot(slot_sz: int) -> Optional[Tuple[int, int, int]]:
-        padded = slot_sz + SLOT_PAD * 2
-        for ai in range(len(atlas_imgs)):
-            sx, sy, sh = shelves[ai]
-            if sx + padded > ATLAS_SIZE:
-                sx = 0
-                sy += sh
-                sh = 0
-            if sy + padded <= ATLAS_SIZE:
-                shelves[ai] = (sx + padded, sy, max(sh, padded))
-                return ai, sx + SLOT_PAD, sy + SLOT_PAD
-        if len(atlas_imgs) < MAX_ATLASES_PER_CHUNK:
-            ai = len(atlas_imgs)
-            atlas_imgs.append(Image.new("RGB", (ATLAS_SIZE, ATLAS_SIZE), (120, 120, 120)))
-            shelves.append((padded, 0, padded))
-            packed_meshes.append([])
-            return ai, SLOT_PAD, SLOT_PAD
-        return None
-
-    try:
-        placed = 0
-        for b in buildings:
-            slot_sz = choose_slot_size(b.height)
-            # If tight, gracefully step slot size down so every building fits!
-            slot = alloc_slot(slot_sz)
-            if slot is None and slot_sz > 256:
-                slot_sz = 256
-                slot = alloc_slot(slot_sz)
-            if slot is None and slot_sz > 128:
-                slot_sz = 128
-                slot = alloc_slot(slot_sz)
-            if slot is None:
-                continue
-
-            ai, px, py = slot
-            zf = zip_handles.get(b.zip_path)
-            if zf is None:
-                zf = zipfile.ZipFile(b.zip_path, "r")
-                zip_handles[b.zip_path] = zf
-
-            try:
-                raw = zf.read(b.tex_uri)
-                img = Image.open(io.BytesIO(raw)).convert("RGB")
-            except Exception:
-                continue
-
-            # Preserve aspect ratio inside square slot if very non-square
-            iw, ih = img.size
-            if iw >= ih:
-                tw = slot_sz
-                th = max(16, int(round(slot_sz * ih / iw)))
-            else:
-                th = slot_sz
-                tw = max(16, int(round(slot_sz * iw / ih)))
-            resized = img.resize((tw, th), Image.Resampling.LANCZOS)
-
-            canvas = atlas_imgs[ai]
-            canvas.paste(resized, (px, py))
-            # 2px edge-bleed clamp to avoid mipmap seam lines!
-            arr = np.asarray(resized)
-            top_row = Image.fromarray(np.repeat(arr[:1, :, :], SLOT_PAD, axis=0))
-            bot_row = Image.fromarray(np.repeat(arr[-1:, :, :], SLOT_PAD, axis=0))
-            left_col = Image.fromarray(np.repeat(arr[:, :1, :], SLOT_PAD, axis=1))
-            right_col = Image.fromarray(np.repeat(arr[:, -1:, :], SLOT_PAD, axis=1))
-            canvas.paste(top_row, (px, py - SLOT_PAD))
-            canvas.paste(bot_row, (px, py + th))
-            canvas.paste(left_col, (px - SLOT_PAD, py))
-            canvas.paste(right_col, (px + tw, py))
-
-            # Exact flipY=true UV remap into mega-atlas pixel box (px, py, tw, th)
-            u_old = np.clip(b.uvs[:, 0], 0.0, 1.0)
-            v_old = np.clip(b.uvs[:, 1], 0.0, 1.0)
-            u_new = (px + u_old * tw) / ATLAS_SIZE
-            v_new = 1.0 - (py + (1.0 - v_old) * th) / ATLAS_SIZE
-            uv_remapped = np.column_stack([
-                np.clip(u_new, 0.0, 1.0),
-                np.clip(v_new, 0.0, 1.0),
-            ]).astype(np.float32)
-
-            packed_meshes[ai].append((b.positions, b.normals, uv_remapped))
-            placed_buildings.append(b)
-            placed += 1
-    finally:
-        for zf in zip_handles.values():
-            zf.close()
-
-    # Export WebP atlases
-    atlas_files: List[str] = []
-    submeshes = []
-    for ai, img in enumerate(atlas_imgs):
-        if not packed_meshes[ai]:
+def _extract_rings(elem) -> List[np.ndarray]:
+    rings = elem.findall(EXTERIOR_RING_PATH)
+    if not rings:
+        rings = elem.findall(ANY_RING_PATH)
+    out: List[np.ndarray] = []
+    for lr in rings:
+        pl = lr.find(POSLIST_TAG)
+        if pl is None or not pl.text:
             continue
-        webp_name = f"{chunk_key}_a{ai}.webp"
-        webp_path = os.path.join(OUT_DIR, webp_name)
-        tmp_png = webp_path + ".tmp.png"
-        img.save(tmp_png, format="PNG")
-        try:
-            subprocess.run(
-                ["cwebp", "-quiet", "-q", "76", "-m", "4", tmp_png, "-o", webp_path],
-                check=True,
-            )
-        finally:
-            if os.path.exists(tmp_png):
-                os.remove(tmp_png)
-        atlas_files.append(webp_name)
-
-        pos = np.concatenate([m[0] for m in packed_meshes[ai]], axis=0)
-        nrm = np.concatenate([m[1] for m in packed_meshes[ai]], axis=0)
-        uv = np.concatenate([m[2] for m in packed_meshes[ai]], axis=0)
-        submeshes.append((len(atlas_files) - 1, pos, nrm, uv))
-
-    print(f"  [{chunk_key}] packed {placed}/{len(buildings)} buildings into {len(atlas_files)} WebP atlas(es)")
-    return atlas_files, submeshes, placed_buildings
+        vals = np.fromstring(pl.text, sep=" ", dtype=np.float64)
+        if len(vals) >= 9 and len(vals) % 3 == 0:
+            out.append(vals.reshape(-1, 3))
+    return out
 
 
-def write_chunk_bin(chunk_key: str, submeshes) -> int:
-    """Write compact little-endian LOD2 binary chunk file."""
-    bin_path = os.path.join(OUT_DIR, f"{chunk_key}.bin")
-    with open(bin_path, "wb") as f:
-        f.write(struct.pack("<II", MAGIC_LOD2, len(submeshes)))
-        for atlas_idx, pos, nrm, uv in submeshes:
-            v_count = len(pos)
-            # Non-indexed triangle soup packed cleanly with 0..v_count-1 uint32 indices
-            # (matches per-face flat normals & unique UV islands seamlessly)
-            i_count = v_count
-            f.write(struct.pack("<III", atlas_idx, v_count, i_count))
-            f.write(pos.astype("<f4").tobytes())
-            nrm_i8 = np.clip(np.round(nrm * 127.0), -127, 127).astype(np.int8)
-            f.write(nrm_i8.tobytes())
-            uv_u16 = np.clip(np.round(uv * 65535.0), 0, 65535).astype("<u2")
-            f.write(uv_u16.tobytes())
-            idx = np.arange(i_count, dtype="<u4")
-            f.write(idx.tobytes())
-    return os.path.getsize(bin_path)
+# Global worker state initialized once per process
+_WORKER_MANIFEST: Optional[dict] = None
+_WORKER_TERRAIN: Optional[TerrainSampler] = None
+_WORKER_VALID_CHUNKS: Optional[Set[str]] = None
 
 
-def extract_buildings_from_zip(zip_path: str, manifest: dict, terrain: TerrainSampler) -> List[BuildingData]:
-    origin_lat = manifest["originLat"]
-    origin_lon = manifest["originLon"]
-    mlat = manifest["metersPerDegLat"]
-    mlon = manifest["metersPerDegLon"]
+def _init_worker(manifest: dict):
+    global _WORKER_MANIFEST, _WORKER_TERRAIN, _WORKER_VALID_CHUNKS
+    _WORKER_MANIFEST = manifest
+    _WORKER_TERRAIN = TerrainSampler(manifest["terrain"])
+    _WORKER_VALID_CHUNKS = set(manifest["chunks"])
 
-    extracted: List[BuildingData] = []
-    # Map ring_id -> (tex_uri, uv_array)
-    ring_uvs: Dict[str, Tuple[str, np.ndarray]] = {}
+
+def extract_buildings_from_zip(zip_path: str) -> Tuple[str, List[BuildingMesh], float]:
+    t0 = time.time()
+    manifest = _WORKER_MANIFEST
+    terrain = _WORKER_TERRAIN
+    valid_chunks = _WORKER_VALID_CHUNKS
+    assert manifest is not None and terrain is not None and valid_chunks is not None
+
+    origin_lat = float(manifest["originLat"])
+    origin_lon = float(manifest["originLon"])
+    mlat = float(manifest["metersPerDegLat"])
+    mlon = float(manifest["metersPerDegLon"])
+    chunk_size = float(manifest["chunkSize"])
+    bounds = manifest["bounds"]
+    b_min_x = float(bounds["minX"])
+    b_max_x = float(bounds["maxX"])
+    b_min_z = float(bounds["minZ"])
+    b_max_z = float(bounds["maxZ"])
+
+    extracted: List[BuildingMesh] = []
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         gml_names = [n for n in zf.namelist() if n.lower().endswith(".gml")]
         if not gml_names:
-            return []
+            return os.path.basename(zip_path), [], time.time() - t0
         gml_name = gml_names[0]
-        available_jpgs = set(zf.namelist())
 
-        print(f"  Parsing {os.path.basename(zip_path)} ({gml_name})...")
         with zf.open(gml_name) as f:
-            for ev, elem in etree.iterparse(f, events=("end",)):
-                tag = elem.tag.split("}")[-1]
-                if tag == "ParameterizedTexture":
-                    uri_el = elem.find("{http://www.opengis.net/citygml/appearance/1.0}imageURI")
-                    if uri_el is not None and uri_el.text:
-                        tex_uri = uri_el.text.strip().replace("\\", "/")
-                        if tex_uri in available_jpgs:
-                            for tc in elem.iter("{http://www.opengis.net/citygml/appearance/1.0}textureCoordinates"):
-                                rid = tc.get("ring", "").lstrip("#")
-                                if rid and tc.text:
-                                    try:
-                                        uv_vals = np.fromstring(tc.text, sep=" ", dtype=np.float32)
-                                        if len(uv_vals) >= 6 and len(uv_vals) % 2 == 0:
-                                            ring_uvs[rid] = (tex_uri, uv_vals.reshape(-1, 2))
-                                    except Exception:
-                                        pass
-                    elem.clear()
+            for _ev, elem in etree.iterparse(f, events=("end",), tag=BLDG_TAG):
+                wall_raw: List[np.ndarray] = []
+                roof_raw: List[np.ndarray] = []
+                other_raw: List[np.ndarray] = []
+                ground_raw: List[np.ndarray] = []
 
-                elif tag == "Building":
-                    tex_counts: Dict[str, int] = defaultdict(int)
-                    raw_polys = []
-                    for lr in elem.iter("{http://www.opengis.net/gml}LinearRing"):
-                        rid = lr.get("{http://www.opengis.net/gml}id", "")
-                        if rid not in ring_uvs:
-                            continue
-                        pl = lr.find("{http://www.opengis.net/gml}posList")
-                        if pl is None or not pl.text:
-                            continue
-                        vals = np.fromstring(pl.text, sep=" ", dtype=np.float64)
-                        if len(vals) < 9 or len(vals) % 3 != 0:
-                            continue
-                        pts_enu = vals.reshape(-1, 3)
-                        tex_uri, uvs = ring_uvs[rid]
-                        if len(uvs) != len(pts_enu):
-                            continue
-                        tex_counts[tex_uri] += 1
-                        raw_polys.append((tex_uri, pts_enu, uvs))
+                bounded_bys = elem.findall(BOUNDED_BY_TAG)
+                if bounded_bys:
+                    for bb in bounded_bys:
+                        for surf in bb:
+                            st = surf.tag.split("}")[-1]
+                            rings = _extract_rings(surf)
+                            if not rings:
+                                continue
+                            if st == "GroundSurface":
+                                ground_raw.extend(rings)
+                            elif st == "RoofSurface":
+                                roof_raw.extend(rings)
+                            elif st == "WallSurface":
+                                wall_raw.extend(rings)
+                            else:
+                                other_raw.extend(rings)
+                else:
+                    other_raw.extend(_extract_rings(elem))
 
-                    elem.clear()
-                    if not raw_polys or not tex_counts:
-                        continue
+                elem.clear()
 
-                    # Dominant texture URI for this building
-                    dom_uri = max(tex_counts.items(), key=lambda kv: kv[1])[0]
-                    # Compute building bounds in MTM8 and project centroid
-                    all_pts = np.concatenate([p[1] for p in raw_polys], axis=0)
-                    cx_mtm = float(np.mean(all_pts[:, 0]))
-                    cy_mtm = float(np.mean(all_pts[:, 1]))
-                    cx, cz = mtm8_to_world_xz(cx_mtm, cy_mtm, origin_lat, origin_lon, mlat, mlon)
+                if not (wall_raw or roof_raw or other_raw):
+                    continue
 
-                    chunk_key = f"{int(math.floor(cx / CHUNK_SIZE))}_{int(math.floor(cz / CHUNK_SIZE))}"
-                    if chunk_key not in TARGET_CHUNK_SET:
-                        continue
-                    if is_excluded(cx, cz):
-                        continue
+                # Compute MTM8 centroid & elevation bounds from all rings (including ground)
+                all_groups = wall_raw + roof_raw + other_raw + ground_raw
+                all_pts = np.concatenate(all_groups, axis=0)
+                cx_mtm = float(np.mean(all_pts[:, 0]))
+                cy_mtm = float(np.mean(all_pts[:, 1]))
+                cx, cz = mtm8_to_world_xz(cx_mtm, cy_mtm, origin_lat, origin_lon, mlat, mlon)
 
-                    min_z_raw = float(all_pts[:, 2].min())
-                    max_z_raw = float(all_pts[:, 2].max())
-                    height = max_z_raw - min_z_raw
-                    if height < 2.5:
-                        continue
+                if cx < b_min_x or cx > b_max_x or cz < b_min_z or cz > b_max_z:
+                    continue
 
-                    terrain_y = terrain.get_height(cx, cz)
-                    # Ground snap with 0.45m slope skirt
-                    y_shift = (terrain_y - 0.45) - min_z_raw
+                chunk_key = f"{int(math.floor(cx / chunk_size))}_{int(math.floor(cz / chunk_size))}"
+                if chunk_key not in valid_chunks:
+                    continue
+                if is_point_excluded(cx, cz):
+                    continue
 
-                    # Local linear tangent transform relative to building centroid (accurate to <1cm!)
-                    d_east_wx = (mtm8_to_world_xz(cx_mtm + 10.0, cy_mtm, origin_lat, origin_lon, mlat, mlon)[0] - cx) / 10.0
-                    d_east_wz = (mtm8_to_world_xz(cx_mtm + 10.0, cy_mtm, origin_lat, origin_lon, mlat, mlon)[1] - cz) / 10.0
-                    d_north_wx = (mtm8_to_world_xz(cx_mtm, cy_mtm + 10.0, origin_lat, origin_lon, mlat, mlon)[0] - cx) / 10.0
-                    d_north_wz = (mtm8_to_world_xz(cx_mtm, cy_mtm + 10.0, origin_lat, origin_lon, mlat, mlon)[1] - cz) / 10.0
+                min_z_raw = float(all_pts[:, 2].min())
+                max_z_raw = float(all_pts[:, 2].max())
+                height = max_z_raw - min_z_raw
+                if height < 2.5:
+                    continue
 
-                    # Build triangle soup
-                    tri_pos: List[np.ndarray] = []
-                    tri_nrm: List[np.ndarray] = []
-                    tri_uv: List[np.ndarray] = []
-                    min_x = 1e9
-                    max_x = -1e9
-                    min_z = 1e9
-                    max_z = -1e9
+                # Local linear tangent transform around building centroid (accurate to <1 cm)
+                ex1, ez1 = mtm8_to_world_xz(cx_mtm + 10.0, cy_mtm, origin_lat, origin_lon, mlat, mlon)
+                nx1, nz1 = mtm8_to_world_xz(cx_mtm, cy_mtm + 10.0, origin_lat, origin_lon, mlat, mlon)
+                d_east_wx = (ex1 - cx) * 0.1
+                d_east_wz = (ez1 - cz) * 0.1
+                d_north_wx = (nx1 - cx) * 0.1
+                d_north_wz = (nz1 - cz) * 0.1
 
-                    for tex_uri, pts_enu, uvs in raw_polys:
-                        if tex_uri != dom_uri:
-                            continue
+                # Compute footprint AABB in world XZ
+                de_all = all_pts[:, 0] - cx_mtm
+                dn_all = all_pts[:, 1] - cy_mtm
+                wx_all = cx + de_all * d_east_wx + dn_all * d_north_wx
+                wz_all = cz + de_all * d_east_wz + dn_all * d_north_wz
+                min_x = float(wx_all.min())
+                max_x = float(wx_all.max())
+                min_z = float(wz_all.min())
+                max_z = float(wz_all.max())
+
+                # Never allow any building footprint overlapping McGill Roddick Gates!
+                if aabb_hits_roddick_gates(min_x, min_z, max_x, max_z):
+                    continue
+
+                # Slope-safe ground snap: CityGML Z already follows real hillside elevation, so
+                # compute datum delta (terrain_y - raw_z) at the building's lowest points so even
+                # 250m-wide Mount Royal hillside complexes NEVER float above the downhill slope!
+                z_all = all_pts[:, 2]
+                low_mask = z_all <= (min_z_raw + 2.0)
+                low_idx = np.nonzero(low_mask)[0]
+                step = max(1, len(low_idx) // 24)
+                deltas = [
+                    terrain.get_height(float(wx_all[i]), float(wz_all[i])) - float(z_all[i])
+                    for i in low_idx[::step]
+                ]
+                terrain_c = terrain.get_height(cx, cz)
+                if deltas:
+                    y_shift = min(deltas) - 0.50
+                else:
+                    y_shift = (terrain_c - 0.50) - min_z_raw
+                ground_ref_y = min_z_raw + y_shift + 0.50  # sidewalk level reference for floor/storefront alignment
+
+                style_seed = compute_building_style_seed(cx, cz, height)
+
+                w_pos: List[np.ndarray] = []
+                w_nrm: List[np.ndarray] = []
+                w_uv: List[np.ndarray] = []
+                r_pos: List[np.ndarray] = []
+                r_nrm: List[np.ndarray] = []
+                r_uv: List[np.ndarray] = []
+
+                def emit_polys(poly_list: List[np.ndarray], forced_kind: int):
+                    # forced_kind: 0=wall, 1=roof, -1=auto by normal
+                    for pts_enu in poly_list:
                         de = pts_enu[:, 0] - cx_mtm
                         dn = pts_enu[:, 1] - cy_mtm
                         wx = cx + de * d_east_wx + dn * d_north_wx
@@ -558,12 +564,7 @@ def extract_buildings_from_zip(zip_path: str, manifest: dict, terrain: TerrainSa
                         wy = pts_enu[:, 2] + y_shift
                         wpts = np.column_stack([wx, wy, wz])
 
-                        min_x = min(min_x, float(wx.min()))
-                        max_x = max(max_x, float(wx.max()))
-                        min_z = min(min_z, float(wz.min()))
-                        max_z = max(max_z, float(wz.max()))
-
-                        tris = triangulate_polygon_3d(wpts, uvs)
+                        tris = triangulate_polygon_3d(wpts)
                         if not tris:
                             continue
 
@@ -571,119 +572,542 @@ def extract_buildings_from_zip(zip_path: str, manifest: dict, terrain: TerrainSa
                             p0, p1, p2 = wpts[a], wpts[b], wpts[c]
                             n = np.cross(p1 - p0, p2 - p0)
                             nlen = float(np.linalg.norm(n))
-                            if nlen < 1e-5:
+                            if nlen < 1e-4:
                                 continue
                             n /= nlen
-                            # Enforce upward normals for roofs and outward-from-centroid for vertical walls
-                            if abs(n[1]) > 0.65:
-                                if n[1] < 0:
+
+                            kind = forced_kind
+                            if kind < 0:
+                                kind = SUBMESH_ROOF if abs(n[1]) > 0.55 else SUBMESH_WALL
+
+                            if kind == SUBMESH_ROOF:
+                                # Ensure roof triangles face upward (+Y)
+                                if n[1] < -0.05:
                                     p1, p2 = p2, p1
-                                    b, c = c, b
                                     n = -n
                             else:
-                                mid = (p0 + p1 + p2) / 3.0
-                                out_dx, out_dz = mid[0] - cx, mid[2] - cz
-                                if n[0] * out_dx + n[2] * out_dz < 0:
-                                    p1, p2 = p2, p1
-                                    b, c = c, b
-                                    n = -n
-                            tri_pos.append(np.array([p0, p1, p2], dtype=np.float32))
-                            tri_nrm.append(np.array([n, n, n], dtype=np.float32))
-                            tri_uv.append(np.array([uvs[a], uvs[b], uvs[c]], dtype=np.float32))
+                                # Drop stray flat downward underside caps inside WallSurface
+                                if n[1] < -0.78 and max(p0[1], p1[1], p2[1]) < ground_ref_y + 0.3:
+                                    continue
 
-                    if not tri_pos:
-                        continue
+                            v0 = max(0.0, min(1.0, (p0[1] - ground_ref_y) / MAX_HEIGHT_ENCODE_M))
+                            v1 = max(0.0, min(1.0, (p1[1] - ground_ref_y) / MAX_HEIGHT_ENCODE_M))
+                            v2 = max(0.0, min(1.0, (p2[1] - ground_ref_y) / MAX_HEIGHT_ENCODE_M))
 
-                    extracted.append(BuildingData(
-                        zip_path=zip_path,
-                        tex_uri=dom_uri,
+                            tp = np.array([p0, p1, p2], dtype=np.float32)
+                            tn = np.array([n, n, n], dtype=np.float32)
+                            tu = np.array(
+                                [[style_seed, v0], [style_seed, v1], [style_seed, v2]],
+                                dtype=np.float32,
+                            )
+
+                            if kind == SUBMESH_ROOF:
+                                r_pos.append(tp)
+                                r_nrm.append(tn)
+                                r_uv.append(tu)
+                            else:
+                                w_pos.append(tp)
+                                w_nrm.append(tn)
+                                w_uv.append(tu)
+
+                emit_polys(wall_raw, SUBMESH_WALL)
+                emit_polys(roof_raw, SUBMESH_ROOF)
+                if other_raw:
+                    emit_polys(other_raw, -1)
+
+                if not w_pos and not r_pos:
+                    continue
+
+                extracted.append(
+                    BuildingMesh(
                         chunk_key=chunk_key,
                         cx=cx,
                         cz=cz,
-                        height=height,
-                        min_x=round(min_x, 2),
-                        min_z=round(min_z, 2),
-                        max_x=round(max_x, 2),
-                        max_z=round(max_z, 2),
-                        positions=np.concatenate(tri_pos, axis=0),
-                        normals=np.concatenate(tri_nrm, axis=0),
-                        uvs=np.concatenate(tri_uv, axis=0),
-                    ))
+                        min_x=min_x,
+                        min_z=min_z,
+                        max_x=max_x,
+                        max_z=max_z,
+                        wall_pos=np.concatenate(w_pos, axis=0) if w_pos else None,
+                        wall_nrm=np.concatenate(w_nrm, axis=0) if w_nrm else None,
+                        wall_uv=np.concatenate(w_uv, axis=0) if w_uv else None,
+                        roof_pos=np.concatenate(r_pos, axis=0) if r_pos else None,
+                        roof_nrm=np.concatenate(r_nrm, axis=0) if r_nrm else None,
+                        roof_uv=np.concatenate(r_uv, axis=0) if r_uv else None,
+                    )
+                )
 
-    print(f"    -> extracted {len(extracted)} buildings in target chunks")
-    return extracted
+    return os.path.basename(zip_path), extracted, time.time() - t0
 
 
-def main() -> int:
-    manifest = load_manifest()
-    terrain = TerrainSampler(manifest["terrain"])
+def pack_indexed_submesh(
+    pos: np.ndarray, nrm: np.ndarray, uv: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Deduplicate identical (1mm quantized pos, int8 normal, uint16 uv) vertices within a submesh.
+    Preserves exact flat/sharp normals while cutting vertex buffer size by ~40-50%.
+    """
+    pos_f32 = pos.astype("<f4", copy=False)
+    nrm_i8 = np.clip(np.round(nrm * 127.0), -127, 127).astype(np.int8)
+    uv_u16 = np.clip(np.round(uv * 65535.0), 0, 65535).astype("<u2")
 
-    chunk_buckets: Dict[str, List[BuildingData]] = defaultdict(list)
-    seen_centroids: Dict[str, List[Tuple[float, float]]] = defaultdict(list)
+    n_verts = len(pos_f32)
+    if n_verts == 0:
+        return pos_f32, nrm_i8, uv_u16, np.empty(0, dtype="<u4")
 
-    for zname in SOURCE_ZIPS:
-        zp = os.path.join(ZIP_DIR, zname)
-        if not os.path.exists(zp):
-            print(f"  SKIP missing {zp}")
+    # Build packed structured key: 3x int32 (mm) + 3x int8 (normal) + 2x uint16 (uv)
+    key_dtype = np.dtype(
+        [
+            ("px", "<i4"),
+            ("py", "<i4"),
+            ("pz", "<i4"),
+            ("nx", "i1"),
+            ("ny", "i1"),
+            ("nz", "i1"),
+            ("u", "<u2"),
+            ("v", "<u2"),
+        ]
+    )
+    keys = np.empty(n_verts, dtype=key_dtype)
+    qpos = np.round(pos_f32 * 1000.0).astype("<i4")
+    keys["px"] = qpos[:, 0]
+    keys["py"] = qpos[:, 1]
+    keys["pz"] = qpos[:, 2]
+    keys["nx"] = nrm_i8[:, 0]
+    keys["ny"] = nrm_i8[:, 1]
+    keys["nz"] = nrm_i8[:, 2]
+    keys["u"] = uv_u16[:, 0]
+    keys["v"] = uv_u16[:, 1]
+
+    _, first_idx, inverse = np.unique(keys, return_index=True, return_inverse=True)
+    return pos_f32[first_idx], nrm_i8[first_idx], uv_u16[first_idx], inverse.astype("<u4")
+
+
+def write_chunk_bin(
+    chunk_key: str,
+    submeshes: List[Tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+) -> int:
+    """Write compact little-endian LOD2 binary chunk file (`LOD2` magic)."""
+    bin_path = os.path.join(OUT_DIR, f"{chunk_key}.bin")
+    with open(bin_path, "wb") as f:
+        f.write(struct.pack("<II", MAGIC_LOD2, len(submeshes)))
+        for surf_type, pos_f32, nrm_i8, uv_u16, idx_u32 in submeshes:
+            v_count = len(pos_f32)
+            i_count = len(idx_u32)
+            f.write(struct.pack("<III", surf_type, v_count, i_count))
+            f.write(pos_f32.tobytes())
+            f.write(nrm_i8.tobytes())
+            f.write(uv_u16.tobytes())
+            f.write(idx_u32.tobytes())
+    size = os.path.getsize(bin_path)
+    if size >= MAX_FILE_BYTES:
+        raise RuntimeError(
+            f"LOD2 chunk {chunk_key}.bin exceeded 90 MB hard cap: {size / (1024 * 1024):.2f} MB"
+        )
+    return size
+
+
+def _rasterize_triangles_to_cells(
+    pos: np.ndarray, idx: np.ndarray, cell_size: float, occupied: Set[Tuple[int, int]]
+) -> None:
+    """
+    Mark exact 2D `cell_size` m grid cells covered by triangles in (pos, idx).
+    Uses exact triangle vertex + centroid + interior grid sampling so diagonal or
+    multi-block CityGML groups never emit oversized empty-space AABBs while 100% of
+    real building interiors are covered.
+    """
+    if len(idx) < 3:
+        return
+    inv = 1.0 / cell_size
+    tris = idx.reshape(-1, 3)
+    p0 = pos[tris[:, 0]]
+    p1 = pos[tris[:, 1]]
+    p2 = pos[tris[:, 2]]
+
+    # Vectorized vertex + centroid cell marking
+    for px, pz in (
+        (p0[:, 0], p0[:, 2]),
+        (p1[:, 0], p1[:, 2]),
+        (p2[:, 0], p2[:, 2]),
+        ((p0[:, 0] + p1[:, 0] + p2[:, 0]) / 3.0, (p0[:, 2] + p1[:, 2] + p2[:, 2]) / 3.0),
+    ):
+        gx = np.floor(px * inv).astype(np.int32)
+        gz = np.floor(pz * inv).astype(np.int32)
+        pairs = np.unique(np.column_stack([gx, gz]), axis=0)
+        for cx_i, cz_i in pairs:
+            occupied.add((int(cx_i), int(cz_i)))
+
+    # For large roof/wall triangles spanning > 1.5 cells, sample interior cell centers
+    min_x = np.minimum(np.minimum(p0[:, 0], p1[:, 0]), p2[:, 0])
+    max_x = np.maximum(np.maximum(p0[:, 0], p1[:, 0]), p2[:, 0])
+    min_z = np.minimum(np.minimum(p0[:, 2], p1[:, 2]), p2[:, 2])
+    max_z = np.maximum(np.maximum(p0[:, 2], p1[:, 2]), p2[:, 2])
+    big_mask = ((max_x - min_x) > cell_size * 1.4) | ((max_z - min_z) > cell_size * 1.4)
+    big_indices = np.nonzero(big_mask)[0]
+    for ti in big_indices:
+        ax, az = float(p0[ti, 0]), float(p0[ti, 2])
+        bx, bz = float(p1[ti, 0]), float(p1[ti, 2])
+        cx, cz = float(p2[ti, 0]), float(p2[ti, 2])
+        gx0 = int(math.floor(min(ax, bx, cx) * inv))
+        gx1 = int(math.floor(max(ax, bx, cx) * inv))
+        gz0 = int(math.floor(min(az, bz, cz) * inv))
+        gz1 = int(math.floor(max(az, bz, cz) * inv))
+        # Guard degenerate huge triangles
+        if (gx1 - gx0 + 1) * (gz1 - gz0 + 1) > 400:
             continue
-        bldgs = extract_buildings_from_zip(zp, manifest, terrain)
-        kept = 0
-        for b in bldgs:
-            # Deduplicate overlapping buildings across adjacent CityGML zips (< 2.0m centroid)
-            dup = False
-            for sx, sz in seen_centroids[b.chunk_key]:
-                if abs(b.cx - sx) < 2.0 and abs(b.cz - sz) < 2.0:
-                    dup = True
+        v0x, v0z = cx - ax, cz - az
+        v1x, v1z = bx - ax, bz - az
+        denom = v0x * v1z - v1x * v0z
+        if abs(denom) < 1e-4:
+            continue
+        inv_d = 1.0 / denom
+        for gxi in range(gx0, gx1 + 1):
+            qx = (gxi + 0.5) * cell_size - ax
+            for gzi in range(gz0, gz1 + 1):
+                if (gxi, gzi) in occupied:
+                    continue
+                qz = (gzi + 0.5) * cell_size - az
+                u = (qx * v1z - v1x * qz) * inv_d
+                v = (v0x * qz - qx * v0z) * inv_d
+                if u >= -0.15 and v >= -0.15 and (u + v) <= 1.15:
+                    occupied.add((gxi, gzi))
+
+
+def _merge_cells_to_rectangles(
+    cells: Set[Tuple[int, int]], cell_size: float, max_span_cells: int = 8
+) -> List[List[int]]:
+    """
+    Greedily merge occupied 2D grid cells into maximal axis-aligned rectangles.
+    Cuts per-chunk footprint counts by 4-8x (boosting ChunkWorldStore suppression speed)
+    without ever swallowing empty streets, parks, or non-LOD2 blocks.
+    """
+    remaining = set(cells)
+    rects: List[List[int]] = []
+    # Sort row-major (z, x) for deterministic compact packing
+    for gz, gx in sorted((z, x) for (x, z) in remaining):
+        if (gx, gz) not in remaining:
+            continue
+        # Expand width along +x
+        w = 1
+        while w < max_span_cells and (gx + w, gz) in remaining:
+            w += 1
+        # Expand height along +z while full row width is occupied
+        h = 1
+        while h < max_span_cells:
+            row_ok = True
+            for dx in range(w):
+                if (gx + dx, gz + h) not in remaining:
+                    row_ok = False
                     break
-            if dup:
+            if not row_ok:
+                break
+            h += 1
+        for dz in range(h):
+            for dx in range(w):
+                remaining.discard((gx + dx, gz + dz))
+        rects.append(
+            [
+                int(round(gx * cell_size)),
+                int(round(gz * cell_size)),
+                int(round((gx + w) * cell_size)),
+                int(round((gz + h) * cell_size)),
+            ]
+        )
+    return rects
+
+
+def _filter_hero_triangles(pos: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """Drop any individual triangle whose centroid falls inside a hero landmark or Roddick Gates."""
+    if len(idx) < 3:
+        return idx
+    tris = idx.reshape(-1, 3)
+    cx = (pos[tris[:, 0], 0] + pos[tris[:, 1], 0] + pos[tris[:, 2], 0]) / 3.0
+    cz = (pos[tris[:, 0], 2] + pos[tris[:, 1], 2] + pos[tris[:, 2], 2]) / 3.0
+    keep = np.ones(len(tris), dtype=bool)
+    for min_x, min_z, max_x, max_z in EXCLUDE_AABBS:
+        hit = (cx >= min_x) & (cx <= max_x) & (cz >= min_z) & (cz <= max_z)
+        keep &= ~hit
+    for ex, ez, r in EXCLUDE_CIRCLES:
+        hit = ((cx - ex) ** 2 + (cz - ez) ** 2) < (r * r)
+        keep &= ~hit
+    if keep.all():
+        return idx
+    return tris[keep].reshape(-1).astype("<u4")
+
+
+def _read_chunk_bin(
+    bin_path: str,
+) -> List[Tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    data = open(bin_path, "rb").read()
+    magic, n_sub = struct.unpack_from("<II", data, 0)
+    assert magic == MAGIC_LOD2, f"Bad magic in {bin_path}"
+    off = 8
+    out = []
+    for _ in range(n_sub):
+        st, vc, ic = struct.unpack_from("<III", data, off)
+        off += 12
+        pos = np.frombuffer(data, dtype="<f4", count=vc * 3, offset=off).reshape(-1, 3).copy()
+        off += vc * 12
+        nrm = np.frombuffer(data, dtype=np.int8, count=vc * 3, offset=off).reshape(-1, 3).copy()
+        off += vc * 3
+        uv = np.frombuffer(data, dtype="<u2", count=vc * 2, offset=off).reshape(-1, 2).copy()
+        off += vc * 4
+        idx = np.frombuffer(data, dtype="<u4", count=ic, offset=off).copy()
+        off += ic * 4
+        out.append((st, pos, nrm, uv, idx))
+    return out
+
+
+def rebuild_index_and_filter_bins(manifest: dict, bldg_counts: Optional[Dict[str, int]] = None) -> int:
+    """
+    Filter any hero-excluded triangles out of existing `.bin` files and rebuild
+    compact merged-rectangle `index.json` footprints across all chunks.
+    """
+    t0 = time.time()
+    chunk_size = float(manifest["chunkSize"])
+    valid_chunks = set(manifest["chunks"])
+    cell_size = 10.0
+
+    # Preserve existing building counts if running --rebuild-index-only
+    if bldg_counts is None:
+        bldg_counts = {}
+        idx_path = os.path.join(OUT_DIR, "index.json")
+        if os.path.exists(idx_path):
+            old = json.load(open(idx_path, "r", encoding="utf-8"))
+            for ck, entry in old.get("chunks", {}).items():
+                bldg_counts[ck] = int(entry.get("buildingCount", 0))
+
+    terrain = TerrainSampler(manifest["terrain"])
+    bin_files = sorted(glob.glob(os.path.join(OUT_DIR, "*.bin")))
+    global_cells: Set[Tuple[int, int]] = set()
+    active_chunks: List[str] = []
+    total_bin_bytes = 0
+    total_tris = 0
+    total_verts = 0
+    stripped_tris = 0
+    seated_bldgs = 0
+    max_bin_bytes = 0
+    max_bin_key = ""
+
+    for bp in bin_files:
+        ck = os.path.splitext(os.path.basename(bp))[0]
+        if ck not in valid_chunks:
+            continue
+        submeshes = _read_chunk_bin(bp)
+        changed = False
+
+        # Seat any hillside building (grouped by uv[:, 0] styleSeed) whose lowest vertices sit > 0.8m above local terrain
+        seed_shifts: Dict[int, float] = {}
+        for st, pos, _nrm, uv, _idx in submeshes:
+            if st != SUBMESH_WALL or len(pos) == 0:
                 continue
-            seen_centroids[b.chunk_key].append((b.cx, b.cz))
-            chunk_buckets[b.chunk_key].append(b)
-            kept += 1
-        print(f"    -> kept {kept} unique buildings (deduped)")
+            seeds = uv[:, 0]
+            uniq, inv = np.unique(seeds, return_inverse=True)
+            for ui in range(len(uniq)):
+                p = pos[inv == ui]
+                if len(p) == 0:
+                    continue
+                miny = float(p[:, 1].min())
+                bot = p[p[:, 1] <= miny + 1.5]
+                step = max(1, len(bot) // 24)
+                gaps = [
+                    float(b[1]) - terrain.get_height(float(b[0]), float(b[2]))
+                    for b in bot[::step]
+                ]
+                if gaps and min(gaps) > 0.8:
+                    # Drop building cleanly onto terrain with 0.55m slope skirt
+                    seed_shifts[int(uniq[ui])] = -(max(gaps) + 0.55) if (max(gaps) - min(gaps) < 8.0) else -(min(gaps) + 0.55)
+        if seed_shifts:
+            seated_bldgs += len(seed_shifts)
+            changed = True
+            for _st, pos, _nrm, uv, _idx in submeshes:
+                seeds = uv[:, 0]
+                for s_val, dy in seed_shifts.items():
+                    mask = seeds == s_val
+                    if mask.any():
+                        pos[mask, 1] += dy
 
-    # Remove stale files in OUT_DIR
-    for old in os.listdir(OUT_DIR):
-        if old.endswith((".bin", ".webp", ".json")):
-            os.remove(os.path.join(OUT_DIR, old))
+        new_submeshes = []
+        for st, pos, nrm, uv, idx in submeshes:
+            filtered_idx = _filter_hero_triangles(pos, idx)
+            if len(filtered_idx) != len(idx):
+                stripped_tris += (len(idx) - len(filtered_idx)) // 3
+                changed = True
+            if len(filtered_idx) == 0:
+                changed = True
+                continue
+            _rasterize_triangles_to_cells(pos, filtered_idx, cell_size, global_cells)
+            new_submeshes.append((st, pos, nrm, uv, filtered_idx))
+            total_tris += len(filtered_idx) // 3
+            total_verts += len(pos)
 
-    index_data = {"version": 1, "source": "Ville de Montréal — Maquette numérique LOD2 (CC-BY 4.0)", "chunks": {}}
-    total_bytes = 0
-    total_bldgs = 0
-
-    print("\nPacking WebP mega-atlases & writing binary LOD2 chunks...")
-    for ck in TARGET_CHUNKS:
-        bldgs = chunk_buckets.get(ck, [])
-        if not bldgs:
+        if not new_submeshes:
+            os.remove(bp)
             continue
-        atlas_files, submeshes, placed_bldgs = pack_chunk_atlases(ck, bldgs)
-        if not submeshes:
-            continue
-        bin_bytes = write_chunk_bin(ck, submeshes)
-        atlas_bytes = sum(os.path.getsize(os.path.join(OUT_DIR, af)) for af in atlas_files)
-        total_bytes += bin_bytes + atlas_bytes
-        total_bldgs += len(placed_bldgs)
 
-        # Save footprint AABBs ONLY for buildings actually packed into this chunk's .bin/atlases!
-        # (Prevents suppressing Overture fallback boxes where a CityGML building was skipped.)
-        footprints = [[b.min_x, b.min_z, b.max_x, b.max_z] for b in placed_bldgs]
+        if changed:
+            bin_bytes = write_chunk_bin(ck, new_submeshes)
+        else:
+            bin_bytes = os.path.getsize(bp)
+
+        active_chunks.append(ck)
+        total_bin_bytes += bin_bytes
+        if bin_bytes > max_bin_bytes:
+            max_bin_bytes = bin_bytes
+            max_bin_key = ck
+
+    # Partition global occupied 10m cells into each active chunk (with ±2m border overlap)
+    # and merge into tight maximal rectangles (<= 80m per side)
+    chunk_cell_buckets: Dict[str, Set[Tuple[int, int]]] = defaultdict(set)
+    active_set = set(active_chunks)
+    for cell_x, cell_z in global_cells:
+        x0 = cell_x * cell_size - 2.0
+        x1 = (cell_x + 1) * cell_size + 2.0
+        z0 = cell_z * cell_size - 2.0
+        z1 = (cell_z + 1) * cell_size + 2.0
+        gx0 = int(math.floor(x0 / chunk_size))
+        gx1 = int(math.floor(x1 / chunk_size))
+        gz0 = int(math.floor(z0 / chunk_size))
+        gz1 = int(math.floor(z1 / chunk_size))
+        for gx in range(gx0, gx1 + 1):
+            for gz in range(gz0, gz1 + 1):
+                ck = f"{gx}_{gz}"
+                if ck in active_set:
+                    chunk_cell_buckets[ck].add((cell_x, cell_z))
+
+    index_data = {
+        "version": 2,
+        "source": "Ville de Montréal — Maquette numérique LOD2 (CC-BY 4.0)",
+        "chunks": {},
+    }
+    total_rects = 0
+    max_rects = 0
+    for ck in sorted(active_chunks):
+        rects = _merge_cells_to_rectangles(chunk_cell_buckets[ck], cell_size, max_span_cells=8)
+        total_rects += len(rects)
+        max_rects = max(max_rects, len(rects))
         index_data["chunks"][ck] = {
             "bin": f"{ck}.bin",
-            "atlases": atlas_files,
-            "buildingCount": len(placed_bldgs),
-            "footprints": footprints,
+            "atlases": [],
+            "buildingCount": bldg_counts.get(ck, 0),
+            "footprints": rects,
         }
-        print(f"    -> {ck}.bin ({bin_bytes/1024:.0f} KB) + {len(atlas_files)} atlases ({atlas_bytes/1024:.0f} KB) = {(bin_bytes+atlas_bytes)/1024:.0f} KB")
 
     idx_path = os.path.join(OUT_DIR, "index.json")
     with open(idx_path, "w", encoding="utf-8") as f:
         json.dump(index_data, f, separators=(",", ":"))
     idx_bytes = os.path.getsize(idx_path)
-    total_bytes += idx_bytes
+    total_bytes = total_bin_bytes + idx_bytes
 
-    print(f"\nDONE! {len(index_data['chunks'])} LOD2 chunks | {total_bldgs} real photographed Montreal buildings")
-    print(f"index.json: {idx_bytes/1024:.1f} KB | Total public/lod2/: {total_bytes/(1024*1024):.2f} MB")
+    print(
+        f"\nINDEX & FILTER DONE in {time.time() - t0:.1f}s! "
+        f"{len(index_data['chunks'])} LOD2 chunks | {sum(bldg_counts.values())} buildings | "
+        f"stripped {stripped_tris:,} hero-overlap tris | seated {seated_bldgs} hillside buildings"
+    )
+    print(
+        f"Merged footprints: {total_rects:,} rects (max {max_rects}/chunk) | "
+        f"Triangles: {total_tris:,} | Vertices: {total_verts:,}"
+    )
+    print(
+        f"Largest chunk: {max_bin_key}.bin ({max_bin_bytes / (1024 * 1024):.2f} MB) | "
+        f"index.json: {idx_bytes / 1024:.1f} KB | Total public/lod2/: {total_bytes / (1024 * 1024):.2f} MB"
+    )
     return 0
+
+
+def main() -> int:
+    t_start = time.time()
+    manifest = load_manifest()
+
+    if "--rebuild-index-only" in sys.argv:
+        return rebuild_index_and_filter_bins(manifest)
+
+    # Auto-discover ALL CityGML .zip files (skip *3dm.zip Rhino files!)
+    all_zips = sorted(
+        z for z in glob.glob(os.path.join(ZIP_DIR, "*.zip")) if not z.lower().endswith("3dm.zip")
+    )
+    print(f"Found {len(all_zips)} CityGML zip archives in {ZIP_DIR} (skipping *3dm.zip)")
+
+    chunk_buckets: Dict[str, List[BuildingMesh]] = defaultdict(list)
+    # Spatial hash grid (2.0m cells) for O(1) cross-zip centroid deduplication
+    seen_grid: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
+
+    def is_duplicate_centroid(cx: float, cz: float) -> bool:
+        gx = int(math.floor(cx * 0.5))
+        gz = int(math.floor(cz * 0.5))
+        for ox in (-1, 0, 1):
+            for oz in (-1, 0, 1):
+                for sx, sz in seen_grid.get((gx + ox, gz + oz), ()):
+                    if abs(cx - sx) < 2.0 and abs(cz - sz) < 2.0:
+                        return True
+        seen_grid[(gx, gz)].append((cx, cz))
+        return False
+
+    workers = min(4, max(1, os.cpu_count() or 2))
+    total_raw = 0
+    total_kept = 0
+    with ProcessPoolExecutor(
+        max_workers=workers, initializer=_init_worker, initargs=(manifest,)
+    ) as pool:
+        for zname, bldgs, dt in pool.map(extract_buildings_from_zip, all_zips):
+            total_raw += len(bldgs)
+            kept = 0
+            for b in bldgs:
+                if is_duplicate_centroid(b.cx, b.cz):
+                    continue
+                chunk_buckets[b.chunk_key].append(b)
+                kept += 1
+            total_kept += kept
+            print(
+                f"  {zname:16s} -> {len(bldgs):5d} in Zone A | {kept:5d} unique ({dt:.1f}s)",
+                flush=True,
+            )
+
+    print(
+        f"\nExtracted {total_kept} unique LOD2 buildings (from {total_raw} raw) "
+        f"across {len(chunk_buckets)} chunks in {time.time() - t_start:.1f}s"
+    )
+
+    # Remove stale files in OUT_DIR (including any legacy *_a*.webp photo atlases!)
+    for old in os.listdir(OUT_DIR):
+        if old.endswith((".bin", ".webp", ".json")):
+            os.remove(os.path.join(OUT_DIR, old))
+
+    bldg_counts: Dict[str, int] = {}
+    print("\nDeduplicating vertices & writing geometry-only binary LOD2 chunks...")
+    for ck in sorted(chunk_buckets.keys()):
+        bldgs = chunk_buckets[ck]
+        w_pos_l = [b.wall_pos for b in bldgs if b.wall_pos is not None]
+        w_nrm_l = [b.wall_nrm for b in bldgs if b.wall_nrm is not None]
+        w_uv_l = [b.wall_uv for b in bldgs if b.wall_uv is not None]
+
+        r_pos_l = [b.roof_pos for b in bldgs if b.roof_pos is not None]
+        r_nrm_l = [b.roof_nrm for b in bldgs if b.roof_nrm is not None]
+        r_uv_l = [b.roof_uv for b in bldgs if b.roof_uv is not None]
+
+        submeshes: List[Tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+        if w_pos_l:
+            wp, wn, wu, wi = pack_indexed_submesh(
+                np.concatenate(w_pos_l, axis=0),
+                np.concatenate(w_nrm_l, axis=0),
+                np.concatenate(w_uv_l, axis=0),
+            )
+            submeshes.append((SUBMESH_WALL, wp, wn, wu, wi))
+
+        if r_pos_l:
+            rp, rn, ru, ri = pack_indexed_submesh(
+                np.concatenate(r_pos_l, axis=0),
+                np.concatenate(r_nrm_l, axis=0),
+                np.concatenate(r_uv_l, axis=0),
+            )
+            submeshes.append((SUBMESH_ROOF, rp, rn, ru, ri))
+
+        if not submeshes:
+            continue
+
+        write_chunk_bin(ck, submeshes)
+        bldg_counts[ck] = len(bldgs)
+
+    return rebuild_index_and_filter_bins(manifest, bldg_counts)
 
 
 if __name__ == "__main__":
