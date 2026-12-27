@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { isInOldPortWater, isOnOldPortQuayDeck, OLD_PORT_QUAY_Y } from './oldPort';
+import { isInOldPortWater, sampleOldPortSurfaceY } from './oldPort';
 import type { TerrainSampler } from './terrain';
 import type { RoadSegmentIndex } from './chunkBuilder';
 import { sampleLachineCanalCopingY } from './lachineCanal';
@@ -2755,8 +2755,7 @@ export class MontrealSoulManager {
 
   private sampleDeckY(x: number, z: number, yOffset: number): number {
     const rawGroundY = this.terrain.getHeight(x, z);
-    const baseY = isOnOldPortQuayDeck(x, z) ? Math.max(rawGroundY, OLD_PORT_QUAY_Y) : rawGroundY;
-    return baseY + yOffset;
+    return sampleOldPortSurfaceY(x, z, rawGroundY) + yOffset;
   }
 
   private ensurePedRig(p: PedestrianAgent): RealisticHumanRig {
@@ -2871,12 +2870,7 @@ export class MontrealSoulManager {
         const pz = cluster.z + Math.sin(angle) * dist;
         const rawGroundY = this.terrain.getHeight(px, pz);
         if (isInOldPortWater(px, pz, rawGroundY)) continue;
-        const onIsland = Math.hypot(px - 1482.3, pz - -355.6) < 36;
-        const baseY = onIsland
-          ? Math.max(2.0, rawGroundY)
-          : isOnOldPortQuayDeck(px, pz)
-            ? Math.max(rawGroundY, OLD_PORT_QUAY_Y)
-            : rawGroundY;
+        const baseY = sampleOldPortSurfaceY(px, pz, rawGroundY);
         const py = baseY + cluster.yOffset;
         const baseRotY = Math.atan2(cluster.x - px, cluster.z - pz) + (i % 2 === 0 ? 1 : -1) * 0.25;
 
@@ -2936,13 +2930,7 @@ export class MontrealSoulManager {
     for (const spot of SEATED_SPOTS) {
       const rawY = this.terrain.getHeight(spot.x, spot.z);
       if (isInOldPortWater(spot.x, spot.z, rawY)) continue;
-      const onIsland = Math.hypot(spot.x - 1482.3, spot.z - -355.6) < 36;
-      const baseY =
-        (onIsland
-          ? Math.max(2.0, rawY)
-          : isOnOldPortQuayDeck(spot.x, spot.z)
-            ? Math.max(rawY, OLD_PORT_QUAY_Y)
-            : rawY) + spot.yOffset;
+      const baseY = sampleOldPortSurfaceY(spot.x, spot.z, rawY) + spot.yOffset;
 
       if (spot.addBench) {
         const bGrp = new THREE.Group();
@@ -3026,13 +3014,7 @@ export class MontrealSoulManager {
     spots.forEach((s, idx) => {
       const rawY = this.terrain.getHeight(s.x, s.z);
       if (isInOldPortWater(s.x, s.z, rawY)) return;
-      const onIsland = Math.hypot(s.x - 1482.3, s.z - -355.6) < 36;
-      const baseY =
-        (onIsland
-          ? Math.max(2.0, rawY)
-          : isOnOldPortQuayDeck(s.x, s.z)
-            ? Math.max(rawY, OLD_PORT_QUAY_Y)
-            : rawY) + s.yOff;
+      const baseY = sampleOldPortSurfaceY(s.x, s.z, rawY) + s.yOff;
       const dog = this.proceduralDogs.createDogMesh(s.breed, idx + 3);
       dog.group.position.set(s.x, baseY, s.z);
       this.parkDogGroup.add(dog.group);

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { TerrainSampler } from './terrain';
 import type { RoadSegmentIndex } from './chunkBuilder';
-import { isInOldPortWater, isOnOldPortQuayDeck, OLD_PORT_QUAY_Y } from './oldPort';
+import { isInOldPortWater, sampleOldPortSurfaceY } from './oldPort';
 import {
   CAST_BY_ID,
   DARK_HAIR_TONES,
@@ -764,7 +764,7 @@ export class NpcBixiManager {
 
   private sampleGroundY(x: number, z: number): number {
     const raw = this.terrain.getHeight(x, z);
-    return isOnOldPortQuayDeck(x, z) ? Math.max(raw, OLD_PORT_QUAY_Y) : raw;
+    return sampleOldPortSurfaceY(x, z, raw);
   }
 
   sync(roads: RoadSegmentIndex[], focusX: number, focusZ: number): void {

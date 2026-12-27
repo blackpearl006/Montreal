@@ -6,6 +6,7 @@ import {
   type RealisticTreeAssets,
 } from './realisticTrees';
 import type { WorldSeason } from './types';
+import { GRANDE_ROUE_ROOT_Y } from './oldPort';
 
 const MICRO_PROP_CULL_DIST_SQ = 600 * 600;
 
@@ -986,7 +987,7 @@ export class MontrealHeroDistricts {
   private buildLaGrandeRoue(sampleGroundY: (x: number, z: number) => number): void {
     const cx = 1482.3;
     const cz = -355.6;
-    const gy = Math.max(2.0, sampleGroundY(cx, cz));
+    const gy = Math.max(GRANDE_ROUE_ROOT_Y, sampleGroundY(cx, cz));
     const rotY = 0.42;
     const root = new THREE.Group();
     root.name = 'la-grande-roue';

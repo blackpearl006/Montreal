@@ -40,7 +40,7 @@ import { MontrealSoulManager, type FrenchBubble } from './montrealSoul';
 import { NpcBixiManager } from './npcBixiCyclists';
 import { MontrealLandmarks } from './landmarks';
 import { MontrealHeroDistricts } from './heroDistricts';
-import { isOnOldPortQuayDeck, MontrealOldPort, OLD_PORT_QUAY_Y } from './oldPort';
+import { MontrealOldPort, sampleOldPortSurfaceY } from './oldPort';
 import { MontrealShopsManager } from './montrealShops';
 import { BirdsSystem } from './wildlife/BirdsSystem';
 import {
@@ -1341,7 +1341,7 @@ export class MontrealWorldEngine {
     const bridgeY = sampleLachineBridgeDeckY(x, z, this.terrain, this.lachineCanalStations);
     if (bridgeY !== null) return bridgeY;
     const rawY = this.terrain.getHeight(x, z);
-    return isOnOldPortQuayDeck(x, z) ? Math.max(rawY, OLD_PORT_QUAY_Y) : rawY;
+    return sampleOldPortSurfaceY(x, z, rawY);
   }
 
   private sampleSurfaceGrade(x: number, z: number, headingRad: number): number {

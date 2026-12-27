@@ -2,10 +2,14 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { HERO_DISTRICT_META } from '../heroDistricts';
 import {
+  GRANDE_ROUE_BRIDGE_DECK_Y,
+  GRANDE_ROUE_ISLAND_DECK_Y,
   isInOldPortWater,
   isOnOldPortQuayDeck,
   MontrealOldPort,
   OLD_PORT_LANDMARK_META,
+  OLD_PORT_QUAY_Y,
+  sampleOldPortSurfaceY,
 } from '../oldPort';
 import { HERO_MONTREAL_SHOPS } from '../montrealShops';
 import { buildDefaultPickableSolids, pickSolidByRay } from '../engine/BuildingPicker';
@@ -314,5 +318,16 @@ describe('v3 Hyper-Realism, Look-Inside Shops, Landmarks & OpenCities Picker', (
     expect(Number.isFinite(offA.dz)).toBe(true);
     expect(steering.agentCount).toBe(2);
     steering.dispose();
+  });
+
+  it('grounds Old Port surface queries on west plaza, Bonsecours Island wood deck, and footbridge', () => {
+    // West harbor plaza spawn sits at OLD_PORT_QUAY_Y (2.55 m)
+    expect(sampleOldPortSurfaceY(1416, -380, 1.2)).toBeCloseTo(OLD_PORT_QUAY_Y, 4);
+    // Bonsecours Island center (lx = 0, lz = 0) sits on raised wood deck (3.36 m)
+    expect(sampleOldPortSurfaceY(1482.3, -355.6, 1.2)).toBeCloseTo(GRANDE_ROUE_ISLAND_DECK_Y, 4);
+    // Wooden footbridge midpoint (lx = -34, lz = 10) rotated by root.rotation.y = +0.42
+    const bx = 1482.3 + -34 * Math.cos(0.42) + 10 * Math.sin(0.42);
+    const bz = -355.6 - -34 * Math.sin(0.42) + 10 * Math.cos(0.42);
+    expect(sampleOldPortSurfaceY(bx, bz, 1.2)).toBeCloseTo(GRANDE_ROUE_BRIDGE_DECK_Y, 4);
   });
 });

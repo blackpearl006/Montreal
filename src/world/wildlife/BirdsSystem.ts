@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { isInOldPortWater, isOnOldPortQuayDeck, OLD_PORT_QUAY_Y } from '../oldPort';
+import { isInOldPortWater, sampleOldPortSurfaceY } from '../oldPort';
 
 /**
  * Ultra-realistic GPU-instanced Montréal birdlife:
@@ -1834,7 +1834,7 @@ attribute float aPerchPhase;`,
           pz = spot.z + Math.sin(ang) * 0.9;
           rawY = sampleGroundY(px, pz);
         }
-        const gy = isOnOldPortQuayDeck(px, pz) ? Math.max(rawY, OLD_PORT_QUAY_Y) : rawY;
+        const gy = sampleOldPortSurfaceY(px, pz, rawY);
         this.perchedGulls.push({
           x: px,
           y: gy,
@@ -2077,7 +2077,7 @@ if (vSheen.x > 0.01) {
           pz = plaza.z + Math.sin(ang) * (1.0 + (i % 4) * 0.65);
           rawY = sampleGroundY(px, pz);
         }
-        const gy = isOnOldPortQuayDeck(px, pz) ? Math.max(rawY, OLD_PORT_QUAY_Y) : rawY;
+        const gy = sampleOldPortSurfaceY(px, pz, rawY);
         const yaw = (pSeq * 2.13) % (Math.PI * 2);
         this.pigeons.push({
           homeX: px,
@@ -2329,7 +2329,7 @@ if (vSheen.x > 0.01) {
         if (!isInOldPortWater(nx, nz, ny)) {
           p.x = nx;
           p.z = nz;
-          p.y = isOnOldPortQuayDeck(nx, nz) ? Math.max(ny, OLD_PORT_QUAY_Y) : ny;
+          p.y = sampleOldPortSurfaceY(nx, nz, ny);
           p.walkDist += p.walkSpeed * safeDt;
         }
         p.walkBlend += (1 - p.walkBlend) * Math.min(1, safeDt * 7);

@@ -3,6 +3,9 @@ import { WATER_THRESHOLD_M } from './terrainHeight';
 import { loadPbrMaps } from './textures';
 
 export const OLD_PORT_QUAY_Y = 2.55;
+export const GRANDE_ROUE_ROOT_Y = 2.0;
+export const GRANDE_ROUE_ISLAND_DECK_Y = GRANDE_ROUE_ROOT_Y + 1.36;
+export const GRANDE_ROUE_BRIDGE_DECK_Y = GRANDE_ROUE_ROOT_Y + 1.675;
 const MICRO_PROP_CULL_DIST_SQ = 600 * 600;
 
 export interface OldPortLandmarkMeta {
@@ -180,6 +183,38 @@ export function isOnOldPortQuayDeck(x: number, z: number): boolean {
   if (x >= 1632 && x <= 1706 && z >= -732 && z <= -642) return true;
 
   return false;
+}
+
+/**
+ * Returns the exact walkable/rideable surface elevation in the Old Port, including the
+ * raised Bonsecours Island wooden deck (3.36 m) and arched pedestrian footbridge (3.675 m).
+ */
+export function sampleOldPortSurfaceY(x: number, z: number, rawY: number): number {
+  const dx = x - GR_CX;
+  const dz = z - GR_CZ;
+  const lx = dx * GR_COS - dz * GR_SIN;
+  const lz = dx * GR_SIN + dz * GR_COS;
+
+  if (Math.abs(lx) <= 13.5 && Math.abs(lz) <= 30.0) {
+    return Math.max(rawY, GRANDE_ROUE_ISLAND_DECK_Y);
+  }
+  if (lx >= -55.0 && lx <= -12.5 && lz >= 6.9 && lz <= 13.1) {
+    let deckY = GRANDE_ROUE_BRIDGE_DECK_Y;
+    if (lx < -51.5) {
+      const t = smoothstep(lx, -55.0, -51.5);
+      deckY = OLD_PORT_QUAY_Y + (GRANDE_ROUE_BRIDGE_DECK_Y - OLD_PORT_QUAY_Y) * t;
+    } else if (lx > -15.0) {
+      const t = smoothstep(lx, -15.0, -12.5);
+      deckY =
+        GRANDE_ROUE_BRIDGE_DECK_Y +
+        (GRANDE_ROUE_ISLAND_DECK_Y - GRANDE_ROUE_BRIDGE_DECK_Y) * t;
+    }
+    return Math.max(rawY, deckY);
+  }
+  if (isOnOldPortQuayDeck(x, z)) {
+    return Math.max(rawY, OLD_PORT_QUAY_Y);
+  }
+  return rawY;
 }
 
 /**
