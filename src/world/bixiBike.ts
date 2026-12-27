@@ -1,15 +1,1434 @@
 import * as THREE from 'three';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
-function createBixiBadgeTexture(isEbike: boolean): THREE.CanvasTexture {
+/**
+ * Montréal BIXI / E-BIXI bicycle rig, realistic MakeHuman-baked adult cyclist,
+ * sculpted glossy black acoustic-electric guitar, and first-person sculpted hands.
+ *
+ * Portions of the 30-bone cycling pose solver, GPU skinning/weave/subsurface-wrap shaders,
+ * pore micro-tile, and first-person gripping hand shader are adapted from:
+ *   boris-bikes (terminum-labs, MIT License) —
+ *   `src/people/pose.js`, `src/people/crowd.js`, `src/rider.js`,
+ *   `src/hero/skin.js`, `src/hero/wet.js`, `src/film/cyclist.js`.
+ */
+
+// ============================================================================
+// Shared MakeHuman 30-Bone Cycling Pose & GPU Skinning Bridge
+// (Exported for reuse by `npcBixiCyclists.ts` — zero duplicated shaders/math)
+// ============================================================================
+
+export const MH_NB = 30; // 0..21 skeleton, 22..23 hand anchors, 24..27 fingers, 28..29 eyes
+export const MH_TEX_WIDTH = MH_NB * 3 + 13; // 90 bone rows + 2 reserved + 11 palette rows = 103
+export const MH_PAL_START = MH_NB * 3 + 2; // 92..102: 11 linear RGBA slots (+2 roughness => woven)
+
+export const MH_SLOT_ROUGHNESS = [0.6, 0.58, 0.66, 0.92, 0.88, 0.92, 0.42, 0.88, 0.6, 0.8, 0.5] as const;
+
+export interface MakeHumanBodyJson {
+  id: string;
+  as: string;
+  T?: number;
+  H: number;
+  lo: [number, number, number];
+  span: number;
+  n: number;
+  idx: [number, number, number];
+  J: number[][];
+  fing?: [[number[], number[], number[]], [number[], number[], number[]]] | null;
+  eyes?: [number[], number[]] | null;
+  v: string;
+  i: string;
+  a: string;
+  x: string;
+}
+
+export interface MakeHumanBodyAsset {
+  id: string;
+  H: number;
+  J: number[][];
+  fing: [[number[], number[], number[]], [number[], number[], number[]]] | null;
+  eyes: [number[], number[]] | null;
+  legLen: number;
+  bixiScale: number;
+  geometry: THREE.BufferGeometry;
+  albedoTex: THREE.DataTexture;
+  auxTex: THREE.DataTexture;
+}
+
+export interface BixiCyclePoseInput {
+  /** Crank assembly X rotation (radians, decreases while pedaling forward). */
+  crankRot: number;
+  /** Rider uniform scale inside bike space. */
+  scale: number;
+  /** Handlebar steer angle (radians, positive = left turn). */
+  steerAngle: number;
+  /** Pedaling effort 0..1 (modulates hip rock and ankling). */
+  effort: number;
+  /** Elapsed time in seconds (for breathing & subtle head motion). */
+  timeSec: number;
+  /** Deterministic seed for subtle individuality. */
+  seed: number;
+  /** Optional extra head yaw offset (radians, positive = left). */
+  lookYaw?: number;
+  /** Optional head pitch nod (radians, positive = down). */
+  nod?: number;
+  /** Optional standstill left-foot touch-down blend 0..1. */
+  footDown?: number;
+  /** Optional right-hand wave blend 0..1 (used by friendly NPC cyclists). */
+  waveBlend?: number;
+  /** Optional left-hand bell reach blend 0..1. */
+  bellBlend?: number;
+  /** Body sway multiplier (default 1.0). */
+  swing?: number;
+}
+
+/** Exact Montréal BIXI geometry in `bodyLeanGroup` space (+X right, +Y up, -Z forward). */
+export const BIXI_CYCLE_GEOM = {
+  bb: [0, 0.335, 0.14] as const,
+  crankRadius: 0.145,
+  pedalX: 0.145,
+  pedalTopOffset: 0.012,
+  steerPivotZ: -0.44,
+  /** Grip center inside `frontAssembly` (before steering rotation). */
+  gripLocalX: 0.295,
+  gripLocalY: 1.104,
+  gripLocalZ: 0.175,
+  /** Seated hip-joint midpoint target in bike space (buttocks rest flush on y=1.03 saddle). */
+  hipSeatY: 1.118,
+  hipSeatZ: 0.375,
+  /** Pavement level in bike local space (tire bottom = 0.335 - 0.371 = -0.036). */
+  groundLocalY: -0.032,
+} as const;
+
+// ----------------------------------------------------------------------------
+// Zero-allocation 3x3 & 3-vector scratch buffers for pose solver
+// ----------------------------------------------------------------------------
+
+const PI = Math.PI;
+const ZERO3: readonly [number, number, number] = [0, 0, 0];
+const X_AXIS: readonly [number, number, number] = [1, 0, 0];
+
+const makeMat3 = () => new Float64Array(9);
+const R_MATS = Array.from({ length: MH_NB }, makeMat3);
+const P_VECS = Array.from({ length: MH_NB }, () => new Float64Array(3));
+const mT1 = makeMat3();
+const mT2 = makeMat3();
+const mT3 = makeMat3();
+const mF1 = makeMat3();
+const mF2 = makeMat3();
+const mK1 = makeMat3();
+const mK2 = makeMat3();
+const mK3 = makeMat3();
+const vA3 = new Float64Array(3);
+const vB3 = new Float64Array(3);
+const vC3 = new Float64Array(3);
+const vD3 = new Float64Array(3);
+const vTmp1 = new Float64Array(3);
+const vTmp2 = new Float64Array(3);
+const vT3 = new Float64Array(3);
+const vPalm = new Float64Array(3);
+const vHip = new Float64Array(3);
+const vGrip = new Float64Array(3);
+const vWrist = new Float64Array(3);
+const vToe = new Float64Array(3);
+const vWave = new Float64Array(3);
+
+function clamp(v: number, a: number, b: number): number {
+  return v < a ? a : v > b ? b : v;
+}
+
+function mix(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function hash2(a: number, b: number): number {
+  const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+function mul3(a: Float64Array, b: Float64Array, o: Float64Array): Float64Array {
+  for (let i = 0; i < 9; i += 3) {
+    const x = a[i];
+    const y = a[i + 1];
+    const z = a[i + 2];
+    o[i] = x * b[0] + y * b[3] + z * b[6];
+    o[i + 1] = x * b[1] + y * b[4] + z * b[7];
+    o[i + 2] = x * b[2] + y * b[5] + z * b[8];
+  }
+  return o;
+}
+
+function copyMat3(dst: Float64Array, src: Float64Array): void {
+  for (let i = 0; i < 9; i++) dst[i] = src[i];
+}
+
+/** Pitch X (+ leans back, - leans forward toward -Z), yaw Y (+ turns left), roll Z. */
+function euler3(x: number, y: number, z: number, o: Float64Array): Float64Array {
+  const cx = Math.cos(x);
+  const sx = Math.sin(x);
+  const cy = Math.cos(y);
+  const sy = Math.sin(y);
+  const cz = Math.cos(z);
+  const sz = Math.sin(z);
+  o[0] = cy * cz + sy * sx * sz;
+  o[1] = -cy * sz + sy * sx * cz;
+  o[2] = sy * cx;
+  o[3] = cx * sz;
+  o[4] = cx * cz;
+  o[5] = -sx;
+  o[6] = -sy * cz + cy * sx * sz;
+  o[7] = sy * sz + cy * sx * cz;
+  o[8] = cy * cx;
+  return o;
+}
+
+function norm3(v: Float64Array): Float64Array {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  v[0] /= l;
+  v[1] /= l;
+  v[2] /= l;
+  return v;
+}
+
+function buildFrame(d: ArrayLike<number>, n: ArrayLike<number>, o: Float64Array): Float64Array {
+  let x = d[0];
+  let y = d[1];
+  let z = d[2];
+  let k = 1 / (Math.hypot(x, y, z) || 1);
+  x *= k;
+  y *= k;
+  z *= k;
+  const q = n[0] * x + n[1] * y + n[2] * z;
+  let u = n[0] - x * q;
+  let v = n[1] - y * q;
+  let w = n[2] - z * q;
+  k = 1 / (Math.hypot(u, v, w) || 1);
+  u *= k;
+  v *= k;
+  w *= k;
+  o[0] = x;
+  o[1] = y;
+  o[2] = z;
+  o[3] = u;
+  o[4] = v;
+  o[5] = w;
+  o[6] = y * w - z * v;
+  o[7] = z * u - x * w;
+  o[8] = x * v - y * u;
+  return o;
+}
+
+function turnTo(
+  a: ArrayLike<number>,
+  n: ArrayLike<number>,
+  b: ArrayLike<number>,
+  m: ArrayLike<number>,
+  o: Float64Array,
+): Float64Array {
+  buildFrame(a, n, mF1);
+  buildFrame(b, m, mF2);
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      o[i * 3 + j] = mF2[i] * mF1[j] + mF2[3 + i] * mF1[3 + j] + mF2[6 + i] * mF1[6 + j];
+    }
+  }
+  return o;
+}
+
+function childPos(r: number, c: number, J: number[][]): void {
+  const p = P_VECS[r];
+  const m = R_MATS[r];
+  const q = P_VECS[c];
+  const a = J[c];
+  const b = J[r];
+  const x = a[0] - b[0];
+  const y = a[1] - b[1];
+  const z = a[2] - b[2];
+  q[0] = p[0] + m[0] * x + m[1] * y + m[2] * z;
+  q[1] = p[1] + m[3] * x + m[4] * y + m[5] * z;
+  q[2] = p[2] + m[6] * x + m[7] * y + m[8] * z;
+}
+
+function jointPos(r: number, c: number, a: number[], b: number[]): void {
+  const p = P_VECS[r];
+  const m = R_MATS[r];
+  const q = P_VECS[c];
+  const x = a[0] - b[0];
+  const y = a[1] - b[1];
+  const z = a[2] - b[2];
+  q[0] = p[0] + m[0] * x + m[1] * y + m[2] * z;
+  q[1] = p[1] + m[3] * x + m[4] * y + m[5] * z;
+  q[2] = p[2] + m[6] * x + m[7] * y + m[8] * z;
+}
+
+function distJ(J: number[][], a: number, b: number): number {
+  return Math.hypot(J[a][0] - J[b][0], J[a][1] - J[b][1], J[a][2] - J[b][2]);
+}
+
+function dirJ(J: number[][], a: number, b: number, o: Float64Array): Float64Array {
+  o[0] = J[b][0] - J[a][0];
+  o[1] = J[b][1] - J[a][1];
+  o[2] = J[b][2] - J[a][2];
+  return norm3(o);
+}
+
+function spinAxis(u: number[], a: number, o: Float64Array): void {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  const t = 1 - c;
+  const x = u[0];
+  const y = u[1];
+  const z = u[2];
+  o[0] = t * x * x + c;
+  o[1] = t * x * y - s * z;
+  o[2] = t * x * z + s * y;
+  o[3] = t * x * y + s * z;
+  o[4] = t * y * y + c;
+  o[5] = t * y * z - s * x;
+  o[6] = t * x * z - s * y;
+  o[7] = t * y * z + s * x;
+  o[8] = t * z * z + c;
+}
+
+function reachIK(i: number, T: Float64Array, L1: number, L2: number, pole: Float64Array): void {
+  const p = P_VECS[i];
+  let x = T[0] - p[0];
+  let y = T[1] - p[1];
+  let z = T[2] - p[2];
+  let d = Math.hypot(x, y, z) || 1e-6;
+  const maxD = (L1 + L2) * 0.9992;
+  const minD = Math.abs(L1 - L2) + 0.01;
+  if (d > maxD) {
+    const s = maxD / d;
+    x *= s;
+    y *= s;
+    z *= s;
+    d = maxD;
+  } else if (d < minD) {
+    const s = minD / d;
+    x *= s;
+    y *= s;
+    z *= s;
+    d = minD;
+  }
+  const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+  const ux = x / d;
+  const uy = y / d;
+  const uz = z / d;
+  const q = pole[0] * ux + pole[1] * uy + pole[2] * uz;
+  let vx = pole[0] - ux * q;
+  let vy = pole[1] - uy * q;
+  let vz = pole[2] - uz * q;
+  const k = 1 / (Math.hypot(vx, vy, vz) || 1);
+  vx *= k;
+  vy *= k;
+  vz *= k;
+  vC3[0] = ux * a + vx * h;
+  vC3[1] = uy * a + vy * h;
+  vC3[2] = uz * a + vz * h;
+  vD3[0] = x - vC3[0];
+  vD3[1] = y - vC3[1];
+  vD3[2] = z - vC3[2];
+}
+
+function limbLeg(J: number[][], a: number, b: number, d: Float64Array, o: Float64Array): void {
+  dirJ(J, a, b, vTmp1);
+  turnTo(vTmp1, X_AXIS, d, X_AXIS, o);
+}
+
+function limbArm(
+  J: number[][],
+  a: number,
+  b: number,
+  d: Float64Array,
+  C: Float64Array,
+  o: Float64Array,
+): void {
+  dirJ(J, a, b, vTmp1);
+  const x = C[0] * vTmp1[0] + C[1] * vTmp1[1] + C[2] * vTmp1[2];
+  const y = C[3] * vTmp1[0] + C[4] * vTmp1[1] + C[5] * vTmp1[2];
+  const z = C[6] * vTmp1[0] + C[7] * vTmp1[1] + C[8] * vTmp1[2];
+  const k = 1 / (Math.hypot(d[0], d[1], d[2]) || 1);
+  const u = d[0] * k;
+  const v = d[1] * k;
+  const w = d[2] * k;
+  const cx = y * w - z * v;
+  const cy = z * u - x * w;
+  const cz = x * v - y * u;
+  const c = x * u + y * v + z * w;
+  const q = 1 / (1 + Math.max(-0.98, c));
+  mT3[0] = c + cx * cx * q;
+  mT3[1] = cx * cy * q - cz;
+  mT3[2] = cx * cz * q + cy;
+  mT3[3] = cy * cx * q + cz;
+  mT3[4] = c + cy * cy * q;
+  mT3[5] = cy * cz * q - cx;
+  mT3[6] = cz * cx * q - cy;
+  mT3[7] = cz * cy * q + cx;
+  mT3[8] = c + cz * cz * q;
+  mul3(mT3, C, o);
+}
+
+function blendMat3(a: Float64Array, b: Float64Array, t: number, o: Float64Array): Float64Array {
+  for (let i = 0; i < 3; i++) {
+    vTmp1[i] = mix(a[i * 3], b[i * 3], t);
+    vTmp2[i] = mix(a[i * 3 + 1], b[i * 3 + 1], t);
+  }
+  norm3(vTmp1);
+  const q = vTmp1[0] * vTmp2[0] + vTmp1[1] * vTmp2[1] + vTmp1[2] * vTmp2[2];
+  for (let i = 0; i < 3; i++) vTmp2[i] -= vTmp1[i] * q;
+  norm3(vTmp2);
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3;
+    const k = (i + 2) % 3;
+    o[i * 3] = vTmp1[i];
+    o[i * 3 + 1] = vTmp2[i];
+    o[i * 3 + 2] = vTmp1[j] * vTmp2[k] - vTmp1[k] * vTmp2[j];
+  }
+  return o;
+}
+
+/**
+ * Solves all 30 MakeHuman bones for an adult cyclist seated on a Montréal BIXI bike.
+ * Adapted from `boris-bikes/src/people/pose.js` `cycle()` (MIT) with exact BIXI
+ * saddle, bottom-bracket crank, swept cruiser grip coordinates, and zero allocations.
+ *
+ * Output `out` receives 30 * 12 floats (3x4 row-major skinning matrices in unscaled
+ * body space; the enclosing mesh applies uniform `scale` via model/instance matrix).
+ * Optionally writes bone 3 (`chest`) 4x4 matrix (scaled into bike space) into `outChestMat`.
+ */
+export function solveBixiCyclePose(
+  body: Pick<MakeHumanBodyAsset, 'H' | 'J' | 'fing' | 'eyes'>,
+  s: BixiCyclePoseInput,
+  out: Float32Array,
+  outChestMat?: THREE.Matrix4,
+): void {
+  const J = body.J;
+  const k0 = 1 / s.scale;
+  const Hk = body.H / 1.75;
+  const t = s.timeSec;
+  const sd = s.seed;
+  const foot = clamp(s.footDown ?? 0, 0, 1);
+  const ef = clamp(s.effort, 0, 1) * (1 - foot);
+  const sw = (s.swing ?? 1) * (1 - foot * 0.85);
+  const cRot = s.crankRot;
+  const st = s.steerAngle;
+  const cosS = Math.cos(st);
+  const sinS = Math.sin(st);
+
+  const Lt = distJ(J, 14, 15);
+  const Ls = distJ(J, 15, 16);
+  const La = distJ(J, 7, 8);
+  const Lf = distJ(J, 8, 9);
+
+  // Subtle pelvis rock synced to crank stroke (left pedal down => slight right hip drop)
+  const rock = Math.sin(cRot) * 0.032 * (0.35 + ef * 0.65) * sw;
+  const late = Math.sin(cRot - 0.55) * 0.026 * sw;
+  const breathe = Math.sin(t * 1.7 + sd * 9) * 0.008;
+
+  // Hip-joint midpoint in unscaled body space: sits squarely on BIXI saddle,
+  // perching gently forward on the saddle when touching left toe down at a red light.
+  vHip[0] = (Math.sin(cRot) * 0.006 * sw - foot * 0.018) * k0;
+  vHip[1] =
+    (mix(BIXI_CYCLE_GEOM.hipSeatY, BIXI_CYCLE_GEOM.hipSeatY - 0.026, foot) +
+      Math.cos(cRot * 2 - 0.6) * 0.003 * sw) *
+    k0;
+  vHip[2] = mix(BIXI_CYCLE_GEOM.hipSeatZ, BIXI_CYCLE_GEOM.hipSeatZ - 0.022, foot) * k0;
+
+  const ly = clamp((s.lookYaw ?? st * 0.62) + Math.sin(t * 0.45 + sd * 3) * 0.035, -1.2, 1.2);
+  const np = (s.nod ?? 0) + Math.sin(t * 0.7 + sd * 5) * 0.014;
+
+  // Helper: compute swept BIXI grip target (and matching wrist target) in unscaled body space
+  const computeGripAndWrist = (m: -1 | 1): void => {
+    const gx = m * BIXI_CYCLE_GEOM.gripLocalX;
+    const gz = BIXI_CYCLE_GEOM.gripLocalZ;
+    // Matches Three.js frontAssembly.rotation.y = steerAngle (origin at z = -0.44)
+    const rotX = gx * cosS + gz * sinS;
+    const rotZ = -gx * sinS + gz * cosS;
+    vGrip[0] = rotX * k0;
+    vGrip[1] = BIXI_CYCLE_GEOM.gripLocalY * k0;
+    vGrip[2] = (BIXI_CYCLE_GEOM.steerPivotZ + rotZ) * k0;
+
+    // Wrist sits slightly inward, above, and behind the 45°-swept rubber grip center
+    // so the palm cups the middle of the rubber grip and curled fingers wrap underneath cleanly.
+    vWrist[0] = vGrip[0] - m * 0.012 * Hk;
+    vWrist[1] = vGrip[1] + 0.028 * Hk;
+    vWrist[2] = vGrip[2] + 0.055 * Hk;
+  };
+
+  // Spine builder parameterized by forward torso lean angle (radians)
+  const hipOffY = (J[14][1] + J[18][1]) * 0.5 - J[0][1];
+  const hipOffZ = (J[14][2] + J[18][2]) * 0.5 - J[0][2];
+
+  const solveSpine = (lean: number): void => {
+    euler3(-lean * 0.5 + foot * 0.08, rock * 0.55 + st * 0.08, rock * 0.65 - foot * 0.05, R_MATS[0]);
+    const m = R_MATS[0];
+    P_VECS[0][0] = vHip[0] - (m[1] * hipOffY + m[2] * hipOffZ);
+    P_VECS[0][1] = vHip[1] - (m[4] * hipOffY + m[5] * hipOffZ);
+    P_VECS[0][2] = vHip[2] - (m[7] * hipOffY + m[8] * hipOffZ);
+
+    euler3(-lean * 0.78 + breathe, rock * 0.2 + st * 0.06, rock * 0.18, R_MATS[1]);
+    childPos(0, 1, J);
+
+    euler3(-lean * 0.96, -rock * 0.2 + st * 0.1, -rock * 0.28, R_MATS[2]);
+    childPos(1, 2, J);
+
+    euler3(
+      -lean * 1.05 - breathe,
+      -rock * 0.45 + st * 0.16 - late * 0.5 + ly * 0.1,
+      -rock * 0.45 - late * 0.6 + foot * 0.04,
+      R_MATS[3],
+    );
+    childPos(2, 3, J);
+
+    for (let k = 0; k < 2; k++) {
+      const a = k === 0 ? 6 : 10;
+      const sg = k === 0 ? 1 : -1;
+      euler3(0, sg * -0.05, sg * -0.03, mT1);
+      mul3(R_MATS[3], mT1, R_MATS[a]);
+      childPos(3, a, J);
+      childPos(a, a + 1, J);
+    }
+  };
+
+  // Binary search torso lean so both hands reach the BIXI grips with natural ~20° elbow bend
+  const wantReach = (La + Lf) * 0.935;
+  let lo = 0.14;
+  let hi = 0.92;
+  for (let iter = 0; iter < 16; iter++) {
+    const mid = (lo + hi) * 0.5;
+    solveSpine(mid);
+    let avgDist = 0;
+    for (let k = 0; k < 2; k++) {
+      const m: -1 | 1 = k === 0 ? -1 : 1;
+      const armIdx = k === 0 ? 7 : 11;
+      computeGripAndWrist(m);
+      const pa = P_VECS[armIdx];
+      avgDist += Math.hypot(pa[0] - vWrist[0], pa[1] - vWrist[1], pa[2] - vWrist[2]) * 0.5;
+    }
+    if (avgDist > wantReach) lo = mid;
+    else hi = mid;
+  }
+  const lean = Math.max(0.18, (lo + hi) * 0.5);
+  solveSpine(lean);
+
+  // Neck & head: stays level looking ahead and turns naturally into corners
+  euler3(-lean * 0.52 - np * 0.4, ly * 0.42, 0, R_MATS[4]);
+  childPos(3, 4, J);
+  euler3(
+    -np - 0.03,
+    ly,
+    Math.sin(t * 0.43 + sd) * 0.018 - rock * 0.25 + late * 0.4 - ly * 0.1,
+    R_MATS[5],
+  );
+  childPos(4, 5, J);
+
+  // Legs: exact 2-bone IK locking ball of each sneaker flush onto spinning BIXI pedals
+  for (let k = 0; k < 2; k++) {
+    const m: -1 | 1 = k === 0 ? -1 : 1;
+    const i = k === 0 ? 14 : 18;
+    childPos(0, i, J);
+
+    // Exact pedal surface in bike space matching `crankAssembly.rotation.x = cRot`:
+    // crank arm local (m * 0.145, m * 0.145, 0) rotated around +X by cRot
+    const y0 = m * BIXI_CYCLE_GEOM.crankRadius;
+    const pedalY = BIXI_CYCLE_GEOM.bb[1] + y0 * Math.cos(cRot) + BIXI_CYCLE_GEOM.pedalTopOffset;
+    const pedalZ = BIXI_CYCLE_GEOM.bb[2] + y0 * Math.sin(cRot);
+
+    // Realistic ankling: heel dips slightly in forward power stroke, lifts through bottom/back
+    const phaseAngle = cRot + (m > 0 ? 0 : PI);
+    let heelUp = 0.14 + 0.18 * Math.cos(phaseAngle + 0.4) * (0.4 + 0.6 * ef);
+    let footYaw = -m * 0.05;
+
+    vToe[0] = m * BIXI_CYCLE_GEOM.pedalX * k0;
+    vToe[1] = pedalY * k0 + J[i + 3][1];
+    vToe[2] = (pedalZ - 0.01) * k0;
+
+    // Optional left-foot pavement touch-down at standstill (perched on saddle nose, left toe/ball planted)
+    if (k === 0 && foot > 0.001) {
+      const liftArc = Math.sin(foot * PI) * 0.045;
+      const groundToeX = -0.215 * k0;
+      const groundToeY = (BIXI_CYCLE_GEOM.groundLocalY + liftArc) * k0 + J[i + 3][1];
+      const groundToeZ = 0.17 * k0;
+      vToe[0] = mix(vToe[0], groundToeX, foot);
+      vToe[1] = mix(vToe[1], groundToeY, foot);
+      vToe[2] = mix(vToe[2], groundToeZ, foot);
+      heelUp = mix(heelUp, 0.22, foot);
+      footYaw = mix(footYaw, 0.12, foot);
+    }
+
+    euler3(-heelUp, footYaw, 0, R_MATS[i + 2]);
+    const q = R_MATS[i + 2];
+    const ax = J[i + 2][0] - J[i + 3][0];
+    const ay = J[i + 2][1] - J[i + 3][1];
+    const az = J[i + 2][2] - J[i + 3][2];
+    vA3[0] = vToe[0] + q[0] * ax + q[1] * ay + q[2] * az;
+    vA3[1] = vToe[1] + q[3] * ax + q[4] * ay + q[5] * az;
+    vA3[2] = vToe[2] + q[6] * ax + q[7] * ay + q[8] * az;
+
+    // Knee pole slightly outward and straight ahead (-Z)
+    vB3[0] = m * (0.14 + (k === 0 ? foot * 0.12 : 0));
+    vB3[1] = 0.1;
+    vB3[2] = -1;
+    reachIK(i, vA3, Lt, Ls, vB3);
+    limbLeg(J, i, i + 1, vC3, R_MATS[i]);
+    childPos(i, i + 1, J);
+    limbLeg(J, i + 1, i + 2, vD3, R_MATS[i + 1]);
+    childPos(i + 1, i + 2, J);
+    childPos(i + 2, i + 3, J);
+    euler3(-heelUp * 0.5, footYaw, 0, R_MATS[i + 3]);
+  }
+
+  // Arms: 2-bone IK gripping steered rubber handles, plus optional wave (right) or bell flick (left)
+  const wave = clamp(s.waveBlend ?? 0, 0, 1);
+  const bell = clamp(s.bellBlend ?? 0, 0, 1);
+
+  for (let k = 0; k < 2; k++) {
+    const m: -1 | 1 = k === 0 ? -1 : 1;
+    const a = k === 0 ? 7 : 11;
+    const f = a + 1;
+    const h = a + 2;
+    computeGripAndWrist(m);
+
+    // Left hand shifts subtly inward toward the left rotary bell when ringing
+    if (k === 0 && bell > 0.01) {
+      vWrist[0] += bell * 0.048 * k0;
+      vWrist[1] += bell * 0.012 * k0;
+      vWrist[2] -= bell * 0.018 * k0;
+    }
+
+    // Standard handlebar grip IK
+    vA3[0] = vWrist[0];
+    vA3[1] = vWrist[1];
+    vA3[2] = vWrist[2];
+    vB3[0] = m * 0.72;
+    vB3[1] = -1;
+    vB3[2] = 0.42;
+    reachIK(a, vA3, La, Lf, vB3);
+    limbArm(J, a, f, vC3, R_MATS[3], R_MATS[a]);
+    childPos(a, f, J);
+
+    dirJ(J, f, h, vT3);
+    vPalm[0] = -m;
+    vPalm[1] = 0;
+    vPalm[2] = 0;
+    // Palm faces downward and slightly inward onto the swept grip
+    vB3[0] = -m * 0.24;
+    vB3[1] = -1;
+    vB3[2] = -0.22;
+    const dx = vD3[0];
+    const dy = vD3[1];
+    const dz = vD3[2];
+    turnTo(vT3, vPalm, vD3, vB3, mT1);
+    limbArm(J, f, h, vD3, R_MATS[a], mT2);
+    blendMat3(mT2, mT1, 0.62, R_MATS[f]);
+    childPos(f, h, J);
+
+    const flen = Math.hypot(dx, dy, dz) || 1;
+    // Fingers align over the 45°-swept bar toward grip front-outer
+    vD3[0] = (vGrip[0] - vWrist[0]) * 3.8 + (dx / flen) * 0.25;
+    vD3[1] = -0.35 + (dy / flen) * 0.25;
+    vD3[2] = -0.9 + (dz / flen) * 0.25;
+    turnTo(vT3, vPalm, vD3, vB3, R_MATS[h]);
+
+    // Optional right-hand friendly wave blend (for NPC cyclists hearing the bell)
+    if (k === 1 && wave > 0.01) {
+      copyMat3(mK1, R_MATS[a]);
+      copyMat3(mK2, R_MATS[f]);
+      copyMat3(mK3, R_MATS[h]);
+      const wag = Math.sin(t * 9.5 + sd * 3) * 0.09;
+      vWave[0] = P_VECS[a][0] + (0.24 + wag) * Hk;
+      vWave[1] = P_VECS[a][1] + 0.34 * Hk;
+      vWave[2] = P_VECS[a][2] - 0.16 * Hk;
+      vB3[0] = 0.9;
+      vB3[1] = -0.4;
+      vB3[2] = 0.2;
+      reachIK(a, vWave, La, Lf, vB3);
+      limbArm(J, a, f, vC3, R_MATS[3], R_MATS[a]);
+      childPos(a, f, J);
+      vB3[0] = 0.1;
+      vB3[1] = 0.0;
+      vB3[2] = -1.0;
+      turnTo(vT3, vPalm, vD3, vB3, R_MATS[f]);
+      childPos(f, h, J);
+      vD3[0] = wag * 2.5;
+      vD3[1] = 1.0;
+      vD3[2] = -0.1;
+      turnTo(vT3, vPalm, vD3, vB3, R_MATS[h]);
+
+      if (wave < 0.99) {
+        blendMat3(mK1, R_MATS[a], wave, R_MATS[a]);
+        blendMat3(mK2, R_MATS[f], wave, R_MATS[f]);
+        blendMat3(mK3, R_MATS[h], wave, R_MATS[h]);
+        childPos(a, f, J);
+        childPos(f, h, J);
+      }
+    }
+  }
+
+  // Hand anchors (22..23) & fingers curled cleanly around the rubber grips (24..27)
+  for (let k = 0; k < 2; k++) {
+    const h = k === 0 ? 9 : 13;
+    const a = 24 + k * 2;
+    const F = body.fing?.[k];
+    copyMat3(R_MATS[22 + k], R_MATS[k === 0 ? 13 : 9]);
+    P_VECS[22 + k].set(P_VECS[k === 0 ? 13 : 9]);
+    if (!F) {
+      copyMat3(R_MATS[a], R_MATS[h]);
+      copyMat3(R_MATS[a + 1], R_MATS[h]);
+      P_VECS[a].set(P_VECS[h]);
+      P_VECS[a + 1].set(P_VECS[h]);
+      continue;
+    }
+    const openHand = k === 1 ? wave : 0;
+    const curl1 = mix(0.92, -0.1, openHand);
+    const curl2 = mix(1.22, -0.05, openHand);
+    spinAxis(F[2], curl1, mT1);
+    mul3(R_MATS[h], mT1, R_MATS[a]);
+    jointPos(h, a, F[0], J[h]);
+    spinAxis(F[2], curl2, mT1);
+    mul3(R_MATS[a], mT1, R_MATS[a + 1]);
+    jointPos(a, a + 1, F[1], F[0]);
+  }
+
+  // Eyes (28..29) glancing slightly into corners
+  const eyeYaw = clamp(st * 0.25, -0.35, 0.35);
+  for (let k = 0; k < 2; k++) {
+    const e = 28 + k;
+    const c = body.eyes?.[k];
+    if (!c) {
+      copyMat3(R_MATS[e], R_MATS[5]);
+      P_VECS[e].set(P_VECS[5]);
+      continue;
+    }
+    euler3(0, eyeYaw, 0, mT1);
+    mul3(R_MATS[5], mT1, R_MATS[e]);
+    jointPos(5, e, c, J[5]);
+  }
+
+  // Pack 30 skinning bone matrices (3x4 row-major) into `out`
+  for (let i = 0; i < MH_NB; i++) {
+    const m = R_MATS[i];
+    const p = P_VECS[i];
+    const j =
+      i < 22
+        ? J[i]
+        : i > 27
+          ? body.eyes?.[i - 28] ?? J[5]
+          : i > 23 && body.fing
+            ? body.fing[i > 25 ? 1 : 0][i & 1]
+            : i > 23
+              ? J[i > 25 ? 13 : 9]
+              : ZERO3;
+    const o = i * 12;
+    for (let r = 0; r < 3; r++) {
+      const rx = m[r * 3];
+      const ry = m[r * 3 + 1];
+      const rz = m[r * 3 + 2];
+      out[o + r * 4] = rx;
+      out[o + r * 4 + 1] = ry;
+      out[o + r * 4 + 2] = rz;
+      out[o + r * 4 + 3] = p[r] - (rx * j[0] + ry * j[1] + rz * j[2]);
+    }
+  }
+
+  // Optional: export bone 3 (chest) scaled transform into bike space for rigid back props (guitar!)
+  if (outChestMat) {
+    const o = 3 * 12;
+    const sc = s.scale;
+    outChestMat.set(
+      out[o] * sc,
+      out[o + 1] * sc,
+      out[o + 2] * sc,
+      out[o + 3] * sc,
+      out[o + 4] * sc,
+      out[o + 5] * sc,
+      out[o + 6] * sc,
+      out[o + 7] * sc,
+      out[o + 8] * sc,
+      out[o + 9] * sc,
+      out[o + 10] * sc,
+      out[o + 11] * sc,
+      0,
+      0,
+      0,
+      1,
+    );
+  }
+}
+
+// ----------------------------------------------------------------------------
+// MakeHuman Asset Decoder & Shared GPU-Skinned PBR Material
+// ----------------------------------------------------------------------------
+
+function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function decodeWebpPixels(
+  b64: string,
+  width: number,
+  height: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const blob = new Blob([fromBase64(b64)], { type: 'image/webp' });
+  const bm = await createImageBitmap(blob, {
+    colorSpaceConversion: 'none',
+    premultiplyAlpha: 'none',
+  });
+  try {
+    let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const c = new OffscreenCanvas(width, height);
+      ctx = c.getContext('2d', { willReadFrequently: true });
+    } else {
+      const c = document.createElement('canvas');
+      c.width = width;
+      c.height = height;
+      ctx = c.getContext('2d', { willReadFrequently: true });
+    }
+    if (!ctx) throw new Error('2D canvas context unavailable');
+    ctx.drawImage(bm, 0, 0, width, height);
+    const img = ctx.getImageData(0, 0, width, height);
+    return new Uint8Array(img.data.slice().buffer);
+  } finally {
+    bm.close();
+  }
+}
+
+function packAuxAtlas(stacked: Uint8Array, atlasSize: number): Uint8Array<ArrayBuffer> {
+  const n = atlasSize * atlasSize * 4;
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = stacked[(i & 3) * n + (i & ~3)];
+  }
+  return out;
+}
+
+/** Procedural 128x128 woven-cloth yarn & skin-grain tile (ported from boris-bikes/src/people/crowd.js, MIT). */
+export function createMakeHumanWeaveTexture(): THREE.DataTexture {
+  const n = 128;
+  const d = new Uint8Array(n * n * 4);
+  const rnd = (x: number, y: number, s: number) =>
+    hash2((((x % n) + n) % n) * 131 + s, ((y % n) + n) % n);
+  const soft = (x: number, y: number, c: number, s: number) => {
+    const m = n / c;
+    const u = x / c;
+    const v = y / c;
+    const i = Math.floor(u);
+    const j = Math.floor(v);
+    const a = u - i;
+    const b = v - j;
+    const f = a * a * (3 - 2 * a);
+    const g = b * b * (3 - 2 * b);
+    const h = (p: number, q: number) => hash2((p % m) * 57 + s, q % m);
+    return (
+      (h(i, j) * (1 - f) + h(i + 1, j) * f) * (1 - g) +
+      (h(i, j + 1) * (1 - f) + h(i + 1, j + 1) * f) * g
+    );
+  };
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const o = (y * n + x) * 4;
+      const twill = ((x + y) & 3) < 2 ? 1 : 0;
+      const yarn = soft(x, y, 4, 3) * 0.5 + rnd(x >> 1, y, 5) * 0.5;
+      d[o] = 255 * (0.3 * twill + 0.5 * yarn + 0.2 * rnd(x, y, 9));
+      d[o + 1] = 255 * (0.55 * soft(x, y, 2, 11) + 0.45 * rnd(x, y, 13));
+      d[o + 2] = 255 * (0.6 * soft(x, y, 32, 17) + 0.4 * soft(x, y, 8, 19));
+      d[o + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(d, n, n, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Loads & decodes a boris-baked MakeHuman JSON (`T = 512 | 1024`) into a GPU-skinnable BufferGeometry + atlases. */
+export async function loadMakeHumanBodyAsset(
+  url: string,
+  opts?: { lodLevel?: 0 | 1 },
+): Promise<MakeHumanBodyAsset | null> {
+  if (typeof window === 'undefined' || typeof createImageBitmap === 'undefined') return null;
+  await MeshoptDecoder.ready;
+  const resp = await fetch(url);
+  if (!resp.ok) return null;
+  const j = (await resp.json()) as MakeHumanBodyJson;
+
+  const totalIdx = j.idx[0] + j.idx[1] + j.idx[2];
+  const vertBytes = new Uint8Array(j.n * 24);
+  const idxBytes = new Uint8Array(totalIdx * 4);
+  MeshoptDecoder.decodeGltfBuffer(vertBytes, j.n, 24, fromBase64(j.v), 'ATTRIBUTES');
+  MeshoptDecoder.decodeGltfBuffer(idxBytes, totalIdx, 4, fromBase64(j.i), 'TRIANGLES');
+
+  const atlasSize =
+    typeof j.T === 'number' && Number.isFinite(j.T) && j.T > 0 ? Math.round(j.T) : 512;
+  const [albedoRaw, auxStacked] = await Promise.all([
+    decodeWebpPixels(j.a, atlasSize, atlasSize),
+    decodeWebpPixels(j.x, atlasSize, atlasSize * 4),
+  ]);
+  const auxRaw = packAuxAtlas(auxStacked, atlasSize);
+
+  const pos = new Float32Array(j.n * 3);
+  const norm = new Int8Array(j.n * 3);
+  const slot = new Float32Array(j.n);
+  const uv = new Uint16Array(j.n * 2);
+  const weights = new Uint8Array(j.n * 4);
+  const bones = new Uint8Array(j.n * 4);
+  const dv = new DataView(vertBytes.buffer, vertBytes.byteOffset, vertBytes.byteLength);
+  const posScale = j.span / 65535;
+
+  for (let i = 0; i < j.n; i++) {
+    const o = i * 24;
+    pos[i * 3] = j.lo[0] + dv.getUint16(o, true) * posScale;
+    pos[i * 3 + 1] = j.lo[1] + dv.getUint16(o + 2, true) * posScale;
+    pos[i * 3 + 2] = j.lo[2] + dv.getUint16(o + 4, true) * posScale;
+
+    slot[i] = vertBytes[o + 6];
+    uv[i * 2] = dv.getUint16(o + 8, true);
+    uv[i * 2 + 1] = dv.getUint16(o + 10, true);
+
+    norm[i * 3] = dv.getInt8(o + 12);
+    norm[i * 3 + 1] = dv.getInt8(o + 13);
+    norm[i * 3 + 2] = dv.getInt8(o + 14);
+
+    for (let k = 0; k < 4; k++) {
+      weights[i * 4 + k] = vertBytes[o + 16 + k];
+      bones[i * 4 + k] = vertBytes[o + 20 + k];
+    }
+  }
+
+  const fullIdx = new Uint32Array(idxBytes.buffer, idxBytes.byteOffset, totalIdx);
+  const useLod1 = opts?.lodLevel === 1 && j.idx[1] > 0;
+  const chosenIdx = useLod1
+    ? fullIdx.slice(j.idx[0], j.idx[0] + j.idx[1])
+    : fullIdx.slice(0, j.idx[0]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3, true));
+  geo.setAttribute('aSlot', new THREE.BufferAttribute(slot, 1));
+  geo.setAttribute('aUv', new THREE.BufferAttribute(uv, 2, true));
+  geo.setAttribute('aW', new THREE.BufferAttribute(weights, 4, true));
+  geo.setAttribute('aB', new THREE.BufferAttribute(bones, 4, false));
+  geo.setIndex(new THREE.BufferAttribute(chosenIdx, 1));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.0, 0.15), 2.5);
+  geo.boundingBox = new THREE.Box3(new THREE.Vector3(-1.2, -0.2, -1.2), new THREE.Vector3(1.2, 2.2, 1.2));
+
+  const albedoTex = new THREE.DataTexture(albedoRaw, atlasSize, atlasSize, THREE.RGBAFormat);
+  albedoTex.colorSpace = THREE.SRGBColorSpace;
+  albedoTex.minFilter = THREE.LinearMipmapLinearFilter;
+  albedoTex.magFilter = THREE.LinearFilter;
+  albedoTex.generateMipmaps = true;
+  albedoTex.anisotropy = 8;
+  albedoTex.flipY = false;
+  albedoTex.needsUpdate = true;
+
+  const auxTex = new THREE.DataTexture(auxRaw, atlasSize, atlasSize, THREE.RGBAFormat);
+  auxTex.minFilter = THREE.LinearMipmapLinearFilter;
+  auxTex.magFilter = THREE.LinearFilter;
+  auxTex.generateMipmaps = true;
+  auxTex.anisotropy = 8;
+  auxTex.flipY = false;
+  auxTex.needsUpdate = true;
+
+  const legLen = distJ(j.J, 14, 15) + distJ(j.J, 15, 16);
+  // Fit leg length cleanly to BIXI saddle-to-pedal geometry (natural ~22° knee bend at BDC)
+  const bixiScale = clamp(0.865 / Math.max(0.55, legLen), 0.94, 1.08);
+
+  return {
+    id: j.id,
+    H: j.H,
+    J: j.J,
+    fing: j.fing ?? null,
+    eyes: j.eyes ?? null,
+    legLen,
+    bixiScale,
+    geometry: geo,
+    albedoTex,
+    auxTex,
+  };
+}
+
+const CAN_SOFT_LIGHT_PATCH =
+  THREE.ShaderChunk.lights_physical_pars_fragment.includes(
+    'RE_Direct_Physical( const in IncidentLight directLight',
+  ) &&
+  THREE.ShaderChunk.lights_physical_pars_fragment.includes(
+    'vec3 irradiance = dotNL * directLight.color;',
+  );
+
+const SOFT_LIGHT_PATCH = THREE.ShaderChunk.lights_physical_pars_fragment
+  .replace(
+    'RE_Direct_Physical( const in IncidentLight directLight',
+    'RE_Direct_Physical( in IncidentLight directLight',
+  )
+  .replace(
+    'vec3 irradiance = dotNL * directLight.color;',
+    `if (gSoft > 0.0) directLight.color = mix(directLight.color, vec3(dot(directLight.color, vec3(0.33, 0.52, 0.15))) * vec3(1.07, 0.99, 0.92), 0.45);
+vec3 irradiance = dotNL * directLight.color;
+if (gSoft > 0.0) {
+  float wl = dot(geometryNormal, directLight.direction);
+  vec3 wr = gSoft > 1.5 ? vec3(0.4) : vec3(0.32, 0.19, 0.15);
+  reflectedLight.directDiffuse += directLight.color * max(vec3(0.0), (wl + wr) / (1.0 + wr) - dotNL) * vec3(0.72, 0.68, 0.64) * BRDF_Lambert(material.diffuseColor);
+}`,
+  );
+
+/**
+ * Creates a GPU-skinned MeshStandardMaterial + matching MeshDepthMaterial for a MakeHuman cyclist.
+ * Applies 30-bone skinning directly inside `beginnormal_vertex` & `begin_vertex`, so Three.js's
+ * own `modelMatrix` (single rider) and `instanceMatrix` (instanced NPC cyclists) seamlessly
+ * handle full 3D hill pitch, heading yaw, corner lean, shadows, and environment reflections.
+ */
+export function createMakeHumanCyclistMaterials(params: {
+  name: string;
+  bonesTex: THREE.DataTexture;
+  albedoTex: THREE.DataTexture;
+  auxTex: THREE.DataTexture;
+  weaveTex: THREE.DataTexture;
+  instanced: boolean;
+}): { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial } {
+  const { name, bonesTex, albedoTex, auxTex, weaveTex, instanced } = params;
+  const rowDecl = instanced ? 'attribute float aRow;' : '';
+  const rowExpr = instanced ? 'int(aRow + 0.5)' : '0';
+
+  const skinHead = /* glsl */ `
+uniform sampler2D pBones;
+attribute vec4 aB;
+attribute vec4 aW;
+attribute vec2 aUv;
+attribute float aSlot;
+${rowDecl}
+varying vec2 vP;
+flat varying vec4 vTint;
+varying float vFace;
+vec4 pBt(int x, int y) { return texelFetch(pBones, ivec2(x, y), 0); }
+`;
+
+  const skinCompute = /* glsl */ `
+int pRowIdx = ${rowExpr};
+vec4 pR0 = vec4(0.0);
+vec4 pR1 = vec4(0.0);
+vec4 pR2 = vec4(0.0);
+for (int pBi = 0; pBi < 4; pBi++) {
+  float pBw = aW[pBi];
+  if (pBw > 0.0) {
+    int pBk = int(aB[pBi] + 0.5) * 3;
+    pR0 += pBt(pBk, pRowIdx) * pBw;
+    pR1 += pBt(pBk + 1, pRowIdx) * pBw;
+    pR2 += pBt(pBk + 2, pRowIdx) * pBw;
+  }
+}
+mat4 pBoneMat = transpose(mat4(pR0, pR1, pR2, vec4(0.0, 0.0, 0.0, 1.0)));
+`;
+
+  const material = new THREE.MeshStandardMaterial({
+    side: THREE.DoubleSide,
+    roughness: 0.85,
+    metalness: 0.0,
+  });
+  material.name = name;
+  material.customProgramCacheKey = () =>
+    instanced ? 'mtl-cyclist-mh-inst-v1' : 'mtl-cyclist-mh-single-v1';
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.pBones = { value: bonesTex };
+    shader.uniforms.pCol = { value: albedoTex };
+    shader.uniforms.pAux = { value: auxTex };
+    shader.uniforms.pWeave = { value: weaveTex };
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${skinHead}`)
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+${skinCompute}
+objectNormal = mat3(pBoneMat) * objectNormal;
+float pNl = length(objectNormal);
+if (pNl > 1e-6) objectNormal /= pNl;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+transformed = (pBoneMat * vec4(transformed, 1.0)).xyz;
+vP = aUv;
+int pSl = int(clamp(floor(aSlot + 0.5), 0.0, 10.0));
+vTint = pBt(${MH_PAL_START} + pSl, pRowIdx);
+vFace = aSlot;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform sampler2D pCol;
+uniform sampler2D pAux;
+uniform sampler2D pWeave;
+float gSoft = 0.0;
+float gCloth = 0.0;
+varying vec2 vP;
+flat varying vec4 vTint;
+varying float vFace;
+vec4 pX;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `pX = texture2D(pAux, vP);
+if (pX.b < 0.5) discard;
+vec3 pT = texture2D(pCol, vP).rgb;
+diffuseColor.rgb = pT * mix(vec3(1.0), vTint.rgb, pX.a);
+{
+  float skin = step(0.5, vFace) * step(vFace, 1.5);
+  float hair = step(1.5, vFace) * step(vFace, 2.5);
+  gCloth = step(1.5, vTint.a) * pX.a;
+  gSoft = skin + 2.0 * hair;
+  vec3 w = texture2D(pWeave, vP * (skin > 0.5 ? 11.0 : 23.0)).rgb - 0.5;
+  diffuseColor.rgb *= 1.0 + gCloth * (w.r * 0.24 + w.g * 0.1 + w.b * 0.15) + skin * (w.g * 0.09 + w.b * 0.1);
+  diffuseColor.gb *= 1.0 - skin * w.b * vec2(0.1, 0.13);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.35, 0.5, 0.15))), skin * 0.14);
+}`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        'float roughnessFactor = mix(0.62, vTint.a - 2.0 * step(1.5, vTint.a), pX.a) + gSoft * 0.04;',
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `{
+  vec3 q0 = dFdx(-vViewPosition);
+  vec3 q1 = dFdy(-vViewPosition);
+  vec2 s0 = dFdx(vP);
+  vec2 s1 = dFdy(vP);
+  vec3 q1p = cross(q1, normal);
+  vec3 q0p = cross(normal, q0);
+  vec3 Tn = q1p * s0.x + q0p * s1.x;
+  vec3 Bn = q1p * s0.y + q0p * s1.y;
+  float d2 = max(dot(Tn, Tn), dot(Bn, Bn));
+  float sc = d2 > 1e-10 ? inversesqrt(d2) : 0.0;
+  vec2 nxy = pX.rg * 2.0 - 1.004;
+  float nz = sqrt(max(0.05, 1.0 - dot(nxy, nxy)));
+  vec3 perturbed = Tn * (sc * nxy.x) + Bn * (sc * nxy.y) + normal * nz;
+  if (dot(perturbed, perturbed) > 1e-8) normal = normalize(perturbed);
+}`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+{
+  float rim = 1.0 - abs(dot(normal, normalize(vViewPosition)));
+  rim *= rim * rim;
+  reflectedLight.indirectDiffuse *= 1.0 + rim * gCloth * 0.5;
+  reflectedLight.directDiffuse *= 1.0 + rim * gCloth * 0.3;
+  reflectedLight.directSpecular *= 1.0 - 0.5 * gCloth;
+  reflectedLight.indirectSpecular *= 1.0 - 0.6 * gCloth;
+  if (gSoft > 1.5) {
+    reflectedLight.directSpecular *= 0.45;
+    reflectedLight.indirectSpecular *= 0.35;
+  }
+}`,
+      );
+
+    if (CAN_SOFT_LIGHT_PATCH) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_physical_pars_fragment>',
+        SOFT_LIGHT_PATCH,
+      );
+    }
+  };
+
+  const depthHead = /* glsl */ `
+uniform sampler2D pBones;
+attribute vec4 aB;
+attribute vec4 aW;
+attribute vec2 aUv;
+${rowDecl}
+varying vec2 vP;
+vec4 pBt(int x, int y) { return texelFetch(pBones, ivec2(x, y), 0); }
+`;
+
+  const depthMaterial = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+    side: THREE.DoubleSide,
+  });
+  depthMaterial.customProgramCacheKey = () =>
+    instanced ? 'mtl-cyclist-mh-depth-inst-v1' : 'mtl-cyclist-mh-depth-single-v1';
+  depthMaterial.onBeforeCompile = (shader) => {
+    shader.uniforms.pBones = { value: bonesTex };
+    shader.uniforms.pAux = { value: auxTex };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${depthHead}`)
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+${skinCompute}
+transformed = (pBoneMat * vec4(transformed, 1.0)).xyz;
+vP = aUv;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D pAux;\nvarying vec2 vP;')
+      .replace(
+        '#include <clipping_planes_fragment>',
+        '#include <clipping_planes_fragment>\nif (texture2D(pAux, vP).b < 0.5) discard;',
+      );
+  };
+
+  return { material, depthMaterial };
+}
+
+// ============================================================================
+// First-Person Sculpted Gripping Hands (ported from boris-bikes/src/rider.js
+// & src/hero/skin.js & src/hero/wet.js, MIT License)
+// ============================================================================
+
+interface HeroGripJson {
+  v: number;
+  t: number;
+  pos: string;
+  nrm: string;
+  uv: string;
+  thin: string;
+  ix: string;
+}
+
+function createSkinPoreTile(): THREE.DataTexture {
+  const S = 256;
+  const h = new Float32Array(S * S);
+  const w = new Float32Array(S * S);
+  const out = new Uint8Array(S * S * 4);
+  const P: Array<[number, number, number]> = [];
+  const n = 30;
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      P.push([
+        ((i + 0.5 + (hash2(i + j * n, 201) - 0.5) * 0.85) / n) * S,
+        ((j + 0.5 + (hash2(i + j * n, 202) - 0.5) * 0.85) / n) * S,
+        hash2(i + j * n, 203),
+      ]);
+    }
+  }
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const ci = Math.floor((x / S) * n);
+      const cj = Math.floor((y / S) * n);
+      let a = 1e9;
+      let b = 1e9;
+      let q = 0;
+      for (let j = -1; j < 2; j++) {
+        for (let i = -1; i < 2; i++) {
+          const c = P[((cj + j + n) % n) * n + ((ci + i + n) % n)];
+          let dx = Math.abs(c[0] - x);
+          let dy = Math.abs(c[1] - y);
+          dx = Math.min(dx, S - dx);
+          dy = Math.min(dy, S - dy);
+          const d = Math.sqrt(dx * dx + dy * dy);
+          if (d < a) {
+            b = a;
+            a = d;
+            q = c[2];
+          } else if (d < b) {
+            b = d;
+          }
+        }
+      }
+      h[y * S + x] =
+        Math.min(1, (b - a) * 0.32) * (0.6 + 0.4 * q) -
+        1.1 * (q > 0.55 ? Math.exp(-a * a * 0.55) : 0);
+      const T = 32;
+      const u = (x / S) * T;
+      const v = (y / S) * T;
+      const iu = Math.floor(u);
+      const iv = Math.floor(v);
+      const over = (iu + iv) % 3 !== 0;
+      const fu = u - iu - 0.5;
+      const fv = v - iv - 0.5;
+      const th = 0.75 + 0.5 * hash2(over ? iu : iv, over ? 210 : 211);
+      w[y * S + x] =
+        (over
+          ? Math.sqrt(Math.max(0, 1 - fu * fu * 3.4)) * (1 - 0.8 * fv * fv)
+          : Math.sqrt(Math.max(0, 1 - fv * fv * 3.4)) * 0.8 * (1 - 0.8 * fu * fu)) * th;
+    }
+  }
+  const at = (arr: Float32Array, x: number, y: number) => arr[((y + S) % S) * S + ((x + S) % S)];
+  const put = (v: number, k: number) => Math.max(0, Math.min(255, 127.5 + v * k));
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const o = (y * S + x) * 4;
+      out[o] = put(at(h, x - 1, y) - at(h, x + 1, y), 95);
+      out[o + 1] = put(at(h, x, y - 1) - at(h, x, y + 1), 95);
+      out[o + 2] = put(at(w, x - 1, y) - at(w, x + 1, y), 105);
+      out[o + 3] = put(at(w, x, y - 1) - at(w, x, y + 1), 105);
+    }
+  }
+  const tex = new THREE.DataTexture(out, S, S, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+async function decodeUrlBitmap(url: string): Promise<ImageBitmap> {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Failed to fetch ${url}`);
+  const blob = await resp.blob();
+  return createImageBitmap(blob);
+}
+
+async function decodeReliefTexture(url: string): Promise<THREE.DataTexture> {
+  const im = await decodeUrlBitmap(url);
+  try {
+    const S = im.width / 2;
+    let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const c = new OffscreenCanvas(S * 2, S * 2);
+      ctx = c.getContext('2d', { willReadFrequently: true });
+    } else {
+      const c = document.createElement('canvas');
+      c.width = S * 2;
+      c.height = S * 2;
+      ctx = c.getContext('2d', { willReadFrequently: true });
+    }
+    if (!ctx) throw new Error('2D context unavailable');
+    ctx.drawImage(im, 0, 0);
+    const out = new Uint8Array(S * S * 4);
+    for (let e = 0; e < 4; e++) {
+      const d = ctx.getImageData((e & 1) * S, (e >> 1) * S, S, S).data;
+      for (let i = 0; i < S * S; i++) out[i * 4 + e] = d[i * 4];
+    }
+    const t = new THREE.DataTexture(out, S, S, THREE.RGBAFormat);
+    t.generateMipmaps = true;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.anisotropy = 8;
+    t.needsUpdate = true;
+    return t;
+  } finally {
+    im.close();
+  }
+}
+
+function buildGripHandGeometry(f: HeroGripJson, mirrorLeft: boolean): THREE.BufferGeometry {
+  const n = f.v;
+  const pBuf = fromBase64(f.pos);
+  const nBuf = fromBase64(f.nrm);
+  const uBuf = fromBase64(f.uv);
+  const tBuf = fromBase64(f.thin);
+  const iBuf = fromBase64(f.ix);
+  const p = new Int16Array(pBuf.buffer, pBuf.byteOffset, pBuf.byteLength / 2);
+  const m = new Int8Array(nBuf.buffer, nBuf.byteOffset, nBuf.byteLength);
+  const u = new Uint16Array(uBuf.buffer, uBuf.byteOffset, uBuf.byteLength / 2);
+  const ix = new Uint16Array(iBuf.buffer, iBuf.byteOffset, iBuf.byteLength / 2);
+
+  const s = mirrorLeft ? -1 : 1;
+  const P = new Float32Array(n * 3);
+  const N = new Int8Array(n * 3);
+  const W = new Uint16Array(n * 2);
+  const T = new Uint8Array(n);
+  const I = new Uint16Array(ix.length);
+
+  for (let i = 0; i < n; i++) {
+    P[i * 3] = (p[i * 3] / 1e5) * s;
+    P[i * 3 + 1] = p[i * 3 + 1] / 1e5;
+    P[i * 3 + 2] = p[i * 3 + 2] / 1e5;
+    N[i * 3] = m[i * 3] * s;
+    N[i * 3 + 1] = m[i * 3 + 1];
+    N[i * 3 + 2] = m[i * 3 + 2];
+    W[i * 2] = u[i * 2];
+    W[i * 2 + 1] = u[i * 2 + 1];
+    T[i] = tBuf[i];
+  }
+  for (let i = 0; i < ix.length; i += 3) {
+    I[i] = ix[i];
+    I[i + 1] = ix[i + (mirrorLeft ? 2 : 1)];
+    I[i + 2] = ix[i + (mirrorLeft ? 1 : 2)];
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(N, 3, true));
+  g.setAttribute('uv', new THREE.BufferAttribute(W, 2, true));
+  g.setAttribute('thin', new THREE.BufferAttribute(T, 1, true));
+  g.setIndex(new THREE.BufferAttribute(I, 1));
+  return g;
+}
+
+const HAND_EYE_USED =
+  'directLight.color = mix(directLight.color, vec3(dot(directLight.color, vec3(.33, .52, .15))) * vec3(1.07, .99, .92), .58); ';
+const HAND_FLESH =
+  '{ float wl = dot(geometryNormal, directLight.direction); reflectedLight.directDiffuse += directLight.color * max(vec3(0.), (wl + vec3(.34, .17, .12)) / (1. + vec3(.34, .17, .12)) - dotNL) * vec3(.86, .66, .58) * BRDF_Lambert(material.diffuseColor); float thru = vThin * (pow(clamp(dot(geometryViewDir, -normalize(directLight.direction + geometryNormal * .35)), 0., 1.), 3.) * .8 + .3 * clamp(-wl, 0., 1.)); reflectedLight.directDiffuse += directLight.color * thru * vec3(.62, .13, .055) * RECIPROCAL_PI; }';
+const HAND_OCCLUDE =
+  '{ float occ = hN.b; vec3 a = 2.0404 * material.diffuseColor - .3324, b = -4.7951 * material.diffuseColor + .6417, c = 2.7552 * material.diffuseColor + .6903; reflectedLight.indirectDiffuse *= max(vec3(occ), ((occ * a + b) * occ + c) * occ); reflectedLight.directDiffuse *= mix(1., occ, .45); float so = clamp(pow(max(dot(normal, normalize(vViewPosition)), 0.) + occ, exp2(-16. * material.roughness - 1.)) - 1. + occ, 0., 1.); reflectedLight.indirectSpecular *= so * occ; reflectedLight.directSpecular *= mix(1., occ, .7); }';
+
+function createBorisHandSkinMaterial(
+  map: THREE.Texture,
+  normalMap: THREE.DataTexture,
+  fineTex: THREE.DataTexture,
+): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ map, normalMap });
+  m.name = 'bixi-fp-hands';
+  m.customProgramCacheKey = () => 'bixi-fp-hands-v1';
+  m.onBeforeCompile = (s) => {
+    s.uniforms.tFine = { value: fineTex };
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float thin; varying float vThin;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvThin = thin;');
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying float vThin; uniform sampler2D tFine; vec4 hN;',
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        'hN = texture2D(normalMap, vNormalMapUv); vec4 fi = texture2D(tFine, vMapUv * 26.) - .5; hN.xy = (hN.xy - .5) * 1.45 + .5 + fi.rg * .2; hN.b = pow(hN.b, 1.35); diffuseColor.rgb = max(vec3(0.), mix(vec3(.655, .392, .27), diffuseColor.rgb, 1.35)) * mix(vec3(.74, .5, .44), vec3(1.), smoothstep(.25, .95, hN.b)); float roughnessFactor = clamp(hN.a * .86 + (fi.r + fi.g) * .15, .05, 1.);',
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        'vec3 mapN = vec3(hN.xy * 2. - 1., 0.); mapN.z = sqrt(max(.02, 1. - dot(mapN.xy, mapN.xy))); normal = normalize(tbn * mapN);',
+      )
+      .replace('#include <aomap_fragment>', HAND_OCCLUDE);
+
+    if (CAN_SOFT_LIGHT_PATCH) {
+      s.fragmentShader = s.fragmentShader.replace(
+        '#include <lights_physical_pars_fragment>',
+        THREE.ShaderChunk.lights_physical_pars_fragment
+          .replace(
+            'RE_Direct_Physical( const in IncidentLight directLight',
+            'RE_Direct_Physical( in IncidentLight directLight',
+          )
+          .replace(
+            'vec3 irradiance = dotNL * directLight.color;',
+            `${HAND_EYE_USED}vec3 irradiance = dotNL * directLight.color; ${HAND_FLESH}`,
+          ),
+      );
+    }
+  };
+  return m;
+}
+
+// ============================================================================
+// Procedural BIXI Textures & Glossy Black Sculpted Guitar
+// ============================================================================
+
+function createBixiBadgeTexture(isEbike: boolean): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 96;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
 
   ctx.fillStyle = isEbike ? '#0077ed' : '#d92d38';
   ctx.fillRect(0, 0, 256, 96);
 
-  // Subtle brushed sheen
   const grad = ctx.createLinearGradient(0, 0, 0, 96);
   grad.addColorStop(0, 'rgba(255,255,255,0.18)');
   grad.addColorStop(0.5, 'rgba(255,255,255,0)');
@@ -17,7 +1436,6 @@ function createBixiBadgeTexture(isEbike: boolean): THREE.CanvasTexture {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 96);
 
-  // Clean white BIXI wordmark
   ctx.fillStyle = '#ffffff';
   ctx.font = '800 50px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif';
   ctx.textAlign = 'center';
@@ -29,17 +1447,18 @@ function createBixiBadgeTexture(isEbike: boolean): THREE.CanvasTexture {
   return tex;
 }
 
-function createShifterWindowTexture(): THREE.CanvasTexture {
+function createShifterWindowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 64;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
   ctx.fillStyle = '#181a1f';
   ctx.fillRect(0, 0, 128, 64);
   ctx.strokeStyle = '#475569';
   ctx.lineWidth = 4;
   ctx.strokeRect(4, 4, 120, 56);
-  // Gear numbers 1 2 3 with red indicator needle on 2
   ctx.fillStyle = '#e2e8f0';
   ctx.font = '700 22px -apple-system, sans-serif';
   ctx.textAlign = 'center';
@@ -52,18 +1471,19 @@ function createShifterWindowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createEbikeConsoleTexture(): THREE.CanvasTexture {
+function createEbikeConsoleTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = 160;
   canvas.height = 96;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
   ctx.fillStyle = '#14171d';
   ctx.fillRect(0, 0, 160, 96);
   ctx.strokeStyle = '#334155';
   ctx.lineWidth = 4;
   ctx.strokeRect(4, 4, 152, 88);
 
-  // Iconic BIXI E-Bike 4 green battery LED bars
   for (let i = 0; i < 4; i++) {
     ctx.fillStyle = '#34d399';
     ctx.fillRect(22 + i * 30, 32, 22, 32);
@@ -77,15 +1497,16 @@ function createEbikeConsoleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createDiscRotorTexture(): THREE.CanvasTexture {
+function createDiscRotorTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
   const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
   const c = size * 0.5;
 
-  // Brushed stainless steel radial metallic base
   const rad = ctx.createRadialGradient(c, c, 12, c, c, 62);
   rad.addColorStop(0.0, '#475569');
   rad.addColorStop(0.42, '#64748b');
@@ -95,7 +1516,6 @@ function createDiscRotorTexture(): THREE.CanvasTexture {
   ctx.fillStyle = rad;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle concentric brake-pad wear rings
   ctx.strokeStyle = 'rgba(30, 41, 59, 0.16)';
   ctx.lineWidth = 1.5;
   for (const r of [36, 44, 52, 58]) {
@@ -104,25 +1524,19 @@ function createDiscRotorTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Drilled cooling ventilation slots around outer braking track
   ctx.fillStyle = '#1e242d';
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
-    const x1 = c + Math.cos(a) * 49;
-    const y1 = c + Math.sin(a) * 49;
     ctx.beginPath();
-    ctx.arc(x1, y1, 3.2, 0, Math.PI * 2);
+    ctx.arc(c + Math.cos(a) * 49, c + Math.sin(a) * 49, 3.2, 0, Math.PI * 2);
     ctx.fill();
 
     const a2 = a + Math.PI / 12;
-    const x2 = c + Math.cos(a2) * 41;
-    const y2 = c + Math.sin(a2) * 41;
     ctx.beginPath();
-    ctx.arc(x2, y2, 2.5, 0, Math.PI * 2);
+    ctx.arc(c + Math.cos(a2) * 41, c + Math.sin(a2) * 41, 2.5, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // 6 dark spider cutout windows in inner carrier
   ctx.fillStyle = '#181c24';
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
@@ -136,13 +1550,434 @@ function createDiscRotorTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createRibbedCuffTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const rc = document.createElement('canvas');
+  rc.width = 128;
+  rc.height = 64;
+  const rctx = rc.getContext('2d');
+  if (!rctx) return null;
+  rctx.fillStyle = '#14171c';
+  rctx.fillRect(0, 0, 128, 64);
+  for (let x = 0; x < 128; x += 6) {
+    rctx.fillStyle = '#20242d';
+    rctx.fillRect(x, 0, 3, 64);
+  }
+  const tex = new THREE.CanvasTexture(rc);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createGuitarArchNormalTexture(): THREE.DataTexture {
+  const S = 128;
+  const data = new Uint8Array(S * S * 4);
+  for (let y = 0; y < S; y++) {
+    const ny = (y / (S - 1)) * 2 - 1; // -1 (lower bout) .. +1 (upper bout)
+    for (let x = 0; x < S; x++) {
+      const nx = (x / (S - 1)) * 2 - 1; // -1 (left) .. +1 (right)
+      // Subtle archtop soundboard crown (±24° across bout) + ultra-fine vertical spruce grain
+      const grain = (hash2(x * 3, y >> 2) - 0.5) * 0.025;
+      const gx = clamp(nx * 0.44 + grain, -0.65, 0.65);
+      const gy = clamp(ny * 0.38, -0.65, 0.65);
+      const gz = Math.sqrt(Math.max(0.15, 1 - gx * gx - gy * gy));
+      const o = (y * S + x) * 4;
+      data[o] = Math.round((gx * 0.5 + 0.5) * 255);
+      data[o + 1] = Math.round((gy * 0.5 + 0.5) * 255);
+      data[o + 2] = Math.round((gz * 0.5 + 0.5) * 255);
+      data[o + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
- * Authentic sculpted 3D Montreal BIXI bicycle:
- *  - Classic BIXI: Anodized Midnight Grey hydroformed boomerang aluminum frame + clearcoat sheen + crimson accents
+ * Builds the rider's signature glossy black acoustic-electric guitar + realistic diagonal strap
+ * in MakeHuman `chest` bone rest coordinates so attaching it to bone 3 keeps it flush against
+ * his black turtleneck back with zero clipping while breathing, pedaling, and leaning.
+ */
+function buildRealisticBlackGuitar(ownedTextures: THREE.Texture[]): THREE.Group {
+  const chestRig = new THREE.Group();
+  chestRig.name = 'rider-guitar-chest-anchor';
+
+  // Gently crowned archtop normal map breaks up flat-plane directional sun blowout into a tight,
+  // realistic curved glossy clearcoat highlight while keeping the guitar body rich piano-black
+  const archNormalTex = createGuitarArchNormalTexture();
+  ownedTextures.push(archNormalTex);
+
+  const lacquerMat = new THREE.MeshPhysicalMaterial({
+    color: 0x050608,
+    roughness: 0.34,
+    metalness: 0.02,
+    clearcoat: 0.78,
+    clearcoatRoughness: 0.14,
+    specularIntensity: 0.35,
+    envMapIntensity: 0.55,
+    normalMap: archNormalTex,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    clearcoatNormalMap: archNormalTex,
+    clearcoatNormalScale: new THREE.Vector2(1.0, 1.0),
+  });
+  const bindingMat = new THREE.MeshStandardMaterial({
+    color: 0xe9e1d2,
+    roughness: 0.36,
+    metalness: 0.05,
+  });
+  const pickguardMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1a1513,
+    roughness: 0.18,
+    metalness: 0.08,
+    clearcoat: 0.8,
+  });
+  const fretboardMat = new THREE.MeshStandardMaterial({
+    color: 0x261d17,
+    roughness: 0.58,
+    metalness: 0.04,
+  });
+  const mahoganyMat = new THREE.MeshPhysicalMaterial({
+    color: 0x161210,
+    roughness: 0.24,
+    metalness: 0.08,
+    clearcoat: 0.65,
+  });
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xe6ecf2,
+    roughness: 0.16,
+    metalness: 0.94,
+  });
+  const bronzeStringMat = new THREE.MeshStandardMaterial({
+    color: 0xdcc7a1,
+    roughness: 0.24,
+    metalness: 0.92,
+  });
+  const pearlMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f0e8,
+    roughness: 0.2,
+    metalness: 0.28,
+  });
+  const cavityMat = new THREE.MeshStandardMaterial({
+    color: 0x040406,
+    roughness: 0.95,
+  });
+  const strapWebMat = new THREE.MeshStandardMaterial({
+    color: 0x23252c,
+    roughness: 0.86,
+    metalness: 0.06,
+  });
+  const leatherTabMat = new THREE.MeshStandardMaterial({
+    color: 0x141315,
+    roughness: 0.52,
+    metalness: 0.1,
+  });
+
+  // Guitar local group positioned flush behind mtl_rider's back (back surface z ≈ +0.091)
+  // Slung diagonally across his back: lower bout lower-left, headstock rising over right shoulder
+  const guitar = new THREE.Group();
+  guitar.name = 'rider-black-guitar';
+  guitar.position.set(0.005, 1.29, 0.122);
+  guitar.rotation.set(-0.02, 0.02, -0.52);
+
+  // 1. True sculpted figure-8 acoustic dreadnought silhouette via mirrored Bezier contour
+  const bodyShape = new THREE.Shape();
+  bodyShape.moveTo(0, -0.245);
+  // Right half: lower bout -> narrow waist -> upper bout -> neck heel
+  bodyShape.bezierCurveTo(0.115, -0.245, 0.188, -0.195, 0.188, -0.105);
+  bodyShape.bezierCurveTo(0.188, -0.025, 0.125, 0.008, 0.116, 0.048);
+  bodyShape.bezierCurveTo(0.108, 0.088, 0.145, 0.125, 0.142, 0.172);
+  bodyShape.bezierCurveTo(0.138, 0.222, 0.072, 0.244, 0, 0.244);
+  // Left half (symmetric mirror)
+  bodyShape.bezierCurveTo(-0.072, 0.244, -0.138, 0.222, -0.142, 0.172);
+  bodyShape.bezierCurveTo(-0.145, 0.125, -0.108, 0.088, -0.116, 0.048);
+  bodyShape.bezierCurveTo(-0.125, 0.008, -0.188, -0.025, -0.188, -0.105);
+  bodyShape.bezierCurveTo(-0.188, -0.195, -0.115, -0.245, 0, -0.245);
+
+  const bodyDepth = 0.074;
+  const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
+    depth: bodyDepth,
+    bevelEnabled: true,
+    bevelThickness: 0.007,
+    bevelSize: 0.006,
+    bevelSegments: 3,
+    curveSegments: 22,
+  });
+  bodyGeo.translate(0, 0, -bodyDepth * 0.5);
+  // Normalize soundboard UVs cleanly to [0, 1] x [0, 1] so the archtop normal map crowns the body evenly
+  const bPos = bodyGeo.attributes.position;
+  const bUv = bodyGeo.attributes.uv;
+  for (let i = 0; i < bPos.count; i++) {
+    const px = bPos.getX(i);
+    const py = bPos.getY(i);
+    bUv.setXY(i, clamp((px + 0.195) / 0.39, 0, 1), clamp((py + 0.252) / 0.504, 0, 1));
+  }
+  bUv.needsUpdate = true;
+  const bodyMesh = new THREE.Mesh(bodyGeo, lacquerMat);
+  bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = true;
+  guitar.add(bodyMesh);
+
+  // Subtle ivory body binding edge hugging front (+Z) and back (-Z) soundboard rims
+  const rimPts = bodyShape.getSpacedPoints(72);
+  const frontBindingPts = rimPts.map((pt) => new THREE.Vector3(pt.x, pt.y, bodyDepth * 0.5 + 0.005));
+  const bindingCurve = new THREE.CatmullRomCurve3(frontBindingPts, true);
+  const frontBinding = new THREE.Mesh(
+    new THREE.TubeGeometry(bindingCurve, 72, 0.0032, 5, true),
+    bindingMat,
+  );
+  guitar.add(frontBinding);
+
+  const topZ = bodyDepth * 0.5 + 0.0075;
+
+  // 2. Teardrop pickguard right beside the soundhole
+  const pgShape = new THREE.Shape();
+  pgShape.moveTo(0.042, 0.068);
+  pgShape.bezierCurveTo(0.088, 0.052, 0.128, -0.015, 0.115, -0.072);
+  pgShape.bezierCurveTo(0.102, -0.112, 0.056, -0.098, 0.048, -0.055);
+  pgShape.bezierCurveTo(0.042, -0.022, 0.055, 0.022, 0.042, 0.068);
+  const pickguard = new THREE.Mesh(new THREE.ShapeGeometry(pgShape, 14), pickguardMat);
+  pickguard.position.set(0, 0, topZ + 0.0012);
+  guitar.add(pickguard);
+
+  // 3. Recessed soundhole + multi-ring pearl/chrome rosette (facing backward +Z for chase/orbit view!)
+  const soundhole = new THREE.Mesh(new THREE.CircleGeometry(0.048, 24), cavityMat);
+  soundhole.position.set(0, 0.068, topZ + 0.0014);
+  const rosetteInner = new THREE.Mesh(new THREE.TorusGeometry(0.051, 0.0022, 6, 28), chromeMat);
+  rosetteInner.position.set(0, 0.068, topZ + 0.0016);
+  const rosetteOuter = new THREE.Mesh(new THREE.TorusGeometry(0.057, 0.0028, 6, 28), pearlMat);
+  rosetteOuter.position.set(0, 0.068, topZ + 0.0016);
+  guitar.add(soundhole, rosetteInner, rosetteOuter);
+
+  // 4. Sculpted ebony/rosewood bridge, compensated ivory saddle, and 6 pearl bridge pins
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.132, 0.032, 0.012), fretboardMat);
+  bridge.position.set(0, -0.095, topZ + 0.004);
+  const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.0045, 0.014), pearlMat);
+  saddle.position.set(0, -0.088, topZ + 0.006);
+  saddle.rotation.z = -0.035;
+  guitar.add(bridge, saddle);
+
+  const pinGeo = new THREE.SphereGeometry(0.0028, 6, 6);
+  for (let i = 0; i < 6; i++) {
+    const sx = -0.025 + i * 0.01;
+    const pin = new THREE.Mesh(pinGeo, pearlMat);
+    pin.position.set(sx, -0.102, topZ + 0.0105);
+    guitar.add(pin);
+  }
+
+  // 5. Mahogany neck + tapered rosewood fretboard + 14 silver fret wires + pearl dot inlays
+  const neckHeel = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.058, 10), mahoganyMat);
+  neckHeel.rotation.x = Math.PI / 2;
+  neckHeel.position.set(0, 0.246, 0.006);
+  guitar.add(neckHeel);
+
+  const neckBack = new THREE.Mesh(new THREE.CapsuleGeometry(0.019, 0.43, 6, 10), mahoganyMat);
+  neckBack.scale.set(1.18, 1, 0.72);
+  neckBack.position.set(0, 0.455, topZ - 0.014);
+  neckBack.castShadow = true;
+  guitar.add(neckBack);
+
+  // Tapered fretboard extending cleanly over upper bout to soundhole edge
+  const fbShape = new THREE.Shape();
+  fbShape.moveTo(-0.027, 0.125);
+  fbShape.lineTo(0.027, 0.125);
+  fbShape.lineTo(0.021, 0.675);
+  fbShape.lineTo(-0.021, 0.675);
+  fbShape.closePath();
+  const fbGeo = new THREE.ExtrudeGeometry(fbShape, { depth: 0.0065, bevelEnabled: false });
+  const fretboard = new THREE.Mesh(fbGeo, fretboardMat);
+  fretboard.position.set(0, 0, topZ - 0.001);
+  fretboard.castShadow = true;
+  guitar.add(fretboard);
+
+  // Ivory nut at top of fretboard
+  const nut = new THREE.Mesh(new THREE.BoxGeometry(0.043, 0.006, 0.009), pearlMat);
+  nut.position.set(0, 0.676, topZ + 0.004);
+  guitar.add(nut);
+
+  // 14 crisp metallic fret wires + mother-of-pearl dot position markers (3, 5, 7, 9, 12)
+  const fretDotIndices = new Set([2, 4, 6, 8, 11]);
+  const inlayGeo = new THREE.CircleGeometry(0.0032, 8);
+  for (let f = 1; f <= 14; f++) {
+    // Authentic logarithmic fret spacing along scale length
+    const frac = 1 - Math.pow(2, -f / 12);
+    const fy = 0.675 - frac * 0.765;
+    if (fy < 0.135) break;
+    const tW = clamp((fy - 0.125) / (0.675 - 0.125), 0, 1);
+    const fretW = mix(0.052, 0.041, tW);
+    const fretWire = new THREE.Mesh(new THREE.BoxGeometry(fretW, 0.0022, 0.0026), chromeMat);
+    fretWire.position.set(0, fy, topZ + 0.0062);
+    guitar.add(fretWire);
+
+    if (fretDotIndices.has(f - 1)) {
+      const prevFrac = 1 - Math.pow(2, -(f - 1) / 12);
+      const midY = 0.675 - ((frac + prevFrac) * 0.5) * 0.765;
+      if (f - 1 === 11) {
+        for (const dx of [-0.011, 0.011]) {
+          const dot = new THREE.Mesh(inlayGeo, pearlMat);
+          dot.position.set(dx, midY, topZ + 0.0065);
+          guitar.add(dot);
+        }
+      } else {
+        const dot = new THREE.Mesh(inlayGeo, pearlMat);
+        dot.position.set(0, midY, topZ + 0.0065);
+        guitar.add(dot);
+      }
+    }
+  }
+
+  // 6. Angled glossy black headstock + 6 chrome tuning posts & butterfly keys (3 per side)
+  const headstockGroup = new THREE.Group();
+  headstockGroup.position.set(0, 0.676, topZ - 0.003);
+  headstockGroup.rotation.x = -0.18; // classic 10° tilt back
+
+  const hsShape = new THREE.Shape();
+  hsShape.moveTo(-0.022, 0);
+  hsShape.lineTo(0.022, 0);
+  hsShape.lineTo(0.036, 0.026);
+  hsShape.lineTo(0.038, 0.136);
+  hsShape.lineTo(0.026, 0.146);
+  hsShape.lineTo(-0.026, 0.146);
+  hsShape.lineTo(-0.038, 0.136);
+  hsShape.lineTo(-0.036, 0.026);
+  hsShape.closePath();
+  const hsGeo = new THREE.ExtrudeGeometry(hsShape, {
+    depth: 0.014,
+    bevelEnabled: true,
+    bevelThickness: 0.002,
+    bevelSize: 0.002,
+    bevelSegments: 2,
+  });
+  hsGeo.translate(0, 0, -0.012);
+  const hsMesh = new THREE.Mesh(hsGeo, lacquerMat);
+  hsMesh.castShadow = true;
+  headstockGroup.add(hsMesh);
+
+  // Subtle gold/pearl headstock brand emblem line
+  const logoBar = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.006, 0.002), pearlMat);
+  logoBar.position.set(0, 0.125, 0.0045);
+  headstockGroup.add(logoBar);
+
+  const postGeo = new THREE.CylinderGeometry(0.0034, 0.0034, 0.018, 8);
+  postGeo.rotateX(Math.PI / 2);
+  const shaftGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 0.022, 6);
+  shaftGeo.rotateZ(Math.PI / 2);
+  const keyGeo = new THREE.BoxGeometry(0.014, 0.014, 0.005);
+
+  for (const side of [-1, 1]) {
+    for (let k = 0; k < 3; k++) {
+      const py = 0.038 + k * 0.036;
+      const post = new THREE.Mesh(postGeo, chromeMat);
+      post.position.set(side * 0.02, py, 0.008);
+      const shaft = new THREE.Mesh(shaftGeo, chromeMat);
+      shaft.position.set(side * 0.044, py, -0.004);
+      const key = new THREE.Mesh(keyGeo, chromeMat);
+      key.position.set(side * 0.056, py, -0.004);
+      key.rotation.x = 0.25 * (k - 1);
+      headstockGroup.add(post, shaft, key);
+    }
+  }
+  guitar.add(headstockGroup);
+
+  // 7. Six distinct taut steel/bronze guitar strings from bridge saddle -> nut -> tuning posts!
+  const stringLen = 0.676 - -0.088;
+  const stringMidY = (0.676 + -0.088) * 0.5;
+  for (let i = 0; i < 6; i++) {
+    const xBridge = -0.025 + i * 0.01;
+    const xNut = -0.0175 + i * 0.007;
+    const dx = xNut - xBridge;
+    const tiltZ = -Math.atan2(dx, stringLen);
+    // Bass strings slightly thicker bronze, treble strings bright steel
+    const rad = i < 3 ? 0.00125 - i * 0.00012 : 0.00085;
+    const sGeo = new THREE.CylinderGeometry(rad, rad, stringLen, 4);
+    const sMesh = new THREE.Mesh(sGeo, i < 3 ? bronzeStringMat : chromeMat);
+    sMesh.position.set((xBridge + xNut) * 0.5, stringMidY, topZ + 0.0095);
+    sMesh.rotation.z = tiltZ;
+    guitar.add(sMesh);
+  }
+
+  // Chrome strap buttons at bottom tailblock & upper neck heel
+  const btnGeo = new THREE.CylinderGeometry(0.006, 0.005, 0.012, 8);
+  const bottomBtn = new THREE.Mesh(btnGeo, chromeMat);
+  bottomBtn.position.set(0, -0.252, 0);
+  const heelBtn = new THREE.Mesh(btnGeo, chromeMat);
+  heelBtn.rotation.z = Math.PI / 2;
+  heelBtn.position.set(0.032, 0.242, -0.008);
+  guitar.add(bottomBtn, heelBtn);
+
+  chestRig.add(guitar);
+
+  // 8. Realistic diagonal guitar strap in `chest` rest-pose coordinates wrapping tightly
+  //    from lower bout strap button, across the black turtleneck chest, over right shoulder,
+  //    and down to the neck heel strap pin!
+  const strapCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.115, 1.085, 0.116), // lower bout strap pin (back-left)
+    new THREE.Vector3(-0.148, 1.155, 0.032), // snug against left rib
+    new THREE.Vector3(-0.136, 1.235, -0.098), // lower-left front chest
+    new THREE.Vector3(-0.055, 1.345, -0.148), // diagonal across front black turtleneck
+    new THREE.Vector3(0.048, 1.442, -0.118), // upper-right collarbone
+    new THREE.Vector3(0.108, 1.502, -0.018), // cresting smoothly over right shoulder
+    new THREE.Vector3(0.118, 1.472, 0.072), // upper-right back
+    new THREE.Vector3(0.118, 1.425, 0.118), // upper neck heel strap pin
+  ]);
+  const strapGeo = new THREE.TubeGeometry(strapCurve, 36, 0.0135, 6, false);
+  const strapMesh = new THREE.Mesh(strapGeo, strapWebMat);
+  strapMesh.castShadow = true;
+  chestRig.add(strapMesh);
+
+  // Leather end-tabs & subtle chrome adjuster buckle on the front chest strap
+  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.022, 0.011), chromeMat);
+  buckle.position.set(-0.042, 1.358, -0.151);
+  buckle.rotation.set(0.15, 0.2, -0.78);
+  const endTab = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.044, 0.01), leatherTabMat);
+  endTab.position.set(-0.112, 1.09, 0.12);
+  endTab.rotation.set(0.1, 0.3, -0.5);
+  chestRig.add(buckle, endTab);
+
+  chestRig.matrixAutoUpdate = false;
+  return chestRig;
+}
+
+// ============================================================================
+// BixiBikeRig: Authentic Montréal BIXI / E-BIXI + MakeHuman Rider + Guitar
+// ============================================================================
+
+const RIDER_MODEL_URL = './data/vendor/people/mtl_rider.json';
+const HERO_GRIP_BASE_URL = './data/boris/rider';
+const WHEEL_RADIUS_M = 0.335;
+/** Gear ratio ~2.06 wheel revs per crank rev (authentic 3-speed BIXI 2nd gear: ~75 RPM at 20 km/h). */
+const CRANK_METERS_PER_RAD = 0.69;
+
+const tmpRiderCol = new THREE.Color();
+
+function writeSingleSlotLinear(
+  out: Float32Array,
+  slotIndex: number,
+  hex: number,
+  rough: number,
+  scale = 1,
+): void {
+  tmpRiderCol.setHex(hex);
+  const base = (MH_PAL_START + slotIndex) * 4;
+  out[base] = Math.min(0.95, tmpRiderCol.r * scale);
+  out[base + 1] = Math.min(0.95, tmpRiderCol.g * scale);
+  out[base + 2] = Math.min(0.95, tmpRiderCol.b * scale);
+  out[base + 3] = rough;
+}
+
+/**
+ * Authentic sculpted 3D Montréal BIXI bicycle + MakeHuman-baked musician cyclist:
+ *  - Classic BIXI: Anodized Midnight Grey hydroformed boomerang aluminum frame + clearcoat + crimson red accents & red bell
  *  - Electric BIXI (E): Vibrant Electric Blue clearcoated frame + illuminated 4-LED battery cockpit display
  *  - Authentic frame-mounted open tubular front cargo rack with crossed bungee cords & convex-lens LED headlamps
- *  - Swept cruiser handlebars with ribbed grips, squeeze brake levers, curved brake/shifter cables, rotary bell & 3-speed shifter
- *  - 12 radial wire spokes & metallic disc brake rotors on both wheels, rear skirt guard, chainguard, spinning cranks & taillight
+ *  - Swept cruiser handlebars with ribbed grips, squeeze brake levers, curved cables, rotary bell & 3-speed grip shifter
+ *  - 12 radial wire spokes & metallic disc brake rotors on both wheels, rear skirt guard, chainguard, level spinning pedals
+ *  - Realistic adult MakeHuman rider (`mtl_rider.json`, 1024px atlas, 12k tris) in black turtleneck sweater & dark trousers
+ *    with boris-bikes seated cycling IK, cadence-locked pedals, steered hand grip, and glossy black guitar slung across back
+ *  - First-person sculpted gripping hands (boris-bikes `hero-grip` MIT) in Handlebars mode with zero camera clipping
  */
 export class BixiBikeRig {
   readonly root = new THREE.Group();
@@ -156,72 +1991,110 @@ export class BixiBikeRig {
   readonly bellRingMesh: THREE.Mesh;
   readonly ebikeConsole: THREE.Mesh;
   readonly riderGroup = new THREE.Group();
-  private readonly riderHead = new THREE.Group();
-  private readonly leftHip = new THREE.Group();
-  private readonly rightHip = new THREE.Group();
-  private readonly leftKnee = new THREE.Group();
-  private readonly rightKnee = new THREE.Group();
-  private readonly leftShoe = new THREE.Group();
-  private readonly rightShoe = new THREE.Group();
-  private readonly leftArm = new THREE.Mesh();
-  private readonly rightArm = new THREE.Mesh();
-  private readonly leftForearm = new THREE.Mesh();
-  private readonly rightForearm = new THREE.Mesh();
-  private readonly leftElbow = new THREE.Mesh();
-  private readonly rightElbow = new THREE.Mesh();
-  private readonly leftHand = new THREE.Mesh();
-  private readonly rightHand = new THREE.Mesh();
 
   readonly frameMat: THREE.MeshPhysicalMaterial;
   readonly accentMat: THREE.MeshStandardMaterial;
   readonly bungeeMat: THREE.MeshStandardMaterial;
   readonly badgeMat: THREE.MeshStandardMaterial;
 
-  private readonly classicBadgeTex: THREE.CanvasTexture;
-  private readonly ebikeBadgeTex: THREE.CanvasTexture;
+  private readonly leftPedalPivot = new THREE.Group();
+  private readonly rightPedalPivot = new THREE.Group();
+  private readonly firstPersonHandsGroup = new THREE.Group();
+  private readonly firstPersonSleevesGroup = new THREE.Group();
+  private readonly guitarChestAnchor: THREE.Group;
+
+  private readonly classicBadgeTex: THREE.CanvasTexture | null;
+  private readonly ebikeBadgeTex: THREE.CanvasTexture | null;
   private readonly ownedTextures: THREE.Texture[] = [];
+
+  // MakeHuman GPU-skinned player rider state (single row in 103x1 RGBA32F texture)
+  private readonly riderBoneData = new Float32Array(MH_TEX_WIDTH * 4);
+  private readonly riderBonesTex: THREE.DataTexture;
+  private readonly riderWeaveTex: THREE.DataTexture | null = null;
+  private riderAsset: MakeHumanBodyAsset | null = null;
+  private riderMesh: THREE.Mesh | null = null;
+  private riderDepthMat: THREE.MeshDepthMaterial | null = null;
+  private riderReady = false;
+  private riderVisibleRequested = false;
+
+  // First-person sculpted hands & dynamically shoulder-anchored ribbed sleeves
+  private fpHandsLoaded = false;
+  private camNearCockpit = false;
+  private fpLeftSleeve: THREE.Mesh | null = null;
+  private fpRightSleeve: THREE.Mesh | null = null;
+  private readonly fpLeftWristLocal = new THREE.Vector3();
+  private readonly fpRightWristLocal = new THREE.Vector3();
+
+  // Reusable zero-allocation scratch state
+  private readonly _chestMatrix = new THREE.Matrix4();
+  private readonly _camWorldPos = new THREE.Vector3();
+  private readonly _barWorldPos = new THREE.Vector3();
+  private readonly _fpWristBike = new THREE.Vector3();
+  private readonly _fpShoulderBike = new THREE.Vector3();
+  private readonly _fpArmDir = new THREE.Vector3();
+  private readonly _upAxis = new THREE.Vector3(0, 1, 0);
+  private lastSteerAngle = 0;
   private wheelAngle = 0;
+  private elapsedSec = 0;
   private bellJiggle = 0;
   private brakePull = 0;
+  private footDownBlend = 0;
+  private effortSmoothed = 0;
   private disposed = false;
 
   constructor() {
     this.root.add(this.bodyLeanGroup);
 
-    // 1. Soft elliptical ground contact shadow right under the tires
-    const shadowCanvas = document.createElement('canvas');
-    shadowCanvas.width = 128;
-    shadowCanvas.height = 128;
-    const sctx = shadowCanvas.getContext('2d')!;
-    const grad = sctx.createRadialGradient(64, 64, 6, 64, 64, 58);
-    grad.addColorStop(0, 'rgba(10, 15, 24, 0.46)');
-    grad.addColorStop(0.55, 'rgba(10, 15, 24, 0.2)');
-    grad.addColorStop(1, 'rgba(10, 15, 24, 0)');
-    sctx.fillStyle = grad;
-    sctx.fillRect(0, 0, 128, 128);
-    const shadowTex = new THREE.CanvasTexture(shadowCanvas);
-    this.ownedTextures.push(shadowTex);
-    const shadowPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.0, 2.15),
-      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
+    this.riderBonesTex = new THREE.DataTexture(
+      this.riderBoneData,
+      MH_TEX_WIDTH,
+      1,
+      THREE.RGBAFormat,
+      THREE.FloatType,
     );
-    shadowPlane.rotation.x = -Math.PI / 2;
-    shadowPlane.position.set(0, 0.045, 0.04);
-    this.root.add(shadowPlane);
+    this.riderBonesTex.minFilter = THREE.NearestFilter;
+    this.riderBonesTex.magFilter = THREE.NearestFilter;
+    this.riderBonesTex.generateMipmaps = false;
+    this.riderBonesTex.flipY = false;
+    this.riderBonesTex.needsUpdate = true;
 
-    // 2. Authentic Montreal BIXI PBR Materials
-    // Classic = Midnight Grey anodized metallic clearcoat; E-Bike = Electric Blue (#0077ed)
+    // 1. Soft elliptical ground contact shadow right under the tires
+    if (typeof document !== 'undefined') {
+      const shadowCanvas = document.createElement('canvas');
+      shadowCanvas.width = 128;
+      shadowCanvas.height = 128;
+      const sctx = shadowCanvas.getContext('2d');
+      if (sctx) {
+        const grad = sctx.createRadialGradient(64, 64, 6, 64, 64, 58);
+        grad.addColorStop(0, 'rgba(10, 15, 24, 0.52)');
+        grad.addColorStop(0.55, 'rgba(10, 15, 24, 0.24)');
+        grad.addColorStop(1, 'rgba(10, 15, 24, 0)');
+        sctx.fillStyle = grad;
+        sctx.fillRect(0, 0, 128, 128);
+        const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+        this.ownedTextures.push(shadowTex);
+        const shadowPlane = new THREE.Mesh(
+          new THREE.PlaneGeometry(1.05, 2.2),
+          new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
+        );
+        shadowPlane.rotation.x = -Math.PI / 2;
+        shadowPlane.position.set(0, 0.045, 0.04);
+        this.root.add(shadowPlane);
+      }
+    }
+
+    // 2. Authentic Montréal BIXI PBR Materials
     this.frameMat = new THREE.MeshPhysicalMaterial({
       color: 0x4b5563,
-      metalness: 0.28,
-      roughness: 0.34,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.22,
+      metalness: 0.34,
+      roughness: 0.3,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.18,
     });
     this.accentMat = new THREE.MeshStandardMaterial({
-      color: 0xd92d38, // BIXI signature red (switches to bright electric cyan-blue on E-Bike)
-      roughness: 0.32,
-      metalness: 0.25,
+      color: 0xd92d38, // BIXI signature crimson red (switches to electric cyan-blue on E-Bike)
+      roughness: 0.3,
+      metalness: 0.28,
     });
     this.bungeeMat = new THREE.MeshStandardMaterial({
       color: 0xd92d38,
@@ -231,26 +2104,26 @@ export class BixiBikeRig {
 
     const satinAlloyMat = new THREE.MeshStandardMaterial({
       color: 0xcbd2da,
-      roughness: 0.26,
-      metalness: 0.82,
+      roughness: 0.24,
+      metalness: 0.85,
     });
     const stainlessSpokeMat = new THREE.MeshStandardMaterial({
       color: 0xdde3ea,
-      roughness: 0.2,
-      metalness: 0.9,
+      roughness: 0.18,
+      metalness: 0.92,
     });
     const rotorTex = createDiscRotorTexture();
-    this.ownedTextures.push(rotorTex);
+    if (rotorTex) this.ownedTextures.push(rotorTex);
     const discRotorMat = new THREE.MeshStandardMaterial({
-      map: rotorTex,
+      map: rotorTex ?? undefined,
       color: 0xdde4ec,
       roughness: 0.22,
       metalness: 0.92,
     });
     const darkAnodizedMat = new THREE.MeshStandardMaterial({
       color: 0x22262e,
-      roughness: 0.42,
-      metalness: 0.55,
+      roughness: 0.4,
+      metalness: 0.58,
     });
     const cableMat = new THREE.MeshStandardMaterial({
       color: 0x15181e,
@@ -296,15 +2169,17 @@ export class BixiBikeRig {
 
     this.classicBadgeTex = createBixiBadgeTexture(false);
     this.ebikeBadgeTex = createBixiBadgeTexture(true);
-    this.ownedTextures.push(this.classicBadgeTex, this.ebikeBadgeTex);
+    if (this.classicBadgeTex) this.ownedTextures.push(this.classicBadgeTex);
+    if (this.ebikeBadgeTex) this.ownedTextures.push(this.ebikeBadgeTex);
     this.badgeMat = new THREE.MeshStandardMaterial({
-      map: this.classicBadgeTex,
+      map: this.classicBadgeTex ?? undefined,
+      color: this.classicBadgeTex ? 0xffffff : 0xd92d38,
       roughness: 0.35,
       metalness: 0.2,
     });
 
     // 3. Detailed BIXI Wheels (deep urban tires + reflective sidewall rings + brushed rim
-    //    + 12 instanced radial wire spokes + metallic disc brake rotor!)
+    //    + 12 instanced radial wire spokes + metallic disc brake rotor)
     const spokeRadius = 0.0022;
     const spokeInnerR = 0.032;
     const spokeOuterR = 0.295;
@@ -318,12 +2193,11 @@ export class BixiBikeRig {
 
     const makeWheel = () => {
       const grp = new THREE.Group();
-      const tire = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.036, 12, 32), rubberMat);
+      const tire = new THREE.Mesh(new THREE.TorusGeometry(WHEEL_RADIUS_M, 0.036, 12, 32), rubberMat);
       tire.rotation.y = Math.PI / 2;
       tire.castShadow = true;
       grp.add(tire);
 
-      // Iconic Montreal BIXI white reflective sidewall rings on both sides of the tire!
       for (const side of [-0.029, 0.029]) {
         const ring = new THREE.Mesh(new THREE.TorusGeometry(0.315, 0.005, 6, 28), reflectiveMat);
         ring.rotation.y = Math.PI / 2;
@@ -339,7 +2213,6 @@ export class BixiBikeRig {
       hub.rotation.z = Math.PI / 2;
       grp.add(hub);
 
-      // 12 radial wire spokes (InstancedMesh, alternating left/right hub flange dish) spinning with wheel
       const spokeCount = 12;
       const spokesInst = new THREE.InstancedMesh(spokeGeo, stainlessSpokeMat, spokeCount);
       const start = new THREE.Vector3();
@@ -370,7 +2243,6 @@ export class BixiBikeRig {
       spokesInst.instanceMatrix.needsUpdate = true;
       grp.add(spokesInst);
 
-      // Metallic disc brake rotor + 6-bolt hub carrier mounted on left side of hub
       const rotor = new THREE.Mesh(rotorGeo, discRotorMat);
       rotor.position.set(-0.044, 0, 0);
       const rotorLock = new THREE.Mesh(rotorLockGeo, darkAnodizedMat);
@@ -382,32 +2254,28 @@ export class BixiBikeRig {
 
     // Rear wheel
     this.rearWheel = makeWheel();
-    this.rearWheel.position.set(0, 0.335, 0.57);
+    this.rearWheel.position.set(0, WHEEL_RADIUS_M, 0.57);
     this.bodyLeanGroup.add(this.rearWheel);
 
-    // Rear disc brake caliper hugging left rear rotor
     const rearCaliper = new THREE.Mesh(caliperGeo, darkAnodizedMat);
     rearCaliper.position.set(-0.052, 0.39, 0.51);
     rearCaliper.rotation.x = 0.55;
     this.bodyLeanGroup.add(rearCaliper);
 
-    // Sculpted wrap-around rear mudguard + integrated red LED taillight + iconic BIXI skirt guard!
     const rearFender = new THREE.Mesh(
       new THREE.TorusGeometry(0.382, 0.026, 8, 22, Math.PI * 1.08),
       darkAnodizedMat,
     );
     rearFender.rotation.y = Math.PI / 2;
     rearFender.rotation.z = -0.05;
-    rearFender.position.set(0, 0.335, 0.57);
+    rearFender.position.set(0, WHEEL_RADIUS_M, 0.57);
     this.bodyLeanGroup.add(rearFender);
 
-    // Integrated glowing red rear LED taillight on rear fender
     const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.072, 0.026), taillightMat);
     taillight.position.set(0, 0.5, 0.945);
     taillight.rotation.x = -0.25;
     this.bodyLeanGroup.add(taillight);
 
-    // Iconic BIXI rear wheel side skirt guard with BIXI livery panels!
     const skirtGeo = new THREE.PlaneGeometry(0.42, 0.18);
     for (const side of [-0.072, 0.072]) {
       const skirt = new THREE.Mesh(skirtGeo, this.badgeMat);
@@ -416,12 +2284,12 @@ export class BixiBikeRig {
       this.bodyLeanGroup.add(skirt);
     }
 
-    // 4. Iconic Hydroformed Boomerang Step-Through BIXI Main Frame (smooth curved TubeGeometry!)
+    // 4. Iconic Hydroformed Boomerang Step-Through BIXI Main Frame
     const mainBoomerang = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.79, -0.42), // Head tube junction
-      new THREE.Vector3(0, 0.56, -0.18), // Sweeping down-tube belly
-      new THREE.Vector3(0, 0.33, 0.14), // Bottom bracket shell
-      new THREE.Vector3(0, 0.68, 0.31), // Sweeping up seat tube
+      new THREE.Vector3(0, 0.79, -0.42),
+      new THREE.Vector3(0, 0.56, -0.18),
+      new THREE.Vector3(0, 0.33, 0.14),
+      new THREE.Vector3(0, 0.68, 0.31),
     ]);
     const mainFrameMesh = new THREE.Mesh(
       new THREE.TubeGeometry(mainBoomerang, 28, 0.044, 12, false),
@@ -430,13 +2298,11 @@ export class BixiBikeRig {
     mainFrameMesh.castShadow = true;
     this.bodyLeanGroup.add(mainFrameMesh);
 
-    // Beefy angled head tube
     const headTube = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.25, 12), this.frameMat);
     headTube.position.set(0, 0.77, -0.43);
     headTube.rotation.x = 0.22;
     this.bodyLeanGroup.add(headTube);
 
-    // Twin rear seat stays + chain stays
     for (const side of [-0.068, 0.068]) {
       const seatStay = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.44, 8), this.frameMat);
       seatStay.position.set(side, 0.5, 0.45);
@@ -449,24 +2315,38 @@ export class BixiBikeRig {
       this.bodyLeanGroup.add(chainStay);
     }
 
-    // Enclosed brushed-aluminum BIXI chainguard (right side)
     const chainGuard = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.42, 6, 10), darkAnodizedMat);
     chainGuard.rotation.x = Math.PI / 2;
     chainGuard.position.set(0.088, 0.335, 0.35);
     this.bodyLeanGroup.add(chainGuard);
 
-    // Spinning bottom-bracket crankset + pedals
+    // Spinning bottom-bracket crankset + counter-rotating level pedals!
     this.crankAssembly.position.set(0, 0.335, 0.14);
     this.bodyLeanGroup.add(this.crankAssembly);
-    for (const side of [-1, 1]) {
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.16, 0.026), satinAlloyMat);
+    const crankArmGeo = new THREE.BoxGeometry(0.018, 0.16, 0.026);
+    const pedalPlatformGeo = new THREE.BoxGeometry(0.092, 0.022, 0.078);
+    const pedalReflectorMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      roughness: 0.3,
+      metalness: 0.2,
+    });
+    const pedalReflectorGeo = new THREE.BoxGeometry(0.056, 0.009, 0.004);
+
+    for (const side of [-1, 1] as const) {
+      const arm = new THREE.Mesh(crankArmGeo, satinAlloyMat);
       arm.position.set(side * 0.095, side * 0.07, 0);
-      const pedal = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.022, 0.075), rubberMat);
-      pedal.position.set(side * 0.145, side * 0.145, 0);
-      this.crankAssembly.add(arm, pedal);
+      const pivot = side === -1 ? this.leftPedalPivot : this.rightPedalPivot;
+      pivot.position.set(side * BIXI_CYCLE_GEOM.pedalX, side * BIXI_CYCLE_GEOM.crankRadius, 0);
+      const pedal = new THREE.Mesh(pedalPlatformGeo, rubberMat);
+      const refFront = new THREE.Mesh(pedalReflectorGeo, pedalReflectorMat);
+      refFront.position.set(0, 0, -0.04);
+      const refRear = new THREE.Mesh(pedalReflectorGeo, pedalReflectorMat);
+      refRear.position.set(0, 0, 0.04);
+      pivot.add(pedal, refFront, refRear);
+      this.crankAssembly.add(arm, pivot);
     }
 
-    // Height-numbered aluminum seatpost + sculpted cushioned black BIXI cruiser saddle
+    // Seatpost + cushioned black BIXI cruiser saddle
     const seatPost = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.36, 10), satinAlloyMat);
     seatPost.position.set(0, 0.82, 0.355);
     seatPost.rotation.x = -0.24;
@@ -484,22 +2364,15 @@ export class BixiBikeRig {
     saddleGroup.add(saddleRear, saddleNose);
     this.bodyLeanGroup.add(saddleGroup);
 
-    // =========================================================================
-    // 5. AUTHENTIC FRAME-MOUNTED OPEN TUBULAR BIXI FRONT CARGO RACK!
-    //    Mounted to bodyLeanGroup (stays steady on the frame when you steer,
-    //    just like a real Classic Montreal BIXI!) with crossed bungee straps,
-    //    crisp BIXI front badge & twin integrated white LED headlights!
-    // =========================================================================
+    // 5. Frame-Mounted Open Tubular BIXI Front Cargo Rack + Crossed Bungee Straps + Twin LED Headlamps
     const rackGroup = new THREE.Group();
     rackGroup.position.set(0, 0.88, -0.58);
     this.bodyLeanGroup.add(rackGroup);
 
-    // Heavy mounting bridge welding rack straight onto head tube
     const rackMount = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.055, 0.18), darkAnodizedMat);
     rackMount.position.set(0, -0.03, 0.12);
     rackGroup.add(rackMount);
 
-    // Smooth continuous open aluminum outer guard rail (U-shaped rounded perimeter!)
     const rackRimCurve = new THREE.CatmullRomCurve3(
       [
         new THREE.Vector3(-0.165, 0.095, 0.115),
@@ -520,7 +2393,6 @@ export class BixiBikeRig {
     rackUpperRail.castShadow = true;
     rackGroup.add(rackUpperRail);
 
-    // Lower deck frame tube
     const rackLowerRail = new THREE.Mesh(
       new THREE.TubeGeometry(rackRimCurve, 32, 0.009, 8, true),
       satinAlloyMat,
@@ -529,7 +2401,6 @@ export class BixiBikeRig {
     rackLowerRail.scale.set(0.96, 1, 0.94);
     rackGroup.add(rackLowerRail);
 
-    // 4 sleek vertical tubular corner struts connecting lower deck to upper guard rail
     for (const [sx, sz] of [
       [-0.158, -0.108],
       [0.158, -0.108],
@@ -541,14 +2412,12 @@ export class BixiBikeRig {
       rackGroup.add(strut);
     }
 
-    // Slatted satin aluminum deck bars (open light design — never a boxy slab!)
     for (let i = -2; i <= 2; i++) {
       const slat = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.008, 0.23), satinAlloyMat);
       slat.position.set(i * 0.062, -0.002, -0.005);
       rackGroup.add(slat);
     }
 
-    // Iconic crossed thick elastic BIXI bungee cords holding cargo neatly on the rack!
     const bungee1 = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.155, 0.07, 0.115),
       new THREE.Vector3(0, 0.025, -0.01),
@@ -564,7 +2433,6 @@ export class BixiBikeRig {
       new THREE.Mesh(new THREE.TubeGeometry(bungee2, 16, 0.0075, 8, false), this.bungeeMat),
     );
 
-    // Sleek front BIXI brand plate + twin integrated convex glass dome LED headlamps!
     const frontPlate = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.078, 0.016), this.badgeMat);
     frontPlate.position.set(0, 0.048, -0.142);
     rackGroup.add(frontPlate);
@@ -581,51 +2449,41 @@ export class BixiBikeRig {
     for (const lx of [-0.128, 0.128]) {
       const housing = new THREE.Mesh(lampHousingGeo, darkAnodizedMat);
       housing.position.set(lx, 0.045, -0.136);
-
       const reflector = new THREE.Mesh(lampReflectorGeo, headlampReflectorMat);
       reflector.position.set(lx, 0.045, -0.151);
       reflector.rotation.y = Math.PI;
-
       const ledRing = new THREE.Mesh(lampLedRingGeo, headlampLedRingMat);
       ledRing.position.set(lx, 0.045, -0.154);
-
       const ledCore = new THREE.Mesh(lampLedCoreGeo, headlampLedRingMat);
       ledCore.position.set(lx, 0.045, -0.153);
       ledCore.rotation.y = Math.PI;
-
       const glassDome = new THREE.Mesh(lampDomeGeo, headlampGlassMat);
       glassDome.position.set(lx, 0.045, -0.154);
-
       rackGroup.add(housing, reflector, ledRing, ledCore, glassDome);
     }
 
-    // =========================================================================
-    // 6. FRONT STEERING ASSEMBLY & AUTHENTIC BIXI COCKPIT!
-    // =========================================================================
-    this.frontAssembly.position.set(0, 0, -0.44);
+    // 6. Front Steering Assembly & Authentic BIXI Cockpit
+    this.frontAssembly.position.set(0, 0, BIXI_CYCLE_GEOM.steerPivotZ);
     this.bodyLeanGroup.add(this.frontAssembly);
 
     this.frontWheel = makeWheel();
-    this.frontWheel.position.set(0, 0.335, -0.14);
+    this.frontWheel.position.set(0, WHEEL_RADIUS_M, -0.14);
     this.frontAssembly.add(this.frontWheel);
 
-    // Front disc brake caliper hugging left front rotor
     const frontCaliper = new THREE.Mesh(caliperGeo, darkAnodizedMat);
     frontCaliper.position.set(-0.052, 0.375, -0.072);
     frontCaliper.rotation.x = -0.35;
     this.frontAssembly.add(frontCaliper);
 
-    // Curved front mudguard hugging the front tire
     const frontFender = new THREE.Mesh(
       new THREE.TorusGeometry(0.378, 0.024, 8, 18, Math.PI * 0.72),
       darkAnodizedMat,
     );
     frontFender.rotation.y = Math.PI / 2;
     frontFender.rotation.z = 0.25;
-    frontFender.position.set(0, 0.335, -0.14);
+    frontFender.position.set(0, WHEEL_RADIUS_M, -0.14);
     this.frontAssembly.add(frontFender);
 
-    // Twin front fork blades
     for (const side of [-0.062, 0.062]) {
       const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.013, 0.56, 8), this.frameMat);
       fork.position.set(side, 0.57, -0.07);
@@ -633,7 +2491,6 @@ export class BixiBikeRig {
       this.frontAssembly.add(fork);
     }
 
-    // Sculpted riser stem + anodized faceplate clamp
     const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.027, 0.34, 12), darkAnodizedMat);
     stem.position.set(0, 0.96, 0.032);
     stem.rotation.x = 0.22;
@@ -642,20 +2499,30 @@ export class BixiBikeRig {
     const stemClamp = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.064, 14), darkAnodizedMat);
     stemClamp.rotation.z = Math.PI / 2;
     stemClamp.position.set(0, 1.118, 0.072);
+    // Track whether the live camera is actually inside the first-person cockpit (<1.85m from stem clamp)
+    // so hands+sleeves render cleanly on BOTH desktop (~1.25m) & mobile (~1.50m) Handlebars views while
+    // staying hidden mid-swoop during Behind (~3.8m) -> Handlebars or intro camera transitions.
+    stemClamp.onBeforeRender = (_renderer, _scene, camera) => {
+      camera.getWorldPosition(this._camWorldPos);
+      stemClamp.getWorldPosition(this._barWorldPos);
+      const near = this._camWorldPos.distanceToSquared(this._barWorldPos) < 1.85 * 1.85;
+      if (near !== this.camNearCockpit) {
+        this.camNearCockpit = near;
+        this.syncVisibility();
+      }
+    };
     this.frontAssembly.add(stemClamp);
 
-    // Accent ring on stem cap
     const stemCap = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.008, 16), this.accentMat);
     stemCap.position.set(0, 1.148, 0.072);
     this.frontAssembly.add(stemCap);
 
-    // E-BIXI 4-bar LED battery console (cleanly revealed when toggled to Electric Blue!)
     const consoleTex = createEbikeConsoleTexture();
-    this.ownedTextures.push(consoleTex);
+    if (consoleTex) this.ownedTextures.push(consoleTex);
     const consoleMat = new THREE.MeshStandardMaterial({
-      map: consoleTex,
+      map: consoleTex ?? undefined,
       emissive: 0x10b981,
-      emissiveMap: consoleTex,
+      emissiveMap: consoleTex ?? undefined,
       emissiveIntensity: 0.6,
       roughness: 0.25,
     });
@@ -665,7 +2532,6 @@ export class BixiBikeRig {
     this.ebikeConsole.visible = false;
     this.frontAssembly.add(this.ebikeConsole);
 
-    // Swept-back satin aluminum BIXI cruiser handlebars (continuous curve, zero seams!)
     const barCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.345, 1.092, 0.225),
       new THREE.Vector3(-0.22, 1.12, 0.105),
@@ -678,7 +2544,6 @@ export class BixiBikeRig {
     const barMesh = new THREE.Mesh(new THREE.TubeGeometry(barCurve, 40, 0.013, 12, false), satinAlloyMat);
     this.frontAssembly.add(barMesh);
 
-    // Ergonomic sculpted black rubber grips + subtle flange collars & end plugs
     const leftGripCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.348, 1.091, 0.228),
       new THREE.Vector3(-0.295, 1.104, 0.175),
@@ -694,7 +2559,6 @@ export class BixiBikeRig {
       new THREE.Mesh(new THREE.TubeGeometry(rightGripCurve, 14, 0.0195, 12, false), rubberMat),
     );
 
-    // Subtle metallic lock-on grip rings at inner & outer ends
     const ringGeo = new THREE.TorusGeometry(0.0205, 0.0035, 8, 16);
     for (const [rx, ry, rz, rotY] of [
       [-0.245, 1.114, 0.128, -0.78],
@@ -708,37 +2572,36 @@ export class BixiBikeRig {
       this.frontAssembly.add(r);
     }
 
-    // Authentic compact Montreal BIXI left-side rotary twist bell collar (replaces clunky ball!)
+    // Authentic left-side BIXI red-accented rotary twist bell
     const bellBase = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.032, 16), darkAnodizedMat);
     bellBase.position.set(-0.212, 1.119, 0.102);
     bellBase.rotation.set(0.18, 0.65, Math.PI / 2);
     this.frontAssembly.add(bellBase);
 
     this.bellRingMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.027, 0.027, 0.018, 18),
-      satinAlloyMat,
+      new THREE.CylinderGeometry(0.0275, 0.0275, 0.02, 18),
+      this.accentMat,
     );
-    this.bellRingMesh.position.set(-0.195, 1.12, 0.095);
+    this.bellRingMesh.position.set(-0.194, 1.12, 0.094);
     this.bellRingMesh.rotation.set(0.18, 0.55, Math.PI / 2);
     this.frontAssembly.add(this.bellRingMesh);
 
-    // Authentic right-side Shimano 3-speed twist shifter + gear window (`1 2 3`)!
+    // Authentic right-side Shimano 3-speed twist shifter + gear window (`1 2 3`)
     const shifterCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.038, 14), rubberMat);
     shifterCollar.position.set(0.215, 1.118, 0.104);
     shifterCollar.rotation.set(0.18, -0.65, Math.PI / 2);
     this.frontAssembly.add(shifterCollar);
 
     const shifterTex = createShifterWindowTexture();
-    this.ownedTextures.push(shifterTex);
+    if (shifterTex) this.ownedTextures.push(shifterTex);
     const shifterWindow = new THREE.Mesh(
       new THREE.BoxGeometry(0.044, 0.016, 0.028),
-      new THREE.MeshStandardMaterial({ map: shifterTex, roughness: 0.3 }),
+      new THREE.MeshStandardMaterial({ map: shifterTex ?? undefined, roughness: 0.3 }),
     );
     shifterWindow.position.set(0.192, 1.136, 0.092);
     shifterWindow.rotation.set(0.32, -0.35, 0);
     this.frontAssembly.add(shifterWindow);
 
-    // Sculpted Left & Right Aluminum Brake Levers (visibly squeeze when braking!)
     const makeBrakeLever = (side: -1 | 1, pivot: THREE.Group) => {
       pivot.position.set(side * 0.21, 1.106, 0.096);
       pivot.rotation.y = side * -0.58;
@@ -756,8 +2619,6 @@ export class BixiBikeRig {
     makeBrakeLever(-1, this.leftBrakeLever);
     makeBrakeLever(1, this.rightBrakeLever);
 
-    // Curved flexible black brake & 3-speed shifter housing cables looping gracefully
-    // from both handlebar levers down into the headtube (kept clear of rear cargo rack rail!)
     const leftBrakeCableCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.186, 1.102, 0.082),
       new THREE.Vector3(-0.132, 1.036, 0.036),
@@ -782,418 +2643,281 @@ export class BixiBikeRig {
       new THREE.Mesh(new THREE.TubeGeometry(shifterCableCurve, 18, 0.0032, 6, false), cableMat),
     );
 
-    // 7. Stylish Montreal musician cyclist on the BIXI (hidden in first-person handlebars view!):
-    //    Black turtleneck sweater, glossy black guitar slung diagonally across his back,
-    //    black khakis (chinos), and white/black Nike sneakers!
+    // First-person sculpted hands (steer with bars) + shoulder-anchored ribbed sleeves (in bike space)
+    this.firstPersonHandsGroup.name = 'bixi-fp-hands-group';
+    this.firstPersonHandsGroup.visible = false;
+    this.frontAssembly.add(this.firstPersonHandsGroup);
+
+    this.firstPersonSleevesGroup.name = 'bixi-fp-sleeves-group';
+    this.firstPersonSleevesGroup.visible = false;
+    this.bodyLeanGroup.add(this.firstPersonSleevesGroup);
+
+    // 7. Realistic MakeHuman Adult Musician Cyclist + Glossy Black Guitar on Back
     this.riderGroup.name = 'bixi-cyclist';
-    const turtleneckMat = new THREE.MeshStandardMaterial({ color: 0x17191e, roughness: 0.86 });
-    const collarRibMat = new THREE.MeshStandardMaterial({ color: 0x1f2228, roughness: 0.90 });
-    const khakiMat = new THREE.MeshStandardMaterial({ color: 0x1d2026, roughness: 0.92 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b798, roughness: 0.65 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0x221a16, roughness: 0.84 });
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1e1612, roughness: 0.35 });
-    const smileMat = new THREE.MeshStandardMaterial({ color: 0xa85e58, roughness: 0.7 });
-    const shadeMat = new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.18, metalness: 0.45 });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.3, metalness: 0.75 });
-    const guitarBodyMat = new THREE.MeshPhysicalMaterial({
-      color: 0x111317,
-      roughness: 0.22,
-      metalness: 0.28,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.14,
-    });
-    const fretboardMat = new THREE.MeshStandardMaterial({ color: 0x26201c, roughness: 0.65 });
-    const silverMat = new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.25, metalness: 0.85 });
-    const strapMat = new THREE.MeshStandardMaterial({ color: 0x2b2d34, roughness: 0.82 });
-
-    // Nike sneaker side-panel CanvasTexture (Panda Dunk / AF1 style: white leather,
-    // crisp black ankle collar/outsole, and bold high-contrast black Nike Swoosh!)
-    const makeNikeSideTex = (flipX: boolean): THREE.CanvasTexture | null => {
-      if (typeof document === 'undefined') return null;
-      const sc = document.createElement('canvas');
-      sc.width = 256;
-      sc.height = 128;
-      const sctx = sc.getContext('2d');
-      if (!sctx) return null;
-      // Crisp white leather upper
-      sctx.fillStyle = '#f8fafc';
-      sctx.fillRect(0, 0, 256, 128);
-      if (flipX) {
-        sctx.translate(256, 0);
-        sctx.scale(-1, 1);
-      }
-      // Subtle black ankle collar & heel tab (+Z = left/heel side)
-      sctx.fillStyle = '#111317';
-      sctx.fillRect(0, 0, 108, 28);
-      sctx.fillRect(0, 20, 28, 82);
-      // Black lace-area trim & toe overlay stripe
-      sctx.fillRect(198, 72, 58, 30);
-      // Bold black rubber outsole
-      sctx.fillStyle = '#0e1014';
-      sctx.fillRect(0, 96, 256, 32);
-      // Extra-bold iconic curved Nike Swoosh (belly toward toe/midfoot, tail sweeping back to heel)
-      sctx.fillStyle = '#06070a';
-      sctx.beginPath();
-      sctx.moveTo(208, 42);
-      sctx.quadraticCurveTo(186, 88, 128, 82);
-      sctx.quadraticCurveTo(64, 76, 18, 36);
-      sctx.quadraticCurveTo(68, 96, 134, 96);
-      sctx.quadraticCurveTo(204, 96, 208, 42);
-      sctx.closePath();
-      sctx.fill();
-      const tex = new THREE.CanvasTexture(sc);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      this.ownedTextures.push(tex);
-      return tex;
-    };
-    const nikeTexRight = makeNikeSideTex(false);
-    const nikeTexLeft = makeNikeSideTex(true);
-    const nikeRightSideMat = new THREE.MeshStandardMaterial(
-      nikeTexRight ? { map: nikeTexRight, roughness: 0.42 } : { color: 0xf8fafc, roughness: 0.42 },
-    );
-    const nikeLeftSideMat = new THREE.MeshStandardMaterial(
-      nikeTexLeft ? { map: nikeTexLeft, roughness: 0.42 } : { color: 0xf8fafc, roughness: 0.42 },
-    );
-    const nikeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.46 });
-    const nikeBlackMat = new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.65 });
-    const shoeMats: THREE.Material[] = [
-      nikeRightSideMat, // +X outer right side (u=0 heel, u=1 toe)
-      nikeLeftSideMat, // -X outer left side (mirrored so swoosh sweeps back to heel)
-      nikeBlackMat, // +Y collar/tongue
-      nikeBlackMat, // -Y sole bottom
-      nikeWhiteMat, // +Z heel
-      nikeWhiteMat, // -Z toe box
-    ];
-
-    // Subtle vertical ribbing texture for the black turtleneck collar
-    if (typeof document !== 'undefined') {
-      const rc = document.createElement('canvas');
-      rc.width = 128;
-      rc.height = 64;
-      const rctx = rc.getContext('2d');
-      if (rctx) {
-        rctx.fillStyle = '#181b21';
-        rctx.fillRect(0, 0, 128, 64);
-        for (let x = 0; x < 128; x += 8) {
-          rctx.fillStyle = '#252a33';
-          rctx.fillRect(x, 0, 4, 64);
-        }
-        const ribTex = new THREE.CanvasTexture(rc);
-        ribTex.colorSpace = THREE.SRGBColorSpace;
-        ribTex.wrapS = THREE.RepeatWrapping;
-        this.ownedTextures.push(ribTex);
-        collarRibMat.map = ribTex;
-        collarRibMat.color.setHex(0xffffff);
-        collarRibMat.needsUpdate = true;
-      }
-    }
-
-    // Seated black khaki pelvis
-    const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), khakiMat);
-    pelvis.scale.set(1.06, 0.74, 0.94);
-    pelvis.position.set(0, 0.97, 0.35);
-    this.riderGroup.add(pelvis);
-
-    // Athletic sculpted black turtleneck sweater torso (leaning naturally forward toward BIXI bars)
-    const torsoProfile = [
-      new THREE.Vector2(0.001, -0.22),
-      new THREE.Vector2(0.145, -0.20),
-      new THREE.Vector2(0.148, -0.02),
-      new THREE.Vector2(0.172, 0.14),
-      new THREE.Vector2(0.188, 0.22),
-      new THREE.Vector2(0.165, 0.265),
-      new THREE.Vector2(0.088, 0.282),
-      new THREE.Vector2(0.001, 0.284),
-    ];
-    const torsoGeo = new THREE.LatheGeometry(torsoProfile, 14);
-    torsoGeo.scale(1.04, 1.0, 0.80);
-    const torso = new THREE.Mesh(torsoGeo, turtleneckMat);
-    torso.position.set(0, 1.21, 0.26);
-    torso.rotation.x = -0.34;
-    torso.castShadow = true;
-    this.riderGroup.add(torso);
-
-    // Iconic high folded black ribbed turtleneck collar hugging the neck!
-    const turtleCollar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.068, 0.074, 0.105, 16),
-      collarRibMat,
-    );
-    turtleCollar.position.set(0, 1.47, 0.16);
-    turtleCollar.rotation.x = -0.28;
-    this.riderGroup.add(turtleCollar);
-
-    // Glossy BLACK GUITAR slung diagonally across the rider's back!
-    const guitarGroup = new THREE.Group();
-    guitarGroup.name = 'rider-black-guitar';
-    guitarGroup.position.set(0.01, 1.29, 0.42);
-    guitarGroup.rotation.set(-0.34, 0, -0.48);
-
-    const lowerBout = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.165, 0.165, 0.076, 18),
-      guitarBodyMat,
-    );
-    lowerBout.rotation.x = Math.PI / 2;
-    lowerBout.position.set(0, -0.10, 0);
-    lowerBout.castShadow = true;
-
-    const upperBout = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.125, 0.125, 0.076, 18),
-      guitarBodyMat,
-    );
-    upperBout.rotation.x = Math.PI / 2;
-    upperBout.position.set(0, 0.10, 0);
-    upperBout.castShadow = true;
-
-    // Soundhole + crisp silver rosette ring & bridge facing backward (+Z)
-    const soundhole = new THREE.Mesh(
-      new THREE.CircleGeometry(0.048, 16),
-      new THREE.MeshBasicMaterial({ color: 0x050507 }),
-    );
-    soundhole.position.set(0, 0.04, 0.040);
-    const rosette = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.005, 6, 18), silverMat);
-    rosette.position.set(0, 0.04, 0.040);
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.022, 0.012), silverMat);
-    bridge.position.set(0, -0.10, 0.041);
-
-    // Slim fretboard neck rising past his right shoulder + angled headstock + 6 silver tuning pegs!
-    const neckBoard = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.46, 0.028), fretboardMat);
-    neckBoard.position.set(0, 0.41, 0.014);
-    neckBoard.castShadow = true;
-    const strings = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.56, 0.004), silverMat);
-    strings.position.set(0, 0.22, 0.036);
-    const headstock = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.12, 0.024), guitarBodyMat);
-    headstock.position.set(0, 0.69, 0.012);
-    for (const sx of [-0.044, 0.044]) {
-      for (const py of [0.66, 0.695, 0.73]) {
-        const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.02, 6), silverMat);
-        peg.rotation.z = Math.PI / 2;
-        peg.position.set(sx, py, 0.012);
-        guitarGroup.add(peg);
-      }
-    }
-    guitarGroup.add(lowerBout, upperBout, soundhole, rosette, bridge, neckBoard, strings, headstock);
-    this.riderGroup.add(guitarGroup);
-
-    // Diagonal guitar strap wrapping cleanly across the rider's shoulder
-    const strapCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.14, 1.12, 0.41),
-      new THREE.Vector3(-0.18, 1.28, 0.24),
-      new THREE.Vector3(-0.11, 1.42, 0.10),
-      new THREE.Vector3(0.08, 1.36, 0.04),
-      new THREE.Vector3(0.14, 1.41, 0.28),
-    ]);
-    this.riderGroup.add(
-      new THREE.Mesh(new THREE.TubeGeometry(strapCurve, 18, 0.018, 6, false), strapMat),
-    );
-
-    // Head group: modern Montreal short textured dark hair, expressive face & sleek sunglasses
-    this.riderHead.position.set(0, 1.565, 0.12);
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.056, 0.10, 8), skinMat);
-    neck.position.set(0, -0.09, 0.01);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.118, 12, 10), skinMat);
-    head.scale.set(0.95, 1.05, 0.98);
-    head.castShadow = true;
-
-    for (const sx of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 5), eyeMat);
-      eye.position.set(sx * 0.036, 0.012, -0.108);
-      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.024, 0.012), shadeMat);
-      lens.position.set(sx * 0.038, 0.014, -0.116);
-      this.riderHead.add(eye, lens);
-    }
-    const bridgeBar = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.007, 0.01), goldMat);
-    bridgeBar.position.set(0, 0.017, -0.118);
-    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.005, 5, 10, Math.PI), smileMat);
-    smile.rotation.set(0, Math.PI, Math.PI);
-    smile.position.set(0, -0.038, -0.110);
-
-    // Sleek short wavy dark hair crop + subtle nape
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.126, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-      hairMat,
-    );
-    hair.position.set(0, 0.018, 0.012);
-    hair.rotation.x = 0.25;
-    const hairTopWave = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.11, 5, 8), hairMat);
-    hairTopWave.rotation.z = Math.PI * 0.44;
-    hairTopWave.position.set(0.015, 0.112, -0.032);
-    const hairNape = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), hairMat);
-    hairNape.scale.set(1.06, 0.85, 0.78);
-    hairNape.position.set(0, -0.025, 0.068);
-    this.riderHead.add(neck, head, bridgeBar, smile, hair, hairTopWave, hairNape);
-    this.riderGroup.add(this.riderHead);
-
-    // Two-segment arms (shoulder -> relaxed elbow -> hand gripping the actual rubber grips inside frontAssembly!)
-    const upperArmGeo = new THREE.CapsuleGeometry(0.044, 0.18, 6, 10);
-    const forearmGeo = new THREE.CapsuleGeometry(0.039, 0.18, 6, 10);
-    const elbowGeo = new THREE.SphereGeometry(0.042, 8, 8);
-    const handGeo = new THREE.SphereGeometry(0.041, 8, 8);
-    this.leftArm.geometry = upperArmGeo;
-    this.leftArm.material = turtleneckMat;
-    this.leftArm.castShadow = true;
-    this.rightArm.geometry = upperArmGeo;
-    this.rightArm.material = turtleneckMat;
-    this.rightArm.castShadow = true;
-    this.leftForearm.geometry = forearmGeo;
-    this.leftForearm.material = turtleneckMat;
-    this.leftForearm.castShadow = true;
-    this.rightForearm.geometry = forearmGeo;
-    this.rightForearm.material = turtleneckMat;
-    this.rightForearm.castShadow = true;
-    this.leftElbow.geometry = elbowGeo;
-    this.leftElbow.material = turtleneckMat;
-    this.rightElbow.geometry = elbowGeo;
-    this.rightElbow.material = turtleneckMat;
-    this.leftHand.geometry = handGeo;
-    this.leftHand.material = skinMat;
-    this.rightHand.geometry = handGeo;
-    this.rightHand.material = skinMat;
-    this.riderGroup.add(
-      this.leftArm,
-      this.rightArm,
-      this.leftForearm,
-      this.rightForearm,
-      this.leftElbow,
-      this.rightElbow,
-      this.leftHand,
-      this.rightHand,
-    );
-    this.updateRiderArms(0);
-
-    // Articulated left & right pedaling legs: black khakis + white/black Nike sneakers!
-    // Exact 2-bone IK lengths (thigh L1=0.39, shin L2=0.40) keep sneakers locked onto spinning pedals!
-    const thighGeo = new THREE.CapsuleGeometry(0.062, 0.30, 4, 8);
-    thighGeo.translate(0, -0.195, 0);
-    const shinGeo = new THREE.CapsuleGeometry(0.048, 0.31, 4, 8);
-    shinGeo.translate(0, -0.20, 0);
-    const shoeGeo = new THREE.BoxGeometry(0.104, 0.082, 0.235);
-
-    this.leftHip.position.set(-0.13, 0.94, 0.34);
-    this.rightHip.position.set(0.13, 0.94, 0.34);
-    this.leftHip.add(new THREE.Mesh(thighGeo, khakiMat));
-    this.rightHip.add(new THREE.Mesh(thighGeo, khakiMat));
-
-    this.leftKnee.position.set(0, -0.39, 0);
-    this.rightKnee.position.set(0, -0.39, 0);
-    const lShin = new THREE.Mesh(shinGeo, khakiMat);
-    const rShin = new THREE.Mesh(shinGeo, khakiMat);
-    const lShoeMesh = new THREE.Mesh(shoeGeo, shoeMats);
-    lShoeMesh.position.set(-0.015, 0.0, -0.055);
-    const rShoeMesh = new THREE.Mesh(shoeGeo, shoeMats);
-    rShoeMesh.position.set(0.015, 0.0, -0.055);
-    this.leftShoe.position.set(0, -0.40, 0);
-    this.rightShoe.position.set(0, -0.40, 0);
-    this.leftShoe.add(lShoeMesh);
-    this.rightShoe.add(rShoeMesh);
-    this.leftKnee.add(lShin, this.leftShoe);
-    this.rightKnee.add(rShin, this.rightShoe);
-
-    this.leftHip.add(this.leftKnee);
-    this.rightHip.add(this.rightKnee);
-    this.riderGroup.add(this.leftHip, this.rightHip);
-    this.updateRiderLegsIK(0);
-
     this.riderGroup.visible = false; // starts hidden in first-person handlebars view
+
+    // Glossy black guitar + diagonal strap rigid-linked to rider's chest bone (bone 3)
+    this.guitarChestAnchor = buildRealisticBlackGuitar(this.ownedTextures);
+    this.guitarChestAnchor.visible = false; // revealed as soon as mtl_rider mesh loads
+    this.riderGroup.add(this.guitarChestAnchor);
+
     this.bodyLeanGroup.add(this.riderGroup);
+
+    // Initialize the rider's stylish black turtleneck, dark trousers, dark hair & white sneaker palette
+    this.initRiderPalette();
+
+    if (typeof window !== 'undefined' && typeof createImageBitmap !== 'undefined') {
+      this.riderWeaveTex = createMakeHumanWeaveTexture();
+      this.ownedTextures.push(this.riderWeaveTex);
+      void this.loadRealisticRider();
+      void this.loadFirstPersonHands();
+    }
+  }
+
+  private initRiderPalette(): void {
+    const out = this.riderBoneData;
+    // Slot 0: fix (sunglasses, white sneaker soles) -> untinted
+    writeSingleSlotLinear(out, 0, 0xffffff, MH_SLOT_ROUGHNESS[0], 1.0);
+    // Slot 1: skin -> keep exact baked natural skin tone
+    writeSingleSlotLinear(out, 1, 0xffffff, MH_SLOT_ROUGHNESS[1], 1.0);
+    // Slot 2: hair -> deep espresso brown-black
+    writeSingleSlotLinear(out, 2, 0x241a15, MH_SLOT_ROUGHNESS[2], 0.95);
+    // Slot 3: top (black ribbed turtleneck sweater) -> rich charcoal-black + woven flag (+2)
+    writeSingleSlotLinear(out, 3, 0x16181e, 2 + 0.92, 1.0);
+    // Slot 4: jacket (unused)
+    writeSingleSlotLinear(out, 4, 0x191b22, 2 + 0.88, 1.0);
+    // Slot 5: bottom (dark tailored chinos/trousers) -> deep slate-black + woven flag (+2)
+    writeSingleSlotLinear(out, 5, 0x20242c, 2 + 0.9, 1.0);
+    // Slot 6: shoes (crisp off-white streetwear trainers with dark flash)
+    writeSingleSlotLinear(out, 6, 0xeaeef3, 0.44, 0.92);
+    // Slots 7..10: accessories/held fallback
+    writeSingleSlotLinear(out, 7, 0x22252d, 2 + 0.86, 1.0);
+    writeSingleSlotLinear(out, 8, 0x1d2026, 0.6, 1.0);
+    writeSingleSlotLinear(out, 9, 0x2b2d34, 0.8, 1.0);
+    writeSingleSlotLinear(out, 10, 0x2b2d34, 0.5, 1.0);
+  }
+
+  private async loadRealisticRider(): Promise<void> {
+    try {
+      const asset = await loadMakeHumanBodyAsset(RIDER_MODEL_URL, { lodLevel: 0 });
+      if (!asset || this.disposed) {
+        if (asset) {
+          asset.geometry.dispose();
+          asset.albedoTex.dispose();
+          asset.auxTex.dispose();
+        }
+        return;
+      }
+      this.riderAsset = asset;
+      this.ownedTextures.push(asset.albedoTex, asset.auxTex);
+
+      const { material, depthMaterial } = createMakeHumanCyclistMaterials({
+        name: 'montreal-hero-rider',
+        bonesTex: this.riderBonesTex,
+        albedoTex: asset.albedoTex,
+        auxTex: asset.auxTex,
+        weaveTex: this.riderWeaveTex!,
+        instanced: false,
+      });
+      this.riderDepthMat = depthMaterial;
+
+      const mesh = new THREE.Mesh(asset.geometry, material);
+      mesh.name = 'bixi-makehuman-rider';
+      mesh.customDepthMaterial = depthMaterial;
+      mesh.scale.setScalar(asset.bixiScale);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+
+      this.riderMesh = mesh;
+      this.riderGroup.add(mesh);
+      this.guitarChestAnchor.visible = true;
+      this.riderReady = true;
+
+      // Apply initial pose immediately so first visible frame is never T-pose
+      this.poseRider(0, 0);
+      this.syncVisibility();
+    } catch {
+      // Keep running cleanly without crashing if fetch is unavailable
+    }
+  }
+
+  private async loadFirstPersonHands(): Promise<void> {
+    try {
+      const [gripResp, colorBmp, reliefTex] = await Promise.all([
+        fetch(`${HERO_GRIP_BASE_URL}/hero-grip.json`),
+        decodeUrlBitmap(`${HERO_GRIP_BASE_URL}/hero-grip.webp`),
+        decodeReliefTexture(`${HERO_GRIP_BASE_URL}/hero-grip-n.webp`),
+      ]);
+      if (!gripResp.ok || this.disposed) {
+        colorBmp.close();
+        reliefTex.dispose();
+        return;
+      }
+      const gripJson = (await gripResp.json()) as HeroGripJson;
+      if (this.disposed) {
+        colorBmp.close();
+        reliefTex.dispose();
+        return;
+      }
+
+      const colorTex = new THREE.Texture(colorBmp);
+      colorTex.flipY = false;
+      colorTex.anisotropy = 8;
+      colorTex.colorSpace = THREE.SRGBColorSpace;
+      colorTex.needsUpdate = true;
+
+      const fineTex = createSkinPoreTile();
+      this.ownedTextures.push(colorTex, reliefTex, fineTex);
+
+      const handMat = createBorisHandSkinMaterial(colorTex, reliefTex, fineTex);
+      const cuffTex = createRibbedCuffTexture();
+      if (cuffTex) {
+        cuffTex.repeat.set(3, 8);
+        this.ownedTextures.push(cuffTex);
+      }
+      const cuffMat = new THREE.MeshStandardMaterial({
+        map: cuffTex ?? undefined,
+        color: cuffTex ? 0xffffff : 0x16181e,
+        roughness: 0.92,
+        metalness: 0.0,
+      });
+
+      // Align each sculpted hand cleanly onto our 45°-swept BIXI rubber grips:
+      // Right grip runs from outer (+0.348, 1.091, +0.228) toward inner (+0.242, 1.115, +0.125).
+      // Shifting palm center slightly inward (±0.289, 1.105, +0.169) locks the hand axis within
+      // ~1.3 mm of the rubber grip tube while keeping the wrist flush at the outer grip collar.
+      const alongZ = 0.135;
+      const pitch = 0.16;
+      const cosP = Math.cos(pitch);
+      const sinP = Math.sin(pitch);
+
+      // Shared tapered unit-length ribbed turtleneck sleeve (y = 0 at wrist cuff -> y = 1 at shoulder)
+      const sleeveGeo = new THREE.CylinderGeometry(0.046, 0.0285, 1.0, 16, 8, false);
+      sleeveGeo.translate(0, 0.5, 0);
+
+      for (const side of [-1, 1] as const) {
+        const isLeft = side === -1;
+        const handPivot = new THREE.Group();
+        const yaw = side * 0.78;
+        const sinY = Math.sin(yaw);
+        const cosY = Math.cos(yaw);
+        const offX = -alongZ * cosP * sinY;
+        const offY = alongZ * sinP;
+        const offZ = -alongZ * cosP * cosY;
+
+        handPivot.position.set(
+          side * 0.289 - offX,
+          1.105 - offY,
+          0.169 - offZ,
+        );
+        handPivot.rotation.set(pitch, yaw, side * -0.1, 'YXZ');
+
+        const handMesh = new THREE.Mesh(buildGripHandGeometry(gripJson, isLeft), handMat);
+        handMesh.castShadow = true;
+        handMesh.receiveShadow = true;
+        handPivot.add(handMesh);
+        this.firstPersonHandsGroup.add(handPivot);
+
+        // Record wrist cuff origin in frontAssembly space (tucked neatly onto wrist skin)
+        handPivot.updateMatrix();
+        const wristTarget = isLeft ? this.fpLeftWristLocal : this.fpRightWristLocal;
+        wristTarget.set(side * -0.005, 0.0475, -0.062).applyMatrix4(handPivot.matrix);
+
+        const sleeveMesh = new THREE.Mesh(sleeveGeo, cuffMat);
+        sleeveMesh.castShadow = true;
+        sleeveMesh.receiveShadow = true;
+        this.firstPersonSleevesGroup.add(sleeveMesh);
+        if (isLeft) this.fpLeftSleeve = sleeveMesh;
+        else this.fpRightSleeve = sleeveMesh;
+      }
+
+      this.fpHandsLoaded = true;
+      this.updateFirstPersonSleeves(this.lastSteerAngle);
+      this.syncVisibility();
+    } catch {
+      // Optional visual enhancement; bare handlebars remain clean if assets unavailable
+    }
+  }
+
+  private syncVisibility(): void {
+    this.riderGroup.visible = this.riderVisibleRequested;
+    // Show sculpted first-person hands & sleeves ONLY in Handlebars cockpit (never mid-swoop from Behind!)
+    const showFp = !this.riderVisibleRequested && this.fpHandsLoaded && this.camNearCockpit;
+    this.firstPersonHandsGroup.visible = showFp;
+    this.firstPersonSleevesGroup.visible = showFp;
+  }
+
+  /** Pivots both first-person black turtleneck sleeves cleanly from steered wrists to shoulders (zero allocations). */
+  private updateFirstPersonSleeves(steerAngle: number): void {
+    if (!this.fpLeftSleeve || !this.fpRightSleeve) return;
+    const cosS = Math.cos(steerAngle);
+    const sinS = Math.sin(steerAngle);
+
+    for (let k = 0; k < 2; k++) {
+      const side = k === 0 ? -1 : 1;
+      const wLocal = k === 0 ? this.fpLeftWristLocal : this.fpRightWristLocal;
+      const sleeve = k === 0 ? this.fpLeftSleeve : this.fpRightSleeve;
+      const wx = wLocal.x * cosS + wLocal.z * sinS;
+      const wz = BIXI_CYCLE_GEOM.steerPivotZ - wLocal.x * sinS + wLocal.z * cosS;
+      this._fpWristBike.set(wx, wLocal.y, wz);
+      // Shoulder anchor sits naturally below both desktop (eyeY 1.54, z 0.64) and mobile (eyeY 1.68, z 0.90) frustums
+      this._fpShoulderBike.set(side * 0.215, 1.18, 0.52);
+      this._fpArmDir.subVectors(this._fpShoulderBike, this._fpWristBike);
+      const len = this._fpArmDir.length();
+      if (len > 1e-4) {
+        this._fpArmDir.divideScalar(len);
+        sleeve.position.copy(this._fpWristBike);
+        sleeve.quaternion.setFromUnitVectors(this._upAxis, this._fpArmDir);
+        sleeve.scale.set(1, len, 1);
+      }
+    }
+  }
+
+  private poseRider(steerAngle: number, speedMs: number): void {
+    if (!this.riderAsset || !this.riderMesh) return;
+    solveBixiCyclePose(
+      this.riderAsset,
+      {
+        crankRot: this.crankAssembly.rotation.x,
+        scale: this.riderAsset.bixiScale,
+        steerAngle,
+        effort: this.effortSmoothed,
+        timeSec: this.elapsedSec,
+        seed: 24,
+        lookYaw: steerAngle * 0.65,
+        nod: speedMs > 7 ? 0.06 : 0.02,
+        footDown: this.footDownBlend,
+        bellBlend: this.bellJiggle,
+        swing: 1.0,
+      },
+      this.riderBoneData,
+      this._chestMatrix,
+    );
+    this.riderBonesTex.needsUpdate = true;
+
+    // Lock the glossy black guitar + diagonal strap directly to the posed chest bone!
+    this.guitarChestAnchor.matrix.copy(this._chestMatrix);
+    this.guitarChestAnchor.matrixWorldNeedsUpdate = true;
   }
 
   setRiderVisible(visible: boolean): void {
-    this.riderGroup.visible = visible;
+    this.riderVisibleRequested = visible;
+    this.syncVisibility();
   }
 
   setEbike(isEbike: boolean): void {
-    // Classic Montreal BIXI = Satin Midnight Grey + Crimson Red accents
-    // Electric BIXI = Vibrant Electric Blue (#0077ed) + 4-LED green battery bar console!
     this.frameMat.color.setHex(isEbike ? 0x0077ed : 0x4b5563);
     this.accentMat.color.setHex(isEbike ? 0x0ea5e9 : 0xd92d38);
     this.bungeeMat.color.setHex(isEbike ? 0x0077ed : 0xd92d38);
     this.badgeMat.map = isEbike ? this.ebikeBadgeTex : this.classicBadgeTex;
+    this.badgeMat.color.setHex(this.badgeMat.map ? 0xffffff : isEbike ? 0x0077ed : 0xd92d38);
     this.badgeMat.needsUpdate = true;
     this.ebikeConsole.visible = isEbike;
   }
 
   triggerBellAnimation(): void {
     this.bellJiggle = 1.0;
-  }
-
-  private readonly _armUpAxis = new THREE.Vector3(0, 1, 0);
-  private readonly _armDir = new THREE.Vector3();
-  private readonly _armShoulder = new THREE.Vector3();
-  private readonly _armGrip = new THREE.Vector3();
-  private readonly _armElbow = new THREE.Vector3();
-
-  private updateRiderArms(steerAngle: number): void {
-    const upAxis = this._armUpAxis;
-    const dir = this._armDir;
-    const shoulder = this._armShoulder;
-    const grip = this._armGrip;
-    const elbow = this._armElbow;
-    const cosS = Math.cos(steerAngle);
-    const sinS = Math.sin(steerAngle);
-    const placeSeg = (mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3, baseLen: number) => {
-      dir.subVectors(b, a);
-      const len = dir.length();
-      mesh.position.addVectors(a, b).multiplyScalar(0.5);
-      if (len > 1e-4) {
-        mesh.quaternion.setFromUnitVectors(upAxis, dir.divideScalar(len));
-        mesh.scale.set(1, len / baseLen, 1);
-      }
-    };
-    const pairs: Array<[-1 | 1, THREE.Mesh, THREE.Mesh, THREE.Mesh, THREE.Mesh]> = [
-      [-1, this.leftArm, this.leftElbow, this.leftForearm, this.leftHand],
-      [1, this.rightArm, this.rightElbow, this.rightForearm, this.rightHand],
-    ];
-    for (const [side, upper, elbowMesh, fore, hand] of pairs) {
-      shoulder.set(side * 0.172, 1.385, 0.175);
-      // Grip midpoint inside frontAssembly (origin at 0, 0, -0.44): (side * 0.295, 1.104, 0.175)
-      const gx = side * 0.295;
-      const gz = 0.175;
-      const rotX = gx * cosS + gz * sinS;
-      const rotZ = -gx * sinS + gz * cosS;
-      grip.set(rotX, 1.116, -0.44 + rotZ);
-      // Natural slightly bent outward-downward elbow between shoulder and grip
-      elbow.lerpVectors(shoulder, grip, 0.52);
-      elbow.x += side * 0.042;
-      elbow.y -= 0.055;
-      elbow.z += 0.015;
-      placeSeg(upper, shoulder, elbow, 0.268);
-      elbowMesh.position.copy(elbow);
-      placeSeg(fore, elbow, grip, 0.258);
-      hand.position.copy(grip);
-    }
-  }
-
-  private updateRiderLegsIK(crankAngle: number): void {
-    const L1 = 0.39;
-    const L2 = 0.40;
-    const solve = (
-      side: -1 | 1,
-      hip: THREE.Group,
-      knee: THREE.Group,
-      shoe: THREE.Group,
-    ) => {
-      // Pedal center inside crankAssembly (pivot 0, 0.335, 0.14): (side * 0.145, side * 0.145, 0)
-      // Three.js rotateX(a): (0, y0, 0) -> (0, y0*cos(a), y0*sin(a))
-      const y0 = side * 0.145;
-      const pedalY = 0.335 + y0 * Math.cos(crankAngle);
-      const pedalZ = 0.14 + y0 * Math.sin(crankAngle);
-      // Sit shoe sole (+0.041 half-height) cleanly on top of pedal (+0.011 half-height)
-      const ty = pedalY + 0.052;
-      const tz = pedalZ;
-      const dy = ty - hip.position.y;
-      const dz = tz - hip.position.z;
-      const d = Math.max(0.05, Math.min(L1 + L2 - 0.005, Math.hypot(dy, dz)));
-      const phi = Math.atan2(-dz, -dy);
-      const cosA = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d)));
-      const cosB = Math.max(-1, Math.min(1, (L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2)));
-      const rx1 = phi + Math.acos(cosA);
-      const rx2 = -(Math.PI - Math.acos(cosB));
-      hip.rotation.x = rx1;
-      knee.rotation.x = rx2;
-      shoe.rotation.x = -(rx1 + rx2);
-    };
-    solve(-1, this.leftHip, this.leftKnee, this.leftShoe);
-    solve(1, this.rightHip, this.rightKnee, this.rightShoe);
   }
 
   update(params: {
@@ -1205,47 +2929,69 @@ export class BixiBikeRig {
     braking?: boolean;
   }): void {
     const { dt, speedMs, steerAngle, hopY, pedaling, braking = false } = params;
+    const clampedDt = Math.min(0.05, Math.max(0, dt));
+    this.elapsedSec += clampedDt;
 
-    this.wheelAngle -= (speedMs * dt) / 0.335;
+    // Wheel spin locked exactly to travel distance
+    this.wheelAngle -= (speedMs * clampedDt) / WHEEL_RADIUS_M;
     this.frontWheel.rotation.x = this.wheelAngle;
     this.rearWheel.rotation.x = this.wheelAngle;
 
-    // Spin crankset smoothly when pedaling & keep cyclist legs/arms locked to pedals & grips!
-    if (pedaling && speedMs > 0.3) {
-      this.crankAssembly.rotation.x -= speedMs * dt * 1.45;
+    // Crank cadence strictly locked to wheel speed when pedaling (freewheels when coasting)
+    const isActivelyPedaling = pedaling && speedMs > 0.15;
+    if (isActivelyPedaling) {
+      this.crankAssembly.rotation.x -= (speedMs * clampedDt) / CRANK_METERS_PER_RAD;
     }
-    if (this.riderGroup.visible) {
-      this.updateRiderLegsIK(this.crankAssembly.rotation.x);
-      this.updateRiderArms(steerAngle);
-      this.riderHead.rotation.y = steerAngle * 0.55;
-    }
+    // Keep both pedal platforms horizontal throughout the 360° crank stroke
+    const counterRot = -this.crankAssembly.rotation.x;
+    this.leftPedalPivot.rotation.x = counterRot;
+    this.rightPedalPivot.rotation.x = counterRot;
 
+    this.lastSteerAngle = steerAngle;
     this.frontAssembly.rotation.y = steerAngle;
+    if (this.firstPersonSleevesGroup.visible) {
+      this.updateFirstPersonSleeves(steerAngle);
+    }
 
     // Smooth squeeze animation on brake levers when braking
     const targetBrake = braking ? 1 : 0;
-    this.brakePull += (targetBrake - this.brakePull) * Math.min(1, dt * 14);
+    this.brakePull += (targetBrake - this.brakePull) * Math.min(1, clampedDt * 14);
     this.leftBrakeLever.rotation.y = 0.58 - this.brakePull * 0.24;
     this.rightBrakeLever.rotation.y = -0.58 + this.brakePull * 0.24;
 
-    // Positive rotation.z leans +Y toward -X (left), matching positive steerAngle (left turn).
-    // Gate smoothly to 0 at standstill (< 0.25 m/s) so wall stops never leave the bike leaning or twitching.
-    const leanTarget =
-      speedMs < 0.25 ? 0 : steerAngle * Math.min(1, (speedMs - 0.25) / 7.25) * 0.42;
-    const cadenceSway = pedaling && speedMs > 0.6 ? Math.sin(this.wheelAngle * 0.45) * 0.022 : 0;
+    // Smooth effort & standstill left-foot touch-down blend (like boris-bikes `feel.foot`)
+    const targetEffort = isActivelyPedaling ? clamp(speedMs / 6.5, 0.3, 1.0) : 0;
+    this.effortSmoothed += (targetEffort - this.effortSmoothed) * Math.min(1, clampedDt * 6);
+    const targetFootDown = speedMs < 0.2 && hopY <= 0.01 ? 1 : 0;
+    this.footDownBlend += (targetFootDown - this.footDownBlend) * Math.min(1, clampedDt * 5.5);
+    if (this.footDownBlend < 0.002) this.footDownBlend = 0;
+
+    // Realistic corner turn lean + subtle cadence sway + slight standstill left tip
+    const speedLeanFactor = speedMs < 0.25 ? 0 : Math.min(1, (speedMs - 0.25) / 6.8);
+    const leanTarget = steerAngle * speedLeanFactor * 0.44 + this.footDownBlend * 0.055;
+    const cadenceSway =
+      isActivelyPedaling && speedMs > 0.6
+        ? Math.sin(this.crankAssembly.rotation.x) * 0.018 * this.effortSmoothed
+        : 0;
     this.bodyLeanGroup.rotation.z +=
-      (leanTarget + cadenceSway - this.bodyLeanGroup.rotation.z) * Math.min(1, dt * 10);
+      (leanTarget + cadenceSway - this.bodyLeanGroup.rotation.z) * Math.min(1, clampedDt * 10);
     if (leanTarget === 0 && cadenceSway === 0 && Math.abs(this.bodyLeanGroup.rotation.z) < 1e-4) {
       this.bodyLeanGroup.rotation.z = 0;
     }
     this.bodyLeanGroup.position.y = hopY;
 
-    // Crisp twist-bell vibration when ringing!
+    // Crisp twist-bell vibration when ringing
     if (this.bellJiggle > 0.01) {
-      this.bellJiggle = Math.max(0, this.bellJiggle - dt * 3.8);
+      this.bellJiggle = Math.max(0, this.bellJiggle - clampedDt * 3.8);
       this.bellRingMesh.rotation.y = 0.55 + Math.sin(this.bellJiggle * 38) * 0.35 * this.bellJiggle;
     } else {
+      this.bellJiggle = 0;
       this.bellRingMesh.rotation.y = 0.55;
+    }
+
+    // Update GPU-skinned MakeHuman rider & chest-locked guitar only when third-person visible
+    if (this.riderGroup.visible && this.riderReady) {
+      this.poseRider(steerAngle, speedMs);
     }
   }
 
@@ -1256,6 +3002,8 @@ export class BixiBikeRig {
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
     const texs = new Set<THREE.Texture>(this.ownedTextures);
+    texs.add(this.riderBonesTex);
+    if (this.riderDepthMat) mats.add(this.riderDepthMat);
 
     this.root.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) {
@@ -1271,6 +3019,7 @@ export class BixiBikeRig {
           if (std.map) texs.add(std.map);
           if (std.emissiveMap) texs.add(std.emissiveMap);
           if (std.roughnessMap) texs.add(std.roughnessMap);
+          if (std.normalMap) texs.add(std.normalMap);
         }
       }
     });
