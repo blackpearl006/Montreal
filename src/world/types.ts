@@ -545,9 +545,9 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     shortFr: 'Grande Roue',
     subtitleEn: '60 m Ferris wheel on water island, footbridge, Christmas tree & tickets',
     subtitleFr: 'Grande roue de 60 m sur l’eau, passerelle, sapin de Noël et billetterie',
-    x: 1386.9,
-    z: -392.6,
-    headingDeg: 111.0,
+    x: 1416.0,
+    z: -380.0,
+    headingDeg: 110.0,
     moodHint: 'blue-hour',
   },
   {
