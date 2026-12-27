@@ -547,7 +547,7 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     subtitleFr: 'Grande roue de 60 m sur l’eau, passerelle, sapin de Noël et billetterie',
     x: 1416.0,
     z: -380.0,
-    headingDeg: 110.0,
+    headingDeg: 108.0,
     moodHint: 'blue-hour',
   },
   {
