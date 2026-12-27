@@ -25,6 +25,11 @@ export interface AdaptiveQualityOptions {
   warmupFrames?: number;
 }
 
+export interface RecordFrameOptions {
+  /** True while spatial/LOD2 chunks are streaming or hydrating; ignores reading to prevent tier thrashing. */
+  streaming?: boolean;
+}
+
 const EWMA_ALPHA = 0.08;
 const INITIAL_EWMA_MS = 16.67;
 const MAX_VALID_FRAME_MS = 250;
@@ -33,12 +38,18 @@ const CLAMPED_SAMPLE_MS = 100;
 const DOWNGRADE_EWMA_MS = 24.0;
 const DOWNGRADE_SUSTAIN_MS = 1800;
 
-const UPGRADE_EWMA_MS = 15.5;
-const UPGRADE_SUSTAIN_MS = 4500;
+// Kept strictly above 60 Hz vsync (16.67 ms) so desktop recovers cleanly from heavy-spot dips
+// (e.g. Mount Royal -> McGill/Plateau) without ping-ponging inside the [19.2, 24.0] deadband.
+const UPGRADE_MEDIUM_EWMA_MS = 19.2;
+const UPGRADE_HIGH_EWMA_MS = 18.2;
+const UPGRADE_SUSTAIN_MS = 3000;
+const TIER_CHANGE_COOLDOWN_MS = 5000;
 
 /**
  * Pure, DOM-free and Three.js-free hysteretic 3-tier rolling frame-time EWMA controller.
- * Steps down when EWMA > 24ms for 1.8s; steps back up when EWMA < 15.5ms for 4.5s.
+ * Steps down when EWMA > 24ms for >= 1.8s; steps back up when EWMA < 19.2ms (low->medium)
+ * or < 18.2ms (medium->high) for >= 3.0s; enforces a >= 5.0s cooldown after every tier change
+ * and ignores readings during chunk-streaming spikes.
  */
 export class AdaptiveQuality {
   private readonly isMobile: boolean;
@@ -48,6 +59,7 @@ export class AdaptiveQuality {
   private warmupRemaining: number;
   private aboveHighSinceMs: number | null = null;
   private belowLowSinceMs: number | null = null;
+  private lastTransitionAtMs: number | null = null;
   private syntheticClockMs = 0;
 
   constructor(opts: AdaptiveQualityOptions = {}) {
@@ -70,10 +82,27 @@ export class AdaptiveQuality {
   }
 
   /**
+   * Ignores at least the next `frames` samples after a chunk/LOD2 GPU upload or tier rebind
+   * without shortening an already-longer teleport/boot warmup window.
+   */
+  noteStreamingSpike(frames = 3): void {
+    const n = Math.max(0, Math.floor(frames));
+    if (n > this.warmupRemaining) {
+      this.warmupRemaining = n;
+    }
+    this.aboveHighSinceMs = null;
+    this.belowLowSinceMs = null;
+  }
+
+  /**
    * Records a rendered frame duration in ms and returns the updated QualityBudget
    * only when a tier transition occurs (otherwise returns null).
    */
-  recordFrame(frameMs: number, now?: number): QualityBudget | null {
+  recordFrame(
+    frameMs: number,
+    now?: number,
+    opts?: RecordFrameOptions,
+  ): QualityBudget | null {
     if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs > MAX_VALID_FRAME_MS) {
       return null;
     }
@@ -84,23 +113,36 @@ export class AdaptiveQuality {
         ? now
         : (this.syntheticClockMs += sample);
 
+    if (opts?.streaming) {
+      this.aboveHighSinceMs = null;
+      this.belowLowSinceMs = null;
+      return null;
+    }
+
     if (this.warmupRemaining > 0) {
       this.warmupRemaining--;
+      this.aboveHighSinceMs = null;
+      this.belowLowSinceMs = null;
       return null;
     }
 
     this.ewmaMs += EWMA_ALPHA * (sample - this.ewmaMs);
 
-    // Step down if sustained frame time exceeds 24ms for >= 1.8s
+    const cooldownReady =
+      this.lastTransitionAtMs === null ||
+      ts - this.lastTransitionAtMs >= TIER_CHANGE_COOLDOWN_MS;
+
+    // Step down if sustained frame time exceeds 24ms for >= 1.8s (after >= 5s cooldown)
     if (this.ewmaMs > DOWNGRADE_EWMA_MS) {
       this.belowLowSinceMs = null;
       if (this.tier !== 'low') {
         if (this.aboveHighSinceMs === null) {
           this.aboveHighSinceMs = ts;
-        } else if (ts - this.aboveHighSinceMs >= DOWNGRADE_SUSTAIN_MS) {
+        } else if (cooldownReady && ts - this.aboveHighSinceMs >= DOWNGRADE_SUSTAIN_MS) {
           this.tier = this.tier === 'high' ? 'medium' : 'low';
           this.aboveHighSinceMs = null;
           this.belowLowSinceMs = null;
+          this.lastTransitionAtMs = ts;
           return this.getBudget();
         }
       }
@@ -109,15 +151,19 @@ export class AdaptiveQuality {
 
     this.aboveHighSinceMs = null;
 
-    // Step back up if sustained frame time stays below 15.5ms for >= 4.5s
-    if (this.ewmaMs < UPGRADE_EWMA_MS) {
+    // Step back up if sustained frame time stays below 60 Hz recovery threshold for >= 3.0s
+    // (after >= 5s cooldown since last tier change)
+    const upgradeThresholdMs =
+      this.tier === 'low' ? UPGRADE_MEDIUM_EWMA_MS : UPGRADE_HIGH_EWMA_MS;
+    if (this.ewmaMs < upgradeThresholdMs) {
       if (this.tier !== 'high') {
         if (this.belowLowSinceMs === null) {
           this.belowLowSinceMs = ts;
-        } else if (ts - this.belowLowSinceMs >= UPGRADE_SUSTAIN_MS) {
+        } else if (cooldownReady && ts - this.belowLowSinceMs >= UPGRADE_SUSTAIN_MS) {
           this.tier = this.tier === 'low' ? 'medium' : 'high';
           this.belowLowSinceMs = null;
           this.aboveHighSinceMs = null;
+          this.lastTransitionAtMs = ts;
           return this.getBudget();
         }
       }
@@ -140,6 +186,7 @@ export class AdaptiveQuality {
     this.tier = tier;
     this.aboveHighSinceMs = null;
     this.belowLowSinceMs = null;
+    this.lastTransitionAtMs = null;
     return this.getBudget();
   }
 

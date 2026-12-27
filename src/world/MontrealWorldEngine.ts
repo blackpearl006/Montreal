@@ -304,6 +304,7 @@ export class MontrealWorldEngine {
     this.lod2 = new Lod2BuildingManager({
       onChunkVisualAttached: () => {
         this.shadowForceDirty = true;
+        this.quality.noteStreamingSpike(3);
       },
     });
     this.lod2ReadyPromise = enableLod2 ? this.lod2.loadIndex('./lod2/') : Promise.resolve();
@@ -389,6 +390,7 @@ export class MontrealWorldEngine {
         this.syncBusStopsToTraffic();
         this.shadowForceDirty = true;
         this.streetLifeNeedsSync = true;
+        this.quality.noteStreamingSpike(3);
       },
       onChunkRemoved: (key) => {
         this.soul.removeChunkMurals(key);
@@ -1831,7 +1833,8 @@ export class MontrealWorldEngine {
     // 1. 1-chunk-per-rAF GPU hydration from ChunkWorkerClient
     const preState = this.physics.getState();
     const preFocus = this.cameraRig.getFocusXZ(preState.x, preState.z);
-    if (this.chunkStore.drainReadyQueue(rawFrameMs, preFocus.x, preFocus.z) > 0 || this.streetLifeNeedsSync) {
+    const drainedChunks = this.chunkStore.drainReadyQueue(rawFrameMs, preFocus.x, preFocus.z);
+    if (drainedChunks > 0 || this.streetLifeNeedsSync) {
       this.streetLifeNeedsSync = false;
       this.refreshStreetLife();
     }
@@ -2257,12 +2260,16 @@ export class MontrealWorldEngine {
       }
     }
 
-    const nextBudget = this.quality.recordFrame(rawFrameMs, now);
+    const isChunkStreaming = drainedChunks > 0 || this.chunkStore.pendingCount > 0;
+    const nextBudget = this.quality.recordFrame(rawFrameMs, now, { streaming: isChunkStreaming });
     if (rawFrameMs > 0) {
       const instFps = 1000 / rawFrameMs;
       this.qaFps = this.qaFps > 0 ? this.qaFps * 0.9 + instFps * 0.1 : instFps;
     }
-    if (nextBudget) this.applyQualityBudget(nextBudget);
+    if (nextBudget) {
+      this.applyQualityBudget(nextBudget);
+      this.quality.noteStreamingSpike(2);
+    }
 
     if (immediateHudFlush || now - this.lastHudEmit >= 180) {
       this.lastHudEmit = now;
