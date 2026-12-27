@@ -143,7 +143,9 @@
 }
 
 .apple-bubble {
-  transform-origin: top center;
+  transform-origin: bottom center;
+  --enter-y: 6px;
+  --exit-y: 4px;
   transition:
     opacity 180ms var(--ease-apple-out),
     transform 180ms var(--ease-apple-out),

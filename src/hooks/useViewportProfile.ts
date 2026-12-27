@@ -112,6 +112,16 @@ export function deriveViewportProfile({
   };
 }
 
+/**
+ * Desktop floating PlaceCard requires a non-phone viewport with enough vertical
+ * clearance (>= 500px) so iPhone Landscape (844x390) always uses the modal bottom sheet.
+ */
+export function shouldUseDesktopPlaceCard(
+  profile: Pick<ViewportProfile, 'isPhone' | 'height'>,
+): boolean {
+  return !profile.isPhone && profile.height >= 500;
+}
+
 const KEYBOARD_RIDE_CODES = new Set([
   'KeyW',
   'KeyA',

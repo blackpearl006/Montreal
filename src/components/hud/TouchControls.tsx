@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, type PointerEvent } from 'react';
 import {
+  ArrowDown,
   ArrowUp,
   Bell,
   ChevronLeft,
@@ -10,6 +11,7 @@ import {
   Navigation,
   Orbit,
   Plane,
+  Route,
   Zap,
 } from 'lucide-react';
 import type { CameraMode, Locale } from '../../world/types';
@@ -23,6 +25,8 @@ export interface TouchControlsProps {
   cameraAltitudeM?: number;
   isEbike: boolean;
   isCruising: boolean;
+  isAutoTourActive?: boolean;
+  onToggleAutoTour?: () => void;
   realMontreal?: boolean;
   viewMode: CameraMode;
   actions: Pick<
@@ -52,6 +56,8 @@ function ViewModeGlyph({ mode }: { mode: CameraMode }) {
   }
 }
 
+type TouchRole = 'left' | 'right' | 'pedal' | 'brake';
+
 export const TouchControls = memo(function TouchControls({
   locale,
   isDark,
@@ -60,6 +66,8 @@ export const TouchControls = memo(function TouchControls({
   cameraAltitudeM,
   isEbike,
   isCruising,
+  isAutoTourActive = false,
+  onToggleAutoTour,
   realMontreal = false,
   viewMode,
   actions,
@@ -70,7 +78,7 @@ export const TouchControls = memo(function TouchControls({
   const inlineRightCluster = isLandscape || isTablet;
   const glassClass = glassSurfaceClass(isDark);
 
-  const activePointersRef = useRef<Map<number, 'left' | 'right' | 'pedal'>>(new Map());
+  const activePointersRef = useRef<Map<number, TouchRole>>(new Map());
 
   const focusCls = isDark
     ? 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#60a5fa]'
@@ -79,20 +87,22 @@ export const TouchControls = memo(function TouchControls({
   const emitActiveTouchInput = () => {
     let steer: -1 | 0 | 1 = 0;
     let pedal = false;
+    let brake = false;
     for (const role of activePointersRef.current.values()) {
       if (role === 'left') steer = -1;
       else if (role === 'right') steer = 1;
       else if (role === 'pedal') pedal = true;
+      else if (role === 'brake') brake = true;
     }
-    actions.setTouchInput({ steer, pedal });
+    actions.setTouchInput({ steer, pedal, brake });
   };
 
-  // Fail-safe reset on window blur / tab switch so steering or pedal never gets stuck
+  // Fail-safe reset on window blur / tab switch so steering, brake, or pedal never gets stuck
   useEffect(() => {
     const clearAll = () => {
       if (activePointersRef.current.size > 0) {
         activePointersRef.current.clear();
-        actions.setTouchInput({ steer: 0, pedal: false });
+        actions.setTouchInput({ steer: 0, pedal: false, brake: false });
       }
     };
     const onVisibility = () => {
@@ -108,7 +118,7 @@ export const TouchControls = memo(function TouchControls({
   }, [actions]);
 
   const handlePointerRoleDown =
-    (role: 'left' | 'right' | 'pedal') => (e: PointerEvent<HTMLButtonElement>) => {
+    (role: TouchRole) => (e: PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -127,8 +137,8 @@ export const TouchControls = memo(function TouchControls({
     }
   };
 
-  const btnHeight = isLandscape ? 'h-11' : 'h-12';
-  const steerSize = isLandscape ? 'h-11 w-11' : 'h-12 w-12';
+  const btnHeight = 'min-h-[44px] h-11';
+  const steerSize = isLandscape ? 'min-h-[44px] min-w-[44px] h-11 w-11' : 'min-h-[44px] min-w-[44px] h-11 w-11';
   const subBtnBg = isDark
     ? 'bg-white/10 active:bg-white/25'
     : 'bg-black/6 active:bg-black/15';
@@ -151,9 +161,9 @@ export const TouchControls = memo(function TouchControls({
       }}
       aria-label={locale === 'fr' ? 'Sauter un nid-de-poule' : 'Hop over pothole'}
       title={locale === 'fr' ? 'Saut (Espace)' : 'Hop (Space)'}
-      className={`apple-btn touch-none flex cursor-pointer items-center justify-center rounded-full ${
-        inlineRightCluster ? `${btnHeight} min-w-[46px] px-2.5` : 'h-11 min-w-[48px] px-3'
-      } ${focusCls} ${inlineRightCluster ? subBtnBg : `${glassClass} font-semibold`}`}
+      className={`apple-btn touch-none flex cursor-pointer items-center justify-center rounded-full ${btnHeight} min-w-[44px] px-2.5 ${focusCls} ${
+        inlineRightCluster ? subBtnBg : `${glassClass} font-semibold`
+      }`}
     >
       <ArrowUp className="h-4 w-4" aria-hidden="true" />
     </button>
@@ -165,10 +175,9 @@ export const TouchControls = memo(function TouchControls({
       onClick={actions.toggleCruise}
       aria-pressed={isCruising}
       aria-label={locale === 'fr' ? 'Mode croisière' : 'Cruise mode'}
+      title={locale === 'fr' ? 'Mode croisière' : 'Cruise mode'}
       style={{ touchAction: 'manipulation' }}
-      className={`apple-btn flex cursor-pointer items-center justify-center rounded-full ${
-        inlineRightCluster ? `${btnHeight} w-11` : 'h-11 w-11'
-      } ${focusCls} ${
+      className={`apple-btn flex cursor-pointer items-center justify-center rounded-full ${btnHeight} min-w-[44px] w-11 ${focusCls} ${
         isCruising
           ? 'bg-[#0071e3] text-white'
           : inlineRightCluster
@@ -179,6 +188,26 @@ export const TouchControls = memo(function TouchControls({
       <Navigation className="h-4 w-4" aria-hidden="true" />
     </button>
   );
+
+  const autoRideButton = onToggleAutoTour ? (
+    <button
+      type="button"
+      onClick={onToggleAutoTour}
+      aria-pressed={isAutoTourActive}
+      aria-label={locale === 'fr' ? 'Visite guidée auto' : 'Auto-Ride tour'}
+      title={locale === 'fr' ? 'Visite guidée auto' : 'Auto-Ride tour'}
+      style={{ touchAction: 'manipulation' }}
+      className={`apple-btn flex cursor-pointer items-center justify-center rounded-full ${btnHeight} min-w-[44px] w-11 ${focusCls} ${
+        isAutoTourActive
+          ? 'bg-[#0071e3] text-white'
+          : inlineRightCluster
+            ? subBtnBg
+            : glassClass
+      }`}
+    >
+      <Route className="h-4 w-4" aria-hidden="true" />
+    </button>
+  ) : null;
 
   const ebikeButton = (
     <button
@@ -195,9 +224,7 @@ export const TouchControls = memo(function TouchControls({
             : 'Switch to E-Bike BIXI'
       }
       style={{ touchAction: 'manipulation' }}
-      className={`apple-btn flex cursor-pointer items-center justify-center rounded-full ${
-        inlineRightCluster ? `${btnHeight} w-11` : 'h-11 w-11'
-      } ${focusCls} ${
+      className={`apple-btn flex cursor-pointer items-center justify-center rounded-full ${btnHeight} min-w-[44px] w-11 ${focusCls} ${
         isEbike
           ? isDark
             ? 'bg-[#60a5fa]/25 text-[#93c5fd]'
@@ -211,8 +238,32 @@ export const TouchControls = memo(function TouchControls({
     </button>
   );
 
+  const brakeButton = (
+    <button
+      type="button"
+      aria-label={locale === 'fr' ? 'Freiner ou reculer' : 'Brake / Reverse'}
+      title={locale === 'fr' ? 'Frein / Marche arrière (S)' : 'Brake / Reverse (S)'}
+      onPointerDown={handlePointerRoleDown('brake')}
+      onPointerUp={handlePointerRoleEnd}
+      onPointerCancel={handlePointerRoleEnd}
+      onLostPointerCapture={handlePointerRoleEnd}
+      className={`apple-btn touch-none flex ${btnHeight} min-w-[44px] w-11 cursor-pointer items-center justify-center rounded-full ${subBtnBg} ${focusCls}`}
+    >
+      <ArrowDown className="h-4 w-4" aria-hidden="true" />
+    </button>
+  );
+
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] items-end justify-between gap-2">
+    <div
+      className="mx-auto flex w-full max-w-[1600px] items-end justify-between gap-2"
+      style={{
+        paddingBottom: isLandscape
+          ? 'max(8px, env(safe-area-inset-bottom))'
+          : 'max(12px, env(safe-area-inset-bottom))',
+        paddingLeft: 'max(12px, env(safe-area-inset-left))',
+        paddingRight: 'max(12px, env(safe-area-inset-right))',
+      }}
+    >
       {/* Left Thumb: Smooth Zero-Latency Steer Left / Right (>= 44x44px, touch-none) */}
       <div className={`pointer-events-auto flex items-center gap-1 rounded-full p-1 ${glassClass}`}>
         <button
@@ -242,19 +293,21 @@ export const TouchControls = memo(function TouchControls({
 
       {/* Right Thumb: Preserves wide open center gap over BIXI handlebars! */}
       <div className={`flex flex-col items-end ${isLandscape ? 'gap-1.5' : 'gap-2'}`}>
-        {/* Portrait Phone: Stack Cruise + E-Bike (+ Hop only in Real Montreal) neatly above thumb pill */}
+        {/* Portrait Phone: Stack Cruise + Auto-Ride + E-Bike (+ Hop only in Real Montreal) */}
         {!inlineRightCluster && (
           <div className="pointer-events-auto flex items-center gap-1.5">
             {cruiseButton}
+            {autoRideButton}
             {ebikeButton}
             {realMontreal && hopButton}
           </div>
         )}
 
-        {/* Phone Landscape: Compact Cruise + E-Bike pill stacked above right thumb pill */}
+        {/* Phone Landscape: Compact Cruise + Auto-Ride + E-Bike pill stacked above right thumb pill */}
         {isLandscape && (
           <div className={`pointer-events-auto flex items-center gap-1 rounded-full p-1 ${glassClass}`}>
             {cruiseButton}
+            {autoRideButton}
             {ebikeButton}
           </div>
         )}
@@ -263,6 +316,7 @@ export const TouchControls = memo(function TouchControls({
           {isTablet && (
             <>
               {cruiseButton}
+              {autoRideButton}
               {ebikeButton}
             </>
           )}
@@ -272,7 +326,7 @@ export const TouchControls = memo(function TouchControls({
             onClick={actions.cycleViewMode}
             aria-label={locale === 'fr' ? 'Changer de vue' : 'Switch camera view'}
             style={{ touchAction: 'manipulation' }}
-            className={`apple-btn flex ${btnHeight} min-w-[46px] cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11px] font-semibold tabular-nums ${subBtnBg} ${focusCls}`}
+            className={`apple-btn flex ${btnHeight} min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11px] font-semibold tabular-nums ${subBtnBg} ${focusCls}`}
           >
             <span>{readoutLabel}</span>
             <ViewModeGlyph mode={viewMode} />
@@ -283,12 +337,14 @@ export const TouchControls = memo(function TouchControls({
             onClick={actions.ringBell}
             aria-label={locale === 'fr' ? 'Sonner la cloche BIXI' : 'Ring BIXI bell'}
             style={{ touchAction: 'manipulation' }}
-            className={`apple-btn flex ${btnHeight} w-11 cursor-pointer items-center justify-center rounded-full ${subBtnBg} ${focusCls}`}
+            className={`apple-btn flex ${btnHeight} min-w-[44px] w-11 cursor-pointer items-center justify-center rounded-full ${subBtnBg} ${focusCls}`}
           >
             <Bell className="h-4 w-4" aria-hidden="true" />
           </button>
 
           {inlineRightCluster && realMontreal && hopButton}
+
+          {brakeButton}
 
           <button
             type="button"
@@ -297,7 +353,7 @@ export const TouchControls = memo(function TouchControls({
             onPointerUp={handlePointerRoleEnd}
             onPointerCancel={handlePointerRoleEnd}
             onLostPointerCapture={handlePointerRoleEnd}
-            className={`apple-btn touch-none flex ${btnHeight} min-w-[60px] cursor-pointer items-center justify-center rounded-full bg-[#1d1d1f] px-4 text-xs font-semibold text-white ${focusCls}`}
+            className={`apple-btn touch-none flex ${btnHeight} min-w-[58px] cursor-pointer items-center justify-center rounded-full bg-[#1d1d1f] px-3.5 text-xs font-semibold text-white ${focusCls}`}
           >
             {locale === 'fr' ? 'Pédaler' : 'Pedal'}
           </button>
