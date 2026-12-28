@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Keyboard, X } from 'lucide-react';
 import type { Locale, MetroLine } from '../world/types';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { StmLineBadge } from './StmLineBadge';
+import { StmLineBadge, StmMetroLogo } from './StmLineBadge';
 import { CREDIT_SECTIONS, MONTREAL_CREDITS, getLicenceUrl } from './creditsData';
 
 export interface KeyboardHelpModalProps {
@@ -20,19 +20,19 @@ interface ShortcutRow {
 }
 
 const RIDING_SHORTCUTS: ShortcutRow[] = [
-  { keys: ['W', 'A', 'S', 'D'], labelEn: 'Pedal & steer (or Arrows)', labelFr: 'Pédaler et diriger (ou Flèches)' },
-  { keys: ['Shift'], labelEn: 'Sprint boost', labelFr: 'Sprint rapide' },
-  { keys: ['Space'], labelEn: 'Bunny-hop (or Drone ascend)', labelFr: 'Sauter (ou monter en Drone)' },
+  { keys: ['W', 'A', 'S', 'D'], labelEn: 'Ride & steer (or Arrows)', labelFr: 'Rouler et diriger (ou Flèches)' },
+  { keys: ['Shift'], labelEn: 'Sprint boost', labelFr: 'Accélération' },
+  { keys: ['Space'], labelEn: 'Drone ascend', labelFr: 'Monter en Drone' },
   { keys: ['Drag'], labelEn: 'Look around', labelFr: 'Regarder autour' },
 ];
 
 const VIEW_TOOL_SHORTCUTS: ShortcutRow[] = [
   { keys: ['V'], labelEn: 'Cycle 5 camera views', labelFr: 'Changer de vue (5 modes)' },
   { keys: ['1–5'], labelEn: 'Direct camera view', labelFr: 'Vue directe (1 à 5)' },
-  { keys: ['E'], labelEn: 'Toggle E-Bike / Classic', labelFr: 'Vélo électrique / Classique' },
-  { keys: ['B'], labelEn: 'Ring BIXI bell', labelFr: 'Sonner la cloche' },
+  { keys: ['E'], labelEn: 'Switch vehicle (BIXI / E-BIXI / Moto)', labelFr: 'Changer de véhicule (BIXI / E-BIXI / Moto)' },
+  { keys: ['B'], labelEn: 'Ring bell / horn', labelFr: 'Sonner la cloche / klaxon' },
   { keys: ['C'], labelEn: 'Cruise (steer freely with A/D or ←/→)', labelFr: 'Croisière (diriger librement avec A/D ou ←/→)' },
-  { keys: ['R'], labelEn: 'Toggle Real Montreal mode', labelFr: 'Basculer le mode Vrai Montréal' },
+  { keys: ['G'], labelEn: 'Montréal Guidebook', labelFr: 'Guide de Montréal' },
   { keys: ['M'], labelEn: 'Explore Montreal map', labelFr: 'Carte de Montréal' },
   { keys: ['P'], labelEn: 'Save postcard', labelFr: 'Enregistrer une carte postale' },
   { keys: ['?'], labelEn: 'Keyboard shortcuts', labelFr: 'Raccourcis clavier' },
@@ -180,6 +180,7 @@ export function KeyboardHelpModal({
           }`}
         >
           <div className="flex items-center gap-1.5">
+            <StmMetroLogo size={18} label={isFr ? 'Symbole du métro STM' : 'STM Metro emblem'} />
             <span className="font-semibold">{isFr ? 'Métro STM :' : 'STM Metro:'}</span>
             {STM_LINES.map((line) => (
               <StmLineBadge key={line} line={line} locale={locale} size="sm" />

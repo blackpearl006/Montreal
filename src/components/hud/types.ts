@@ -5,6 +5,7 @@ import type {
   MetroEntrance,
   NeighborhoodSpot,
   TourMomentId,
+  VehicleMode,
   WaypointTarget,
   WayfinderState,
   WorldMood,
@@ -13,7 +14,7 @@ import type {
 } from '../../world/types';
 import type { TouchInputState } from '../../world/MontrealWorldEngine';
 
-export type HudOverlay = 'none' | 'mood' | 'tour' | 'view' | 'map' | 'help';
+export type HudOverlay = 'none' | 'mood' | 'tour' | 'view' | 'map' | 'guide' | 'help';
 
 export type ScreenClass =
   | 'compact-portrait'
@@ -53,11 +54,10 @@ export interface RideActions {
   toggleCruise: () => void;
   setViewMode: (mode: CameraMode) => void;
   cycleViewMode: () => void;
+  setVehicleMode: (mode: VehicleMode) => void;
+  cycleVehicleMode: () => void;
   toggleEbike: () => void;
-  setRealMontreal: (enabled: boolean) => void;
-  toggleRealMontreal: () => void;
   ringBell: () => void;
-  triggerHop: () => void;
   setTouchInput: (partial: Partial<TouchInputState>) => void;
   savePostcard: () => void;
   setMood: (mood: WorldMood) => void;
@@ -115,6 +115,52 @@ export const VIEW_MODE_OPTIONS: readonly ViewModeOptionDef[] = [
   { id: 'stroll', keycap: '5', en: 'Stroll', fr: 'Balade' },
 ];
 
+export interface VehicleModeOptionDef {
+  id: VehicleMode;
+  shortEn: string;
+  shortFr: string;
+  labelEn: string;
+  labelFr: string;
+  speedHint: string;
+}
+
+export const VEHICLE_MODE_OPTIONS: readonly VehicleModeOptionDef[] = [
+  {
+    id: 'classic',
+    shortEn: 'BIXI',
+    shortFr: 'BIXI',
+    labelEn: 'BIXI Classic',
+    labelFr: 'BIXI classique',
+    speedHint: '22 km/h',
+  },
+  {
+    id: 'ebike',
+    shortEn: 'E-BIXI',
+    shortFr: 'E-BIXI',
+    labelEn: 'E-BIXI Electric',
+    labelFr: 'E-BIXI électrique',
+    speedHint: '32 km/h',
+  },
+  {
+    id: 'motorcycle',
+    shortEn: 'Moto',
+    shortFr: 'Moto',
+    labelEn: 'Motorcycle · 80 km/h',
+    labelFr: 'Moto · 80 km/h',
+    speedHint: '80 km/h',
+  },
+];
+
+export function getVehicleModeLabel(mode: VehicleMode, locale: Locale): string {
+  const found = VEHICLE_MODE_OPTIONS.find((opt) => opt.id === mode) ?? VEHICLE_MODE_OPTIONS[0];
+  return locale === 'fr' ? found.labelFr : found.labelEn;
+}
+
+export function getVehicleModeShortLabel(mode: VehicleMode, locale: Locale): string {
+  const found = VEHICLE_MODE_OPTIONS.find((opt) => opt.id === mode) ?? VEHICLE_MODE_OPTIONS[0];
+  return locale === 'fr' ? found.shortFr : found.shortEn;
+}
+
 export function getViewModeLabel(mode: CameraMode, locale: Locale): string {
   const found = VIEW_MODE_OPTIONS.find((opt) => opt.id === mode) ?? VIEW_MODE_OPTIONS[0];
   return locale === 'fr' ? found.fr : found.en;
@@ -158,8 +204,8 @@ export type HudLiveSnapshotSlice = {
   neighborhoodEn: string;
   neighborhoodFr: string;
   isEbike: boolean;
+  vehicleMode: VehicleMode;
   isCruising: boolean;
-  realMontreal: boolean;
   viewMode: CameraMode;
   nearbyBixi: LiveBixiDock | null;
   nearbyMetro: MetroEntrance | null;

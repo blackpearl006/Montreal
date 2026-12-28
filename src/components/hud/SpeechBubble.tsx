@@ -1,9 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Sparkles, TrafficCone } from 'lucide-react';
+import { ArrowUp, Sparkles } from 'lucide-react';
 import type { FrenchBubble } from '../../world/montrealSoul';
-import type { CameraMode, Locale, TourMomentId } from '../../world/types';
+import type { CameraMode, Locale, TourMomentId, VehicleMode } from '../../world/types';
 import { getTourMoments } from '../../world/types';
-import { getViewModeLabel, glassSurfaceClass } from './types';
+import { getVehicleModeLabel, getViewModeLabel, glassSurfaceClass } from './types';
 
 export interface SpeechBubbleProps {
   bubble: FrenchBubble | null;
@@ -11,10 +11,9 @@ export interface SpeechBubbleProps {
   isDark: boolean;
   compact?: boolean;
   hidden?: boolean;
-  realMontreal?: boolean;
   unlockedMoments?: TourMomentId[];
   postcardToast?: string | null;
-  isEbike?: boolean;
+  vehicleMode?: VehicleMode;
   isCruising?: boolean;
   viewMode?: CameraMode;
   nearbyBixiName?: string | null;
@@ -33,10 +32,9 @@ export const SpeechBubble = memo(function SpeechBubble({
   isDark,
   compact = false,
   hidden = false,
-  realMontreal,
   unlockedMoments,
   postcardToast,
-  isEbike,
+  vehicleMode,
   isCruising,
   viewMode,
   nearbyBixiName,
@@ -50,14 +48,13 @@ export const SpeechBubble = memo(function SpeechBubble({
   const lastBubbleAtRef = useRef<number>(0);
   const prevUnlockedRef = useRef<Set<TourMomentId>>(new Set(unlockedMoments ?? []));
   const prevPostcardRef = useRef<string | null>(postcardToast ?? null);
-  const prevEbikeRef = useRef<boolean | undefined>(isEbike);
+  const prevVehicleModeRef = useRef<VehicleMode | undefined>(vehicleMode);
   const prevCruiseRef = useRef<boolean | undefined>(isCruising);
-  const prevRealMontrealRef = useRef<boolean | undefined>(realMontreal);
   const prevViewModeRef = useRef<CameraMode | undefined>(viewMode);
   const lastProximityAtRef = useRef<number>(0);
   const lastProximityKeyRef = useRef<string | null>(null);
 
-  // Auto-dismiss visual caption cleanly so banter / pothole-clear toasts never linger
+  // Auto-dismiss visual caption cleanly so polite greeting toasts never linger
   useEffect(() => {
     if (!bubble) {
       setVisibleBubble(null);
@@ -83,7 +80,7 @@ export const SpeechBubble = memo(function SpeechBubble({
     const prev = prevUnlockedRef.current;
     const newlyUnlocked = unlockedMoments.filter((id) => !prev.has(id));
     if (newlyUnlocked.length > 0) {
-      const tourMoments = getTourMoments(realMontreal ?? false);
+      const tourMoments = getTourMoments(false);
       const def = tourMoments.find((m) => m.id === newlyUnlocked[0]);
       if (def) {
         const title = locale === 'fr' ? def.titleFr : def.titleEn;
@@ -95,41 +92,21 @@ export const SpeechBubble = memo(function SpeechBubble({
       }
     }
     prevUnlockedRef.current = new Set(unlockedMoments);
-  }, [unlockedMoments, locale, realMontreal]);
+  }, [unlockedMoments, locale]);
 
   useEffect(() => {
     if (
-      realMontreal !== undefined &&
-      prevRealMontrealRef.current !== undefined &&
-      realMontreal !== prevRealMontrealRef.current
+      vehicleMode !== undefined &&
+      prevVehicleModeRef.current !== undefined &&
+      vehicleMode !== prevVehicleModeRef.current
     ) {
+      const label = getVehicleModeLabel(vehicleMode, locale);
       setLiveAnnouncement(
-        realMontreal
-          ? locale === 'fr'
-            ? 'Mode Vrai Montréal activé — cônes orange, nids-de-poule et répliques québécoises'
-            : 'Real Montreal mode enabled — orange cones, potholes, and Québécois banter'
-          : locale === 'fr'
-            ? 'Mode Montréal paisible activé'
-            : 'Gentle Montreal mode enabled',
+        locale === 'fr' ? `Véhicule : ${label}` : `Vehicle: ${label}`,
       );
     }
-    prevRealMontrealRef.current = realMontreal;
-  }, [realMontreal, locale]);
-
-  useEffect(() => {
-    if (isEbike !== undefined && prevEbikeRef.current !== undefined && isEbike !== prevEbikeRef.current) {
-      setLiveAnnouncement(
-        isEbike
-          ? locale === 'fr'
-            ? 'BIXI électrique activé'
-            : 'E-Bike mode enabled'
-          : locale === 'fr'
-            ? 'BIXI classique activé'
-            : 'Classic bike mode enabled',
-      );
-    }
-    prevEbikeRef.current = isEbike;
-  }, [isEbike, locale]);
+    prevVehicleModeRef.current = vehicleMode;
+  }, [vehicleMode, locale]);
 
   useEffect(() => {
     if (
@@ -229,7 +206,7 @@ export const SpeechBubble = memo(function SpeechBubble({
         {liveAnnouncement}
       </div>
 
-      {/* Sleek Apple-frosted banter / pothole-hop / bell greeting caption above dock/controls */}
+      {/* Sleek Apple-frosted polite greeting & cultural caption above dock/controls */}
       {shownBubble && (
         <div
           key={shownBubble.id}
@@ -244,15 +221,11 @@ export const SpeechBubble = memo(function SpeechBubble({
             className={`apple-bubble rounded-full text-center shadow-lg ${glassClass} ${
               compact ? 'max-w-[min(86vw,22rem)] px-3 py-1' : 'max-w-[min(92vw,28rem)] px-3.5 py-1.5'
             } ${
-              shownBubble.speaker === 'cone'
+              shownBubble.speaker === 'hill'
                 ? isDark
-                  ? 'ring-1 ring-[#fb923c]/45'
-                  : 'ring-1 ring-[#ea580c]/35'
-                : shownBubble.speaker === 'hill'
-                  ? isDark
-                    ? 'ring-1 ring-[#60a5fa]/45'
-                    : 'ring-1 ring-[#0071e3]/35'
-                  : ''
+                  ? 'ring-1 ring-[#60a5fa]/45'
+                  : 'ring-1 ring-[#0071e3]/35'
+                : ''
             }`}
           >
             <div
@@ -260,14 +233,7 @@ export const SpeechBubble = memo(function SpeechBubble({
                 compact ? 'text-[11px]' : 'text-xs'
               }`}
             >
-              {shownBubble.speaker === 'cone' ? (
-                <TrafficCone
-                  className={`mr-1.5 -mt-0.5 inline-block h-3.5 w-3.5 ${
-                    isDark ? 'text-[#fb923c]' : 'text-[#ea580c]'
-                  }`}
-                  aria-hidden="true"
-                />
-              ) : shownBubble.speaker === 'hill' ? (
+              {shownBubble.speaker === 'hill' ? (
                 <ArrowUp
                   className={`mr-1.5 -mt-0.5 inline-block h-3.5 w-3.5 ${
                     isDark ? 'text-[#60a5fa]' : 'text-[#0071e3]'

@@ -15,7 +15,6 @@ import {
   Plus,
   Search,
   Sparkles,
-  TrainFront,
   X,
 } from 'lucide-react';
 import type {
@@ -42,7 +41,7 @@ import { TerrainHeightSampler, WATER_THRESHOLD_M } from '../world/terrainHeight'
 import { normalizeDiacritics } from '../utils/a11y';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useViewportProfile } from '../hooks/useViewportProfile';
-import { StmLineBadge } from './StmLineBadge';
+import { StmLineBadge, StmMetroLogo, drawStmMetroCanvasIcon } from './StmLineBadge';
 
 export interface MapModalProps {
   open: boolean;
@@ -56,7 +55,6 @@ export interface MapModalProps {
   bixiDocks: LiveBixiDock[];
   loadedCafes?: CafeEntry[];
   activeWaypoint?: WaypointTarget | null;
-  realMontreal?: boolean;
   unlockedMoments?: TourMomentId[];
   onSelectMoment?: (moment: MontrealMomentDef) => void;
   onSelectTourMoment?: (
@@ -73,11 +71,8 @@ export interface MapModalProps {
   onJumpXZ: (x: number, z: number, headingDeg?: number) => void;
 }
 
-/** Pothole tour stop world coordinates (colocated with map/tour data, moved out of TopBar). */
-const POTHOLE_TOUR_COORDS = {
-  realMontreal: { x: -230.5, z: 341.0 },
-  gentle: { x: -145, z: 595 },
-} as const;
+/** Bagel Squirrel tour stop world coordinates in downtown park plaza. */
+const SQUIRREL_TOUR_COORDS = { x: -145, z: 595 } as const;
 
 interface MapCamera {
   zoom: number;
@@ -226,13 +221,13 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     id: 'lm-notre-dame-basilica',
     nameEn: 'Notre-Dame Basilica',
     nameFr: 'Basilique Notre-Dame',
-    subtitleEn: 'Old Montreal · Iconic Gothic Revival Church',
-    subtitleFr: 'Vieux-Montréal · Église néogothique emblématique',
+    subtitleEn: "Old Montreal · Place d'Armes facing 110 Rue Notre-Dame Ouest",
+    subtitleFr: "Vieux-Montréal · Place d'Armes face au 110, rue Notre-Dame Ouest",
     x: 919.9,
     z: 58.8,
-    spawnX: 861.8,
-    spawnZ: 34.4,
-    headingDeg: 108.6,
+    spawnX: 855.0,
+    spawnZ: 30.0,
+    headingDeg: 113.9,
   },
   {
     id: 'lm-mary-queen-of-the-world',
@@ -296,15 +291,15 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
   },
   {
     id: 'lm-quartier-des-spectacles',
-    nameEn: 'Quartier des Spectacles · Nightlife',
-    nameFr: 'Quartier des spectacles · Vie nocturne',
-    subtitleEn: 'Place des Festivals · Concerts & Nightlife',
-    subtitleFr: 'Place des Festivals · Spectacles et vie nocturne',
+    nameEn: 'Esplanade Tranquille & Place des Arts',
+    nameFr: 'Esplanade Tranquille et Place des Arts',
+    subtitleEn: 'Esplanade Tranquille skating rink, Place des Arts & Centre Eaton',
+    subtitleFr: 'Patinoire de l’Esplanade Tranquille, Place des Arts et Centre Eaton',
     x: 152.0,
     z: -308.0,
-    spawnX: 132.0,
-    spawnZ: -340.0,
-    headingDeg: 148.1,
+    spawnX: 116.6,
+    spawnZ: -198.9,
+    headingDeg: 31.5,
   },
   {
     id: 'lm-1000-de-la-gauchetiere',
@@ -513,7 +508,6 @@ export function MapModal({
   bixiDocks,
   loadedCafes,
   activeWaypoint,
-  realMontreal = false,
   unlockedMoments = [],
   onSelectMoment,
   onSelectTourMoment,
@@ -541,7 +535,7 @@ export function MapModal({
     null,
   );
   const [waterWarning, setWaterWarning] = useState(false);
-  const tourMoments = useMemo(() => getTourMoments(realMontreal), [realMontreal]);
+  const tourMoments = useMemo(() => getTourMoments(false), []);
 
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 520, h: 420 });
   const defaultCamera = useMemo<MapCamera>(() => {
@@ -1062,27 +1056,22 @@ export function MapModal({
         ctx.restore();
       }
 
-      // 7. 24 STM Metro Stations
+      // 7. 24 STM Metro Stations (official 1962 STM Montréal Métro emblem)
       for (const m of manifest.metroEntrances) {
         const [px, py] = worldToScreen(m.x, m.z, camera, manifest, w, h);
         if (px < -14 || px > w + 14 || py < -14 || py > h + 14) continue;
         const dim = hasFilterActive && !matchedIds.has(m.id);
         ctx.save();
         ctx.globalAlpha = dim ? 0.25 : 1;
-        const col = LINE_COLOR[m.lines[0]] ?? '#0088d6';
-        ctx.fillStyle = col;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(px, py, m.isTransfer ? 5.2 : 3.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        const col = LINE_COLOR[m.lines[0]] ?? '#009ee0';
+        const iconR = m.isTransfer ? 7.2 : 5.8;
+        drawStmMetroCanvasIcon(ctx, px, py, iconR, col);
 
-        if (m.isTransfer) {
+        if (m.isTransfer && m.lines.length > 1) {
           ctx.strokeStyle = LINE_COLOR[m.lines[1]] ?? '#ffffff';
-          ctx.lineWidth = 1.4;
+          ctx.lineWidth = 1.3;
           ctx.beginPath();
-          ctx.arc(px, py, 7.0, 0, Math.PI * 2);
+          ctx.arc(px, py, iconR + 3.0, 0, Math.PI * 2);
           ctx.stroke();
         }
 
@@ -1549,7 +1538,7 @@ export function MapModal({
 
   const renderPoiIcon = (kind: PoiKind) => {
     if (kind === 'cafe') return <Coffee className="h-3.5 w-3.5 text-amber-500" />;
-    if (kind === 'metro') return <TrainFront className="h-3.5 w-3.5 text-[#0071e3]" />;
+    if (kind === 'metro') return <StmMetroLogo size={16} />;
     if (kind === 'bixi') return <Bike className="h-3.5 w-3.5 text-cyan-500" />;
     if (kind === 'landmark') return <Landmark className="h-3.5 w-3.5 text-violet-500" />;
     return <MapPin className="h-3.5 w-3.5 text-[#0071e3]" />;
@@ -1720,6 +1709,10 @@ export function MapModal({
                   isDark ? 'apple-glass-dark' : 'apple-glass'
                 }`}
               >
+                <span className="inline-flex items-center gap-1">
+                  <StmMetroLogo size={12} />
+                  STM
+                </span>
                 <span className="inline-flex items-center gap-1">
                   <span className="h-2 w-2 rounded-full bg-[#06b6d4]" />
                   {isFr ? 'Élec.' : 'E-bike'}
@@ -1971,9 +1964,7 @@ export function MapModal({
                   const spot = MONTREAL_SPOTS.find((s) => s.id === m.spotId);
                   const targetCoords =
                     m.id === 'pothole'
-                      ? realMontreal
-                        ? POTHOLE_TOUR_COORDS.realMontreal
-                        : POTHOLE_TOUR_COORDS.gentle
+                      ? SQUIRREL_TOUR_COORDS
                       : { x: spot?.x ?? 0, z: spot?.z ?? 0 };
                   return (
                     <button
@@ -2118,8 +2109,9 @@ export function MapModal({
             {/* STM Metro Line Filter Chips (>=44px touch targets) */}
             {(category === 'all' || category === 'metro') && (
               <div className="mb-1 flex items-center gap-0.5">
-                <span className={`mr-1 text-[10px] font-medium ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
-                  {isFr ? 'Ligne :' : 'Line:'}
+                <span className={`mr-1 inline-flex items-center gap-1 text-[10px] font-medium ${isDark ? 'text-slate-300' : 'text-[#52525b]'}`}>
+                  <StmMetroLogo size={14} />
+                  <span>{isFr ? 'Ligne :' : 'Line:'}</span>
                 </span>
                 {METRO_LINES_ORDER.map((line) => {
                   const selected = lineFilter === line;

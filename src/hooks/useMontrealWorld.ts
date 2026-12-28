@@ -26,12 +26,19 @@ import {
   type MontrealMomentDef,
   type NeighborhoodSpot,
   type RideHudSnapshot,
+  type VehicleMode,
   type WayfinderState,
   type WaypointTarget,
   type WorldManifest,
   type WorldMood,
   type WorldSeason,
 } from '../world/types';
+
+type VehicleModeEngineBridge = MontrealWorldEngine & {
+  setVehicleMode?: (mode: VehicleMode) => void;
+};
+
+const VEHICLE_MODE_ORDER: readonly VehicleMode[] = ['classic', 'ebike', 'motorcycle'];
 
 export interface PostcardCaptureResult {
   blob: Blob | null;
@@ -64,8 +71,8 @@ function buildInitialHudSnapshot(spot: NeighborhoodSpot): RideHudSnapshot {
     neighborhoodEn: 'Downtown · Ville-Marie',
     neighborhoodFr: 'Centre-ville · Ville-Marie',
     isEbike: false,
+    vehicleMode: 'classic',
     isCruising: false,
-    realMontreal: false,
     viewMode: 'handlebars',
     loadedChunks: 0,
     nearbyBixi: null,
@@ -91,7 +98,7 @@ export interface UseMontrealWorldResult {
   isDark: boolean;
   locale: Locale;
   muted: boolean;
-  realMontreal: boolean;
+  vehicleMode: VehicleMode;
   hasMoved: boolean;
   hud: RideHudSnapshot;
   wayfinder: WayfinderState | null;
@@ -170,7 +177,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
   const [landmarkLabels, setLandmarkLabels] = useState<ProjectedLandmarkLabel[]>([]);
   const [locale, setLocaleState] = useState<Locale>('en');
   const [muted, setMutedState] = useState(false);
-  const [realMontreal, setRealMontrealState] = useState(false);
+  const [vehicleMode, setVehicleModeState] = useState<VehicleMode>('classic');
   const [hasMoved, setHasMoved] = useState(false);
   const [hud, setHud] = useState<RideHudSnapshot>(() => buildInitialHudSnapshot(initialSpot));
   const [postcardFlash, setPostcardFlash] = useState(false);
@@ -188,8 +195,10 @@ export function useMontrealWorld(): UseMontrealWorldResult {
   localeRef.current = locale;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
-  const realMontrealRef = useRef(realMontreal);
-  realMontrealRef.current = realMontreal;
+  const vehicleModeRef = useRef<VehicleMode>(vehicleMode);
+  vehicleModeRef.current = vehicleMode;
+  const hudIsEbikeRef = useRef<boolean>(hud.isEbike);
+  hudIsEbikeRef.current = hud.isEbike;
   const liveDocksRef = useRef(liveDocks);
   liveDocksRef.current = liveDocks;
   const waypointRef = useRef(activeWaypoint);
@@ -256,9 +265,12 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       manifest,
       initialSpot: initialSpotRef.current ?? resolveInitialSpot(),
       autoCruiseOnStart: touchFirst,
-      initialRealMontreal: realMontrealRef.current,
       onHudUpdate: (snap) => {
         setHud(snap);
+        if (snap.vehicleMode && snap.vehicleMode !== vehicleModeRef.current) {
+          vehicleModeRef.current = snap.vehicleMode;
+          setVehicleModeState(snap.vehicleMode);
+        }
         if (snap.speedKmh >= 4) setHasMoved(true);
         if (engineRef.current && (snap.viewMode === 'orbit' || snap.viewMode === 'drone')) {
           const next = engineRef.current.getProjectedLandmarks(localeRef.current);
@@ -293,6 +305,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     engine.setSeason(seasonRef.current);
     engine.setMuted(mutedRef.current);
     engine.setInputPaused(inputPausedRef.current);
+    (engine as VehicleModeEngineBridge).setVehicleMode?.(vehicleModeRef.current);
     if (liveDocksRef.current.length > 0) {
       engine.setLiveBixiDocks(liveDocksRef.current);
     }
@@ -541,26 +554,50 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       cycleViewMode: () => {
         engineRef.current?.cycleViewMode();
       },
+      setVehicleMode: (mode) => {
+        vehicleModeRef.current = mode;
+        setVehicleModeState(mode);
+        const eng = engineRef.current as VehicleModeEngineBridge | null;
+        if (!eng) return;
+        if (typeof eng.setVehicleMode === 'function') {
+          eng.setVehicleMode(mode);
+        } else {
+          const wantEbike = mode !== 'classic';
+          if (hudIsEbikeRef.current !== wantEbike) {
+            eng.toggleEbike();
+          }
+        }
+      },
+      cycleVehicleMode: () => {
+        const idx = VEHICLE_MODE_ORDER.indexOf(vehicleModeRef.current);
+        const next = VEHICLE_MODE_ORDER[(idx + 1) % VEHICLE_MODE_ORDER.length];
+        vehicleModeRef.current = next;
+        setVehicleModeState(next);
+        const eng = engineRef.current as VehicleModeEngineBridge | null;
+        if (!eng) return;
+        if (typeof eng.setVehicleMode === 'function') {
+          eng.setVehicleMode(next);
+        } else {
+          const wantEbike = next !== 'classic';
+          if (hudIsEbikeRef.current !== wantEbike) {
+            eng.toggleEbike();
+          }
+        }
+      },
       toggleEbike: () => {
-        engineRef.current?.toggleEbike();
-      },
-      setRealMontreal: (enabled) => {
-        if (realMontrealRef.current === enabled) return;
-        realMontrealRef.current = enabled;
-        setRealMontrealState(enabled);
-        engineRef.current?.setRealMontreal(enabled);
-      },
-      toggleRealMontreal: () => {
-        const next = !realMontrealRef.current;
-        realMontrealRef.current = next;
-        setRealMontrealState(next);
-        engineRef.current?.setRealMontreal(next);
+        const next: VehicleMode = vehicleModeRef.current === 'ebike' ? 'classic' : 'ebike';
+        vehicleModeRef.current = next;
+        setVehicleModeState(next);
+        const eng = engineRef.current as VehicleModeEngineBridge | null;
+        if (!eng) return;
+        if (typeof eng.setVehicleMode === 'function') {
+          eng.setVehicleMode(next);
+        } else {
+          eng.toggleEbike();
+        }
       },
       ringBell: () => {
         engineRef.current?.ringBell();
-      },
-      triggerHop: () => {
-        engineRef.current?.triggerHop();
       },
       setTouchInput: (partial) => {
         engineRef.current?.setTouchInput(partial);
@@ -665,7 +702,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     isDark,
     locale,
     muted,
-    realMontreal,
+    vehicleMode: hud.vehicleMode ?? vehicleMode,
     hasMoved,
     hud,
     wayfinder,

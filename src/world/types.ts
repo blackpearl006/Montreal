@@ -13,11 +13,49 @@ export type WorldMood =
 export type WorldSeason = 'spring' | 'summer' | 'autumn' | 'winter';
 export type CameraMode = 'handlebars' | 'chase' | 'orbit' | 'drone' | 'stroll';
 export type BikeViewMode = CameraMode;
+export type VehicleMode = 'classic' | 'ebike' | 'motorcycle';
 export type QualityTier = 'high' | 'medium' | 'low';
 export type MetroLine = 'green' | 'orange' | 'yellow' | 'blue';
 export type PoiKind = 'cafe' | 'metro' | 'landmark' | 'bixi' | 'custom';
 export type SearchCategory = 'all' | 'cafe' | 'metro' | 'landmark' | 'bixi';
 export type TourMomentId = 'cafe' | 'mural' | 'pothole' | 'summit' | 'canal' | 'snow';
+export type GuidebookChapterId =
+  | 'murals'
+  | 'mount-royal'
+  | 'churches'
+  | 'downtown'
+  | 'old-montreal';
+
+export interface GuidebookEntry {
+  id: string;
+  chapterId: GuidebookChapterId;
+  titleEn: string;
+  titleFr: string;
+  subtitleEn: string;
+  subtitleFr: string;
+  descriptionEn: string;
+  descriptionFr: string;
+  address?: string;
+  neighborhoodEn: string;
+  neighborhoodFr: string;
+  x: number;
+  z: number;
+  headingDeg?: number;
+  spotId?: string;
+  tagEn?: string;
+  tagFr?: string;
+  photoUrl?: string;
+}
+
+export interface GuidebookChapter {
+  id: GuidebookChapterId;
+  number: string;
+  titleEn: string;
+  titleFr: string;
+  subtitleEn: string;
+  subtitleFr: string;
+  entries: GuidebookEntry[];
+}
 
 export interface TourMomentDef {
   id: TourMomentId;
@@ -91,9 +129,9 @@ export const MONTREAL_TOUR_MOMENTS: TourMomentDef[] = [
 ];
 
 /**
- * Return the 6-stop Montreal Tour definitions adapted to Real Montreal vs Gentle Montreal mode.
+ * Return the 6-stop Montreal Tour definitions.
  */
-export function getTourMoments(realMontreal: boolean): TourMomentDef[] {
+export function getTourMoments(realMontreal = false): TourMomentDef[] {
   if (realMontreal) return MONTREAL_TOUR_MOMENTS;
   return MONTREAL_TOUR_MOMENTS.map((m) =>
     m.gentleTitleEn
@@ -426,8 +464,9 @@ export interface RideHudSnapshot {
   neighborhoodEn: string;
   neighborhoodFr: string;
   isEbike: boolean;
+  vehicleMode?: VehicleMode;
   isCruising: boolean;
-  realMontreal: boolean;
+  realMontreal?: boolean;
   viewMode: BikeViewMode;
   loadedChunks: number;
   nearbyBixi: LiveBixiDock | null;
@@ -552,15 +591,28 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
   },
   {
     id: 'desjardins',
-    nameEn: 'Sainte-Catherine · Place des Arts & Esplanade',
-    nameFr: 'Sainte-Catherine · Place des Arts & Esplanade',
+    nameEn: 'Sainte-Catherine · Esplanade Tranquille & Place des Arts',
+    nameFr: 'Sainte-Catherine · Esplanade Tranquille et Place des Arts',
     shortEn: 'Ste-Catherine',
     shortFr: 'Ste-Catherine',
-    subtitleEn: '3-tower complex, glass atrium & Sainte-Catherine shops',
-    subtitleFr: 'Complexe à 3 tours, atrium vitré et boutiques Ste-Catherine',
+    subtitleEn: 'Esplanade Tranquille skating rink, Place des Arts & Centre Eaton',
+    subtitleFr: 'Patinoire de l’Esplanade Tranquille, Place des Arts et Centre Eaton',
     x: 116.6,
     z: -198.9,
     headingDeg: 31.5,
+  },
+  {
+    id: 'notre-dame',
+    nameEn: 'Old Montreal · Notre-Dame Basilica',
+    nameFr: 'Vieux-Montréal · Basilique Notre-Dame',
+    shortEn: 'Notre-Dame',
+    shortFr: 'Notre-Dame',
+    subtitleEn: "Place d'Armes facing 110 Rue Notre-Dame Ouest — twin 69 m Neo-Gothic towers",
+    subtitleFr: "Place d'Armes face au 110, rue Notre-Dame Ouest — tours néogothiques de 69 m",
+    x: 855.0,
+    z: 30.0,
+    headingDeg: 113.9,
+    moodHint: 'golden',
   },
   {
     id: 'mcgill',

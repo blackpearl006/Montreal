@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, type KeyboardEvent } from 'react';
 import {
   Bell,
+  Bike,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -14,9 +15,10 @@ import {
   Smartphone,
   Zap,
 } from 'lucide-react';
-import type { CameraMode, Locale } from '../../world/types';
+import type { CameraMode, Locale, VehicleMode } from '../../world/types';
 import { MONTREAL_SPOTS } from '../../world/types';
 import {
+  VEHICLE_MODE_OPTIONS,
   VIEW_MODE_OPTIONS,
   getViewModeLabel,
   glassSurfaceClass,
@@ -34,7 +36,7 @@ export interface DesktopDockProps {
   hasMoved: boolean;
   speedKmh: number;
   cameraAltitudeM?: number;
-  isEbike: boolean;
+  vehicleMode: VehicleMode;
   isCruising: boolean;
   isAutoTourActive?: boolean;
   onToggleAutoTour?: () => void;
@@ -45,11 +47,36 @@ export interface DesktopDockProps {
     | 'jumpSpot'
     | 'toggleCruise'
     | 'setViewMode'
-    | 'toggleEbike'
+    | 'setVehicleMode'
     | 'ringBell'
     | 'openOverlay'
     | 'closeOverlay'
   >;
+}
+
+function VehicleModeGlyph({ mode }: { mode: VehicleMode }) {
+  if (mode === 'ebike') return <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  if (mode === 'motorcycle') {
+    return (
+      <svg
+        className="h-3.5 w-3.5 shrink-0"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="5.5" cy="17.5" r="3" />
+        <circle cx="18.5" cy="17.5" r="3" />
+        <path d="M5.5 17.5h6l3-6.5h3.5" />
+        <path d="M9 11h4.5l1.5-3h3" />
+        <path d="M16 11l2.5 6.5" />
+      </svg>
+    );
+  }
+  return <Bike className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
 }
 
 function ViewModeIcon({ mode }: { mode: CameraMode }) {
@@ -76,7 +103,7 @@ export const DesktopDock = memo(function DesktopDock({
   hasMoved,
   speedKmh,
   cameraAltitudeM,
-  isEbike,
+  vehicleMode,
   isCruising,
   isAutoTourActive = false,
   onToggleAutoTour,
@@ -230,8 +257,8 @@ export const DesktopDock = memo(function DesktopDock({
             }`}
           >
             {locale === 'fr'
-              ? 'W A S D ou ↑ ↓ ← → pour rouler · Espace saut · B cloche · Glisser regarder'
-              : 'W A S D or Arrow keys to ride · Space hop · B bell · Drag to look'}
+              ? 'W A S D ou ↑ ↓ ← → pour rouler · E véhicule · B cloche · Glisser regarder'
+              : 'W A S D or Arrow keys to ride · E vehicle · B bell · Drag to look'}
           </div>
         )}
 
@@ -361,37 +388,63 @@ export const DesktopDock = memo(function DesktopDock({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={actions.toggleEbike}
-            aria-pressed={isEbike}
-            aria-label={
-              isEbike
-                ? locale === 'fr'
-                  ? 'BIXI électrique activé (E)'
-                  : 'E-Bike active (E)'
-                : locale === 'fr'
-                  ? 'Passer au BIXI électrique (E)'
-                  : 'Switch to E-Bike (E)'
-            }
-            title={locale === 'fr' ? 'Classique / Électrique (E)' : 'Classic / E-Bike (E)'}
-            style={{ touchAction: 'manipulation' }}
-            className={`apple-btn flex cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium ${controlBtnHeight} ${focusCls} ${
-              isEbike
-                ? isDark
-                  ? 'bg-[#60a5fa]/25 text-[#93c5fd]'
-                  : 'bg-[#0051a8]/15 text-[#0051a8]'
-                : hoverCls
+          {/* 3-Mode Vehicle Switcher: BIXI -> E-BIXI -> Moto (80 km/h) */}
+          <div
+            role="radiogroup"
+            aria-label={locale === 'fr' ? 'Mode de véhicule' : 'Vehicle mode'}
+            className={`flex items-center rounded-full p-0.5 ${
+              isDark ? 'bg-white/10' : 'bg-black/[0.06]'
             }`}
           >
-            <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+            {VEHICLE_MODE_OPTIONS.map((opt) => {
+              const active = vehicleMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => actions.setVehicleMode(opt.id)}
+                  title={`${locale === 'fr' ? opt.labelFr : opt.labelEn} · ${opt.speedHint} (E)`}
+                  style={{ touchAction: 'manipulation' }}
+                  className={`apple-btn flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11px] font-semibold transition-colors ${
+                    useTouchTargets ? 'min-h-[40px]' : 'h-7'
+                  } ${focusCls} ${
+                    active
+                      ? 'bg-[#0071e3] text-white shadow-xs'
+                      : isDark
+                        ? 'text-slate-200 hover:bg-white/10'
+                        : 'text-[#1d1d1f] hover:bg-black/6'
+                  }`}
+                >
+                  <VehicleModeGlyph mode={opt.id} />
+                  <span>{locale === 'fr' ? opt.shortFr : opt.shortEn}</span>
+                </button>
+              );
+            })}
+          </div>
 
           <button
             type="button"
             onClick={actions.ringBell}
-            title={locale === 'fr' ? 'Sonner la cloche (B)' : 'Ring Bell (B)'}
-            aria-label={locale === 'fr' ? 'Sonner la cloche BIXI' : 'Ring BIXI bell'}
+            title={
+              vehicleMode === 'motorcycle'
+                ? locale === 'fr'
+                  ? 'Klaxon / Cloche (B)'
+                  : 'Horn / Bell (B)'
+                : locale === 'fr'
+                  ? 'Sonner la cloche (B)'
+                  : 'Ring Bell (B)'
+            }
+            aria-label={
+              vehicleMode === 'motorcycle'
+                ? locale === 'fr'
+                  ? 'Klaxonner'
+                  : 'Sound horn'
+                : locale === 'fr'
+                  ? 'Sonner la cloche BIXI'
+                  : 'Ring BIXI bell'
+            }
             style={{ touchAction: 'manipulation' }}
             className={`apple-btn flex cursor-pointer items-center justify-center rounded-full ${bellBtnSize} ${focusCls} ${hoverCls}`}
           >

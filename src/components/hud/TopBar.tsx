@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react';
 import {
+  BookOpen,
   Camera,
   Check,
   ChevronLeft,
@@ -13,7 +14,6 @@ import {
   Sparkles,
   Sun,
   Sunset,
-  TrafficCone,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -53,7 +53,6 @@ export interface TopBarProps {
   season?: WorldSeason;
   weather: MontrealWeather;
   muted: boolean;
-  realMontreal: boolean;
   effectiveWeatherEn?: string;
   effectiveWeatherFr?: string;
   driftPhaseEn: string;
@@ -82,7 +81,6 @@ export interface TopBarProps {
     | 'setSeason'
     | 'setMuted'
     | 'setLocale'
-    | 'toggleRealMontreal'
     | 'setWaypoint'
     | 'openOverlay'
     | 'closeOverlay'
@@ -147,7 +145,7 @@ function handleMenuKeyDown(e: KeyboardEvent<HTMLDivElement>, onEscape: () => voi
 
 /**
  * Uncluttered Apple-frosted TopBar.
- * Top-right contains ONLY: Real Montréal · Weather · Map · ••• (at all viewports).
+ * Top-right contains ONLY: Guide · Weather · Map · ••• (at all viewports).
  * Postcard, Mute, EN/FR Language, and Help live inside •••.
  * Navigation chip (active route OR pinned waypoint) sits cleanly inside <header> flow.
  */
@@ -159,7 +157,6 @@ export const TopBar = memo(function TopBar({
   season = 'autumn',
   weather,
   muted,
-  realMontreal = false,
   driftPhaseEn,
   driftPhaseFr,
   activeSpotId,
@@ -254,58 +251,8 @@ export const TopBar = memo(function TopBar({
   };
 
   const showLabelsOnControls = screenClass === 'laptop' || screenClass === 'ultrawide';
-  const showRealMontrealInRow2 = showTopPlacesStrip;
-  const showRealMontrealInRow1 = !showTopPlacesStrip;
   const hasNavChip = Boolean(activeRoute || wayfinder);
-
-  const realMontrealSwitch = (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={realMontreal}
-      aria-label={locale === 'fr' ? 'Vivre le vrai Montréal' : 'Experience Real Montreal'}
-      title={
-        locale === 'fr'
-          ? 'Vivre le vrai Montréal (R) — Cônes orange, nids-de-poule et répliques québécoises'
-          : 'Experience Real Montreal (R) — Orange cones, potholes & spicy banter'
-      }
-      onClick={actions.toggleRealMontreal}
-      style={{ touchAction: 'manipulation' }}
-      className={`pointer-events-auto apple-btn flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full pl-2.5 pr-2 font-semibold tracking-[-0.01em] ${
-        isPortraitPhone || isPhoneLandscape ? 'text-[11px]' : 'text-xs'
-      } ${useTouchTargets ? 'min-h-[44px]' : 'h-9'} ${focusCls} ${glassClass} ${
-        realMontreal ? (isDark ? 'border-[#60a5fa]/50' : 'border-[#0071e3]/45') : ''
-      }`}
-    >
-      <TrafficCone
-        className={`h-3.5 w-3.5 shrink-0 ${
-          realMontreal
-            ? isDark
-              ? 'text-[#60a5fa]'
-              : 'text-[#0071e3]'
-            : mutedTextCls
-        }`}
-        aria-hidden="true"
-      />
-      <span>{locale === 'fr' ? 'Vrai Montréal' : 'Real Montreal'}</span>
-      <span
-        aria-hidden="true"
-        className={`relative inline-flex h-[16px] w-[26px] shrink-0 items-center rounded-full transition-colors duration-150 motion-reduce:transition-none ${
-          realMontreal
-            ? 'bg-[#0071e3]'
-            : isDark
-              ? 'bg-white/22'
-              : 'bg-black/15'
-        }`}
-      >
-        <span
-          className={`h-[12px] w-[12px] rounded-full bg-white shadow-sm transition-transform duration-150 motion-reduce:transition-none ${
-            realMontreal ? 'translate-x-[12px]' : 'translate-x-[2px]'
-          }`}
-        />
-      </span>
-    </button>
-  );
+  const guideOpen = activeOverlay === 'guide';
 
   const placesStripNav = (
     <nav
@@ -488,9 +435,29 @@ export const TopBar = memo(function TopBar({
             <div className="flex min-w-0 flex-1 items-center">{placesStripNav}</div>
           )}
 
-          {/* Top-Right: ONLY Real Montréal · Weather · Map · ••• */}
+          {/* Top-Right: ONLY Guide · Weather · Map · ••• */}
           <div className={`pointer-events-auto flex shrink-0 items-center ${viewport.isCompactTopBar ? 'gap-1' : 'gap-1.5'}`}>
-            {showRealMontrealInRow1 && realMontrealSwitch}
+            {/* Montréal Guidebook ("Book") Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                if (guideOpen) actions.closeOverlay();
+                else actions.openOverlay('guide');
+              }}
+              aria-expanded={guideOpen}
+              aria-label={locale === 'fr' ? 'Ouvrir le Guide de Montréal' : 'Open Montreal Guidebook'}
+              title={locale === 'fr' ? 'Guide de Montréal (G)' : 'Montreal Guidebook (G)'}
+              style={{ touchAction: 'manipulation' }}
+              className={`apple-btn flex cursor-pointer items-center justify-center gap-1.5 rounded-full ${
+                showLabelsOnControls ? 'px-3.5 text-xs font-medium' : squareBtnSize
+              } ${btnHitSize} ${focusCls} ${glassClass} ${
+                guideOpen ? (isDark ? 'border-[#60a5fa]/60 text-[#93c5fd]' : 'border-[#0071e3]/50 text-[#0071e3]') : ''
+              }`}
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
+              {showLabelsOnControls && <span>{locale === 'fr' ? 'Guide' : 'Guide'}</span>}
+            </button>
 
             {/* Weather Mood Menu */}
             <div className="relative z-[80]" data-popover-root>
@@ -753,11 +720,10 @@ export const TopBar = memo(function TopBar({
           </div>
         </div>
 
-        {/* Row 2 (Phone Portrait / Compact Portrait ONLY): Unified frosted Places capsule + Real Montréal switch */}
+        {/* Row 2 (Phone Portrait / Compact Portrait ONLY): Unified frosted Places capsule */}
         {showTopPlacesStrip && (
           <div className="flex items-center gap-2">
             {placesStripNav}
-            {showRealMontrealInRow2 && realMontrealSwitch}
           </div>
         )}
 
