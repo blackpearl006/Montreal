@@ -20,28 +20,33 @@ export type PoiKind = 'cafe' | 'metro' | 'landmark' | 'bixi' | 'custom';
 export type SearchCategory = 'all' | 'cafe' | 'metro' | 'landmark' | 'bixi';
 export type TourMomentId = 'cafe' | 'mural' | 'pothole' | 'summit' | 'canal' | 'snow';
 export type GuidebookChapterId =
-  | 'murals'
+  | 'iconic-murals'
   | 'mount-royal'
   | 'churches'
+  | 'downtown-esplanade'
+  | 'old-montreal-waterfront'
+  | 'murals'
   | 'downtown'
   | 'old-montreal';
 
 export interface GuidebookEntry {
   id: string;
-  chapterId: GuidebookChapterId;
+  chapterId?: GuidebookChapterId;
   titleEn: string;
   titleFr: string;
-  subtitleEn: string;
-  subtitleFr: string;
+  subtitleEn?: string;
+  subtitleFr?: string;
   descriptionEn: string;
   descriptionFr: string;
   address?: string;
-  neighborhoodEn: string;
-  neighborhoodFr: string;
+  creator?: string;
+  neighborhoodEn?: string;
+  neighborhoodFr?: string;
   x: number;
   z: number;
   headingDeg?: number;
   spotId?: string;
+  moodHint?: WorldMood;
   tagEn?: string;
   tagFr?: string;
   photoUrl?: string;
@@ -49,12 +54,12 @@ export interface GuidebookEntry {
 
 export interface GuidebookChapter {
   id: GuidebookChapterId;
-  number: string;
+  number?: string;
   titleEn: string;
   titleFr: string;
   subtitleEn: string;
   subtitleFr: string;
-  entries: GuidebookEntry[];
+  entries: readonly GuidebookEntry[];
 }
 
 export interface TourMomentDef {

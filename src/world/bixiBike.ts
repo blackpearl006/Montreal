@@ -54,7 +54,9 @@ export interface MakeHumanBodyAsset {
   auxTex: THREE.DataTexture;
 }
 
-export type VehicleMode = 'classic' | 'ebike' | 'motorcycle';
+import type { VehicleMode } from './types';
+
+export type { VehicleMode };
 
 export interface BixiCyclePoseInput {
   /** Crank assembly X rotation (radians, decreases while pedaling forward). */

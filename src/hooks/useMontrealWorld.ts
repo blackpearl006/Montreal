@@ -34,10 +34,6 @@ import {
   type WorldSeason,
 } from '../world/types';
 
-type VehicleModeEngineBridge = MontrealWorldEngine & {
-  setVehicleMode?: (mode: VehicleMode) => void;
-};
-
 const VEHICLE_MODE_ORDER: readonly VehicleMode[] = ['classic', 'ebike', 'motorcycle'];
 
 export interface PostcardCaptureResult {
@@ -197,8 +193,6 @@ export function useMontrealWorld(): UseMontrealWorldResult {
   mutedRef.current = muted;
   const vehicleModeRef = useRef<VehicleMode>(vehicleMode);
   vehicleModeRef.current = vehicleMode;
-  const hudIsEbikeRef = useRef<boolean>(hud.isEbike);
-  hudIsEbikeRef.current = hud.isEbike;
   const liveDocksRef = useRef(liveDocks);
   liveDocksRef.current = liveDocks;
   const waypointRef = useRef(activeWaypoint);
@@ -305,7 +299,7 @@ export function useMontrealWorld(): UseMontrealWorldResult {
     engine.setSeason(seasonRef.current);
     engine.setMuted(mutedRef.current);
     engine.setInputPaused(inputPausedRef.current);
-    (engine as VehicleModeEngineBridge).setVehicleMode?.(vehicleModeRef.current);
+    engine.setVehicleMode(vehicleModeRef.current);
     if (liveDocksRef.current.length > 0) {
       engine.setLiveBixiDocks(liveDocksRef.current);
     }
@@ -557,44 +551,20 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       setVehicleMode: (mode) => {
         vehicleModeRef.current = mode;
         setVehicleModeState(mode);
-        const eng = engineRef.current as VehicleModeEngineBridge | null;
-        if (!eng) return;
-        if (typeof eng.setVehicleMode === 'function') {
-          eng.setVehicleMode(mode);
-        } else {
-          const wantEbike = mode !== 'classic';
-          if (hudIsEbikeRef.current !== wantEbike) {
-            eng.toggleEbike();
-          }
-        }
+        engineRef.current?.setVehicleMode(mode);
       },
       cycleVehicleMode: () => {
         const idx = VEHICLE_MODE_ORDER.indexOf(vehicleModeRef.current);
         const next = VEHICLE_MODE_ORDER[(idx + 1) % VEHICLE_MODE_ORDER.length];
         vehicleModeRef.current = next;
         setVehicleModeState(next);
-        const eng = engineRef.current as VehicleModeEngineBridge | null;
-        if (!eng) return;
-        if (typeof eng.setVehicleMode === 'function') {
-          eng.setVehicleMode(next);
-        } else {
-          const wantEbike = next !== 'classic';
-          if (hudIsEbikeRef.current !== wantEbike) {
-            eng.toggleEbike();
-          }
-        }
+        engineRef.current?.setVehicleMode(next);
       },
       toggleEbike: () => {
         const next: VehicleMode = vehicleModeRef.current === 'ebike' ? 'classic' : 'ebike';
         vehicleModeRef.current = next;
         setVehicleModeState(next);
-        const eng = engineRef.current as VehicleModeEngineBridge | null;
-        if (!eng) return;
-        if (typeof eng.setVehicleMode === 'function') {
-          eng.setVehicleMode(next);
-        } else {
-          eng.toggleEbike();
-        }
+        engineRef.current?.setVehicleMode(next);
       },
       ringBell: () => {
         engineRef.current?.ringBell();

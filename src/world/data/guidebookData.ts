@@ -1,27 +1,6 @@
-import type { WorldMood } from '../types';
+import type { GuidebookChapter, GuidebookEntry } from '../types';
 
-export interface GuidebookEntry {
-  id: string;
-  titleEn: string;
-  titleFr: string;
-  address: string;
-  creator: string;
-  descriptionEn: string;
-  descriptionFr: string;
-  x: number;
-  z: number;
-  headingDeg: number;
-  moodHint?: WorldMood;
-}
-
-export interface GuidebookChapter {
-  id: string;
-  titleEn: string;
-  titleFr: string;
-  subtitleEn: string;
-  subtitleFr: string;
-  entries: readonly GuidebookEntry[];
-}
+export type { GuidebookChapter, GuidebookEntry };
 
 /**
  * Curated bilingual (EN/FR) Montréal architectural, mural & heritage guidebook.
@@ -31,6 +10,7 @@ export interface GuidebookChapter {
 export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
   {
     id: 'iconic-murals',
+    number: '01',
     titleEn: 'Iconic Murals',
     titleFr: 'Murales emblématiques',
     subtitleEn: 'Monumental Leonard Cohen tributes, MURAL Festival walls & MU Montréal art',
@@ -145,6 +125,7 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
   },
   {
     id: 'mount-royal',
+    number: '02',
     titleEn: 'Mount Royal Overlook & Landmarks',
     titleFr: 'Belvédère et repères du Mont-Royal',
     subtitleEn: 'Frederick Law Olmsted’s mountain park, Beaux-Arts Chalet & illuminated Cross',
@@ -208,12 +189,14 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
         x: -1105.7,
         z: -879.3,
         headingDeg: 139.6,
+        spotId: 'mount-royal',
         moodHint: 'golden',
       },
     ],
   },
   {
     id: 'churches',
+    number: '03',
     titleEn: 'Notre-Dame & Churches',
     titleFr: 'Notre-Dame et églises',
     subtitleEn: 'The City of a Hundred Steeples — Neo-Gothic limestone, copper domes & sacred heritage',
@@ -232,6 +215,7 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
         x: 860.8,
         z: 36.2,
         headingDeg: 111.0,
+        spotId: 'notre-dame',
         moodHint: 'golden',
       },
       {
@@ -298,6 +282,7 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
   },
   {
     id: 'downtown-esplanade',
+    number: '04',
     titleEn: 'Esplanade Tranquille & Downtown',
     titleFr: 'Esplanade Tranquille et centre-ville',
     subtitleEn: 'The Ring at PVM, McGill & Concordia campuses, skating & Sainte-Catherine retail',
@@ -331,6 +316,7 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
         x: -515.9,
         z: 143.7,
         headingDeg: 304.3,
+        spotId: 'mcgill',
         moodHint: 'golden',
       },
       {
@@ -382,6 +368,7 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
   },
   {
     id: 'old-montreal-waterfront',
+    number: '05',
     titleEn: 'Old Montréal & Waterfront',
     titleFr: 'Vieux-Montréal et bord de l’eau',
     subtitleEn: 'Cobblestone Saint-Paul, Old Port piers, Lachine Canal & Expo 67 icons',
@@ -400,6 +387,7 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
         x: 1416.0,
         z: -380.0,
         headingDeg: 108.0,
+        spotId: 'la-grande-roue',
         moodHint: 'blue-hour',
       },
       {
@@ -445,6 +433,7 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
         x: 1174.4,
         z: -185.8,
         headingDeg: 210.0,
+        spotId: 'old-montreal',
         moodHint: 'golden',
       },
       {
@@ -460,6 +449,7 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
         x: 690.4,
         z: 1695.7,
         headingDeg: 53.45,
+        spotId: 'lachine-canal',
         moodHint: 'golden',
       },
       {

@@ -18,6 +18,7 @@ export default defineConfig({
         deps.filter(
           (d) =>
             !d.includes('MapModal') &&
+            !d.includes('GuidebookModal') &&
             !d.includes('KeyboardHelpModal') &&
             !d.includes('postfx-vendor') &&
             !d.includes('PostcardRenderer'),

@@ -20,6 +20,7 @@ import type {
   MotionPolicy,
   NeighborhoodSpot,
   RideHudSnapshot,
+  VehicleMode,
   WayfinderState,
   WaypointTarget,
   WorldManifest,
@@ -60,7 +61,7 @@ import {
 } from './collision';
 import { inferNeighborhood, isOldMontrealCobbles } from './neighborhoods';
 import { AtmosphereSystem } from './engine/AtmosphereSystem';
-import { CameraRig, computeBaseFov } from './engine/CameraRig';
+import { CameraRig, computeBaseFov, PANORAMIC_CAMERA_FAR } from './engine/CameraRig';
 import {
   RidePhysics,
   RIDE_MOVE_KEYS,
@@ -75,12 +76,13 @@ import {
   type LachineCanalStation,
 } from './lachineCanal';
 import { ChurchChimeTracker, evaluateAmbientZones } from './ambientZones';
-import { TourController, type PotholeResult } from './engine/TourController';
+import { TourController } from './engine/TourController';
 import type { PostcardAspectPreset } from './engine/PostcardRenderer';
 import { AdaptiveQuality, type QualityBudget } from './engine/AdaptiveQuality';
 import { ChunkWorldStore, chunkKey } from './engine/ChunkWorldStore';
 import { ChunkWorkerClient } from './workers/ChunkWorkerClient';
 import { Lod2BuildingManager } from './lod2Buildings';
+import { SkylineBackdrop } from './skylineBackdrop';
 import { MONTREAL_SPOTS } from './types';
 
 export {
@@ -98,7 +100,6 @@ export interface MontrealWorldEngineOptions {
   manifest: WorldManifest;
   initialSpot: NeighborhoodSpot;
   autoCruiseOnStart: boolean;
-  initialRealMontreal?: boolean;
   onHudUpdate: (snap: RideHudSnapshot) => void;
   onHoverChange?: (hover: HoveredPlace | null) => void;
   onSelectPlace?: (place: PickedPlace | null) => void;
@@ -196,6 +197,7 @@ export class MontrealWorldEngine {
   private readonly chunkStore: ChunkWorldStore;
   private readonly lod2: Lod2BuildingManager;
   private readonly lod2ReadyPromise: Promise<void>;
+  private readonly skylineBackdrop = new SkylineBackdrop();
   private readonly cityProps: CityPropsManager;
   private readonly signals: TrafficSignalManager;
   private readonly roadNav: RoadNavigator;
@@ -215,7 +217,6 @@ export class MontrealWorldEngine {
   private liveDocks: LiveBixiDock[] = [];
   private lastWeather: MontrealWeather | null = null;
   private lastWayfinder: WayfinderState | null = null;
-  private realMontreal = false;
   private bellSquirrelTimer: ReturnType<typeof setTimeout> | null = null;
   private activeBubble: FrenchBubble | null = null;
   private activeBubbleUntil = 0;
@@ -292,7 +293,12 @@ export class MontrealWorldEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(computeBaseFov(aspect), aspect, 0.16, 4200);
+    this.camera = new THREE.PerspectiveCamera(
+      computeBaseFov(aspect),
+      aspect,
+      0.16,
+      PANORAMIC_CAMERA_FAR,
+    );
 
     this.terrain = new TerrainSampler(opts.manifest.terrain);
     this.lachineCanalStations = buildLachineCanalStations(this.terrain);
@@ -316,6 +322,7 @@ export class MontrealWorldEngine {
       onChunkVisualAttached: () => {
         this.shadowForceDirty = true;
         this.quality.noteStreamingSpike(3);
+        this.skylineBackdrop.setLoadedChunks(this.chunkStore.getLoadedChunkKeys());
       },
     });
     this.lod2ReadyPromise = enableLod2 ? this.lod2.loadIndex('./lod2/') : Promise.resolve();
@@ -379,12 +386,14 @@ export class MontrealWorldEngine {
     this.birds = new BirdsSystem((x, z) => this.terrain.getHeight(x, z));
     this.picker = new BuildingPicker((x, z) => this.terrain.getHeight(x, z));
     this.streetFurniture = new StreetFurnitureManager(this.terrain);
-    this.realMontreal = Boolean(opts.initialRealMontreal);
-    this.soul.setRealMontreal(this.realMontreal);
-    this.landmarks.setRealMontreal(this.realMontreal);
-    this.audio.setRealMontreal(this.realMontreal);
+    this.soul.setRealMontreal(false);
+    this.landmarks.setRealMontreal(false);
+    this.audio.setRealMontreal(false);
     this.bikeRig.root.visible = true;
-    this.bikeRig.setEbike(this.physics.getState().isEbike);
+    const initialVehicleMode = this.physics.getVehicleMode();
+    this.bikeRig.setVehicleMode(initialVehicleMode);
+    this.roadNav.setVehicleMode(initialVehicleMode);
+    this.audio.setVehicleMode(initialVehicleMode);
 
     this.workerClient = new ChunkWorkerClient({ terrain: opts.manifest.terrain });
     this.chunkStore = new ChunkWorldStore({
@@ -417,9 +426,13 @@ export class MontrealWorldEngine {
       onChunkDetached: (key) => {
         this.lod2.detachChunk(key);
       },
+      onLoadedChunksChanged: (keys) => {
+        this.skylineBackdrop.setLoadedChunks(keys);
+      },
     });
 
     this.scene.add(
+      this.skylineBackdrop.group,
       this.chunkStore.root,
       this.lod2.root,
       this.cityProps.metroGroup,
@@ -438,6 +451,8 @@ export class MontrealWorldEngine {
       this.streetFurniture.root,
       this.bikeRig.root,
     );
+
+    void this.skylineBackdrop.load();
 
     // If LOD2 index finishes after cold-boot chunks already loaded, attach & suppress seamlessly
     void this.lod2ReadyPromise.then(() => {
@@ -499,6 +514,12 @@ export class MontrealWorldEngine {
             n8aoTransparencyAware: this.n8aoPass
               ? Boolean(this.n8aoPass.configuration.transparencyAware)
               : null,
+            vehicleMode: this.physics.getVehicleMode(),
+            speedKmh: Math.round(this.physics.getState().speedMs * 3.6),
+            routeRibbonVisible: this.roadNav.routeGroup.visible,
+            autoRideActive: this.roadNav.isActive || this.roadNav.isTourActive,
+            skylineLoaded: this.skylineBackdrop.isLoaded,
+            skylineDrawCalls: this.skylineBackdrop.drawCallCount,
           };
         },
         teleport: (spotId: string) => {
@@ -506,7 +527,21 @@ export class MontrealWorldEngine {
           if (match) this.jumpToSpot(match, false);
           return Boolean(match);
         },
+        teleportXZ: (x: number, z: number, headingDeg?: number) => {
+          this.teleportToXZ(x, z, headingDeg);
+        },
         setView: (view: BikeViewMode) => this.setViewMode(view),
+        setVehicleMode: (mode: VehicleMode) => this.setVehicleMode(mode),
+        getVehicleMode: () => this.getVehicleMode(),
+        setMood: (mood: WorldMood) => this.applyMood(mood, this.lastWeather),
+        setSeason: (season: WorldSeason) => this.setSeason(season),
+        setCruising: (cruising: boolean) => {
+          this.physics.setCruising(cruising);
+          this.emitHudSnapshot();
+        },
+        rideToPlace: (x: number, z: number, label: string) => this.rideToPlace(x, z, label),
+        startAutoTour: () => this.startAutoTour(),
+        stopRoadNavigation: () => this.stopRoadNavigation(),
       };
     }
 
@@ -1045,13 +1080,29 @@ export class MontrealWorldEngine {
     return next;
   }
 
-  toggleEbike(): boolean {
+  setVehicleMode(mode: VehicleMode): VehicleMode {
+    if (this.disposed) return this.physics.getVehicleMode();
     this.audio.unlock();
-    const isEbike = this.physics.toggleEbike();
-    this.bikeRig.setEbike(isEbike);
-    this.audio.playToggleTick(isEbike);
+    const prev = this.physics.getVehicleMode();
+    const next = this.physics.setVehicleMode(mode);
+    this.bikeRig.setVehicleMode(next);
+    this.roadNav.setVehicleMode(next);
+    this.audio.setVehicleMode(next);
+    if (next !== prev) {
+      this.audio.playToggleTick(next !== 'classic');
+    }
     this.emitHudSnapshot();
-    return isEbike;
+    return next;
+  }
+
+  getVehicleMode(): VehicleMode {
+    return this.physics.getVehicleMode();
+  }
+
+  toggleEbike(): boolean {
+    const next: VehicleMode = this.physics.getVehicleMode() === 'ebike' ? 'classic' : 'ebike';
+    this.setVehicleMode(next);
+    return next === 'ebike';
   }
 
   toggleCruise(): boolean {
@@ -1062,30 +1113,11 @@ export class MontrealWorldEngine {
     return isCruising;
   }
 
-  setRealMontreal(enabled: boolean, silent = false): void {
-    if (this.disposed || this.realMontreal === enabled) return;
+  /** Legacy no-op retained for backward compatibility after Real Montréal mode removal. */
+  setRealMontreal(_enabled: boolean, _silent = false): void {}
 
-    this.realMontreal = enabled;
-    this.soul.setRealMontreal(enabled);
-    this.landmarks.setRealMontreal(enabled);
-    this.audio.setRealMontreal(enabled);
-    this.shadowForceDirty = true;
-
-    if (!enabled) {
-      this.physics.clearPotholeJolt();
-      this.activeBubble = null;
-      this.activeBubbleUntil = 0;
-    }
-
-    const now = performance.now();
-    if (!silent) {
-      this.audio.playModeToggle(enabled);
-      this.haptic(enabled ? [18, 30, 22] : [14]);
-    }
-
-    this.lastHudEmit = now;
-    this.emitHudSnapshot();
-  }
+  /** Legacy no-op retained for backward compatibility after Real Montréal mode removal. */
+  setRealMontrealMode(_enabled: boolean): void {}
 
   triggerHop(): void {
     this.audio.unlock();
@@ -1113,7 +1145,7 @@ export class MontrealWorldEngine {
         kind: cafe.kind === 1 ? 'pastry' : 'cafe',
         text: res.bubble.fr,
         priority: 'high',
-        realMontreal: this.realMontreal,
+        realMontreal: false,
         nowMs: now,
       });
       if (res.soundCues.includes('chime')) this.audio.playChime();
@@ -1122,10 +1154,10 @@ export class MontrealWorldEngine {
       const bellBubble = this.soul.triggerBellBubble(now, state.x, state.z);
       this.showSpeechBubble(bellBubble, now, 4200);
       this.audio.speakGreeting({
-        kind: this.realMontreal ? 'spicy' : 'greeting',
+        kind: 'greeting',
         text: bellBubble.fr,
         priority: 'high',
-        realMontreal: this.realMontreal,
+        realMontreal: false,
         nowMs: now,
       });
     }
@@ -1272,6 +1304,7 @@ export class MontrealWorldEngine {
 
     this.chunkStore.dispose();
     this.lod2.dispose();
+    this.skylineBackdrop.dispose();
     this.workerClient.dispose();
     this.atmosphere.dispose();
     this.cityProps.dispose();
@@ -1287,11 +1320,12 @@ export class MontrealWorldEngine {
     this.birds.dispose();
     this.picker.dispose();
     this.streetFurniture.dispose();
-    this.disposeBikeRig();
+    this.bikeRig.dispose();
 
     this.scene.remove(
       this.groundMesh,
       this.waterMesh,
+      this.skylineBackdrop.group,
       this.chunkStore.root,
       this.lod2.root,
       this.cityProps.metroGroup,
@@ -1714,8 +1748,8 @@ export class MontrealWorldEngine {
       return;
     }
 
-    // Global HUD shortcuts owned by App.tsx never linger in movement key state
-    if (k === 'r' || k === 'e' || k === 'p' || k === 'm') return;
+    // Global HUD shortcuts owned by App.tsx never linger in movement key state (R remains unbound)
+    if (k === 'r' || k === 'g' || k === 'e' || k === 'p' || k === 'm') return;
 
     if (RIDE_MOVE_KEYS.has(k)) {
       if (this.roadNav.isActive || this.roadNav.isTourActive) {
@@ -1875,8 +1909,8 @@ export class MontrealWorldEngine {
       neighborhoodEn: hood.en,
       neighborhoodFr: hood.fr,
       isEbike: state.isEbike,
+      vehicleMode: state.vehicleMode,
       isCruising: state.isCruising,
-      realMontreal: this.realMontreal,
       viewMode: this.cameraRig.getMode(),
       loadedChunks: this.chunkStore.loadedCount,
       nearbyBixi,
@@ -1895,34 +1929,6 @@ export class MontrealWorldEngine {
       cameraAltitudeM: Math.round(this.cameraRig.getAltitudeM()),
       cameraTargetXZ: { x: focus.x, z: focus.z },
     });
-  }
-
-  private disposeBikeRig(): void {
-    const geos = new Set<THREE.BufferGeometry>();
-    const mats = new Set<THREE.Material>();
-    const texs = new Set<THREE.Texture>();
-
-    if (this.bikeRig.badgeMat.map) texs.add(this.bikeRig.badgeMat.map);
-    this.bikeRig.setEbike(!this.physics.getState().isEbike);
-    if (this.bikeRig.badgeMat.map) texs.add(this.bikeRig.badgeMat.map);
-
-    this.bikeRig.root.traverse((obj) => {
-      if (!(obj instanceof THREE.Mesh)) return;
-      if (obj.geometry) geos.add(obj.geometry);
-      const list = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of list) {
-        if (!m) continue;
-        mats.add(m);
-        const std = m as THREE.MeshStandardMaterial;
-        if (std.map) texs.add(std.map);
-        if (std.emissiveMap) texs.add(std.emissiveMap);
-        if (std.roughnessMap) texs.add(std.roughnessMap);
-      }
-    });
-
-    for (const t of texs) t.dispose();
-    for (const m of mats) m.dispose();
-    for (const g of geos) g.dispose();
   }
 
   private readonly loop = () => {
@@ -2031,6 +2037,10 @@ export class MontrealWorldEngine {
       }
     }
 
+    if (!this.roadNav.isActive && this.roadNav.routeGroup.visible) {
+      this.roadNav.routeGroup.visible = false;
+    }
+
     const stepRes = this.physics.step({
       dt,
       grade,
@@ -2067,20 +2077,8 @@ export class MontrealWorldEngine {
 
     if (stepRes.hitVehicle && now - this.lastHornAt > 2400) {
       this.lastHornAt = now;
-      const isBus = stepRes.hitVehicle === 'bus';
-      if (this.realMontreal) {
-        this.audio.playCarHorn(isBus);
-        this.audio.speakGreeting({
-          kind: 'spicy',
-          priority: 'high',
-          realMontreal: true,
-          nowMs: now,
-        });
-        this.haptic([35, 25, 35]);
-      } else {
-        this.audio.playBump(Math.max(0.35, Math.min(1, stepRes.impactSpeed / 5.5)));
-        this.haptic(14);
-      }
+      this.audio.playBump(Math.max(0.35, Math.min(1, stepRes.impactSpeed / 5.5)));
+      this.haptic(14);
       immediateHudFlush = true;
     }
 
@@ -2114,7 +2112,7 @@ export class MontrealWorldEngine {
       speedMs: stepRes.speedMs,
       grade: postGrade,
       hopY: stepRes.hopY,
-      potholeJolt: stepRes.potholeJolt,
+      potholeJolt: 0,
       onCobbles,
       sampleTerrain: this.sampleSurfaceBound,
       nearbyBuildings: this.getNearbySolidColliders(focusCol.x, focusCol.z),
@@ -2187,6 +2185,7 @@ export class MontrealWorldEngine {
     this.landmarks.setSnowFactor(atmo.snowFactor);
     this.syncHeroDistrictsSeason(atmo.season);
     this.updateSubsystemVisibility(focusXZ.x, focusXZ.z, now);
+    this.skylineBackdrop.update(atmo.twilight, this.atmosphere.sunDirection);
     this.landmarks.update(dt, atmo.twilight);
     this.heroDistricts.update(this.motionPolicy.reducedMotion ? 0 : dt, atmo.twilight);
     this.oldPort.update(this.motionPolicy.reducedMotion ? 0 : dt, atmo.twilight);
@@ -2220,15 +2219,7 @@ export class MontrealWorldEngine {
       this.refreshStreetLife();
     }
 
-    // 6. Potholes, TourController, Wayfinder, MontrealSoul chatter, Haptics & Spatial Soundscape
-    const potholeResult: PotholeResult = this.realMontreal
-      ? (this.landmarks.checkPothole(stepRes.x, stepRes.z, stepRes.hopY, stepRes.speedMs, now) ?? 'none')
-      : 'none';
-    if (potholeResult === 'hit') {
-      this.physics.applyPotholeHit();
-      this.haptic([30, 25, 20]);
-    }
-
+    // 6. TourController, Wayfinder, MontrealSoul polite greetings, Haptics & Spatial Soundscape
     const riderNearbyCafe = this.chunkStore.findNearbyCafe(stepRes.x, stepRes.z, 38);
     const focusNearbyCafe =
       focusXZ.x === stepRes.x && focusXZ.z === stepRes.z
@@ -2244,41 +2235,23 @@ export class MontrealWorldEngine {
       speedKmh: stepRes.speedKmh,
       isSnowing: atmo.isSnowing,
       nearMural: this.soul.isNearMural(stepRes.x, stepRes.z),
-      potholeResult,
+      potholeResult: 'none',
       nearMissKind: stepRes.nearMissKind,
       nearbyCafe: riderNearbyCafe && riderNearbyCafe.distanceM < 18 ? riderNearbyCafe : null,
-      realMontreal: this.realMontreal,
+      realMontreal: false,
       nearSquirrel: this.soul.isNearSquirrel(postState.x, postState.z, 22),
     });
 
     this.lastWayfinder = tourRes.wayfinder;
     for (let i = 0; i < tourRes.soundCues.length; i++) {
       const cue = tourRes.soundCues[i];
-      if (cue === 'pothole') this.audio.playPotholeClunk();
-      else if (cue === 'whoosh') {
+      if (cue === 'whoosh') {
         this.audio.playWhoosh();
         this.haptic(20);
       } else if (cue === 'chime') {
         this.audio.playChime();
         this.haptic([16, 36, 24]);
       }
-    }
-
-    // Gate pothole / near-miss captions strictly to Real Montreal mode so calm mode stays clutter-free
-    if (
-      tourRes.bubble &&
-      this.realMontreal &&
-      (potholeResult !== 'none' || tourRes.bubble.id.startsWith('whoosh-'))
-    ) {
-      this.showSpeechBubble(tourRes.bubble, now, 4000);
-      immediateHudFlush = true;
-      this.audio.speakGreeting({
-        kind: potholeResult === 'hopped' ? 'culture' : 'spicy',
-        text: tourRes.bubble.fr,
-        priority: potholeResult !== 'none' ? 'high' : 'normal',
-        realMontreal: true,
-        nowMs: now,
-      });
     }
 
     // Camera-aware spatial listener pose for squirrels, church chimes, birdsong & ambient zones
@@ -2319,20 +2292,14 @@ export class MontrealWorldEngine {
       },
     });
 
-    if (soulBubble && this.realMontreal) {
+    if (soulBubble) {
       this.showSpeechBubble(soulBubble, now, 4200);
       immediateHudFlush = true;
-      const voiceKind =
-        soulBubble.speaker === 'hill'
-          ? 'hill'
-          : soulBubble.speaker === 'squirrel'
-            ? 'squirrel'
-            : 'spicy';
       this.audio.speakGreeting({
-        kind: voiceKind,
+        kind: 'greeting',
         text: soulBubble.fr,
         priority: 'normal',
-        realMontreal: true,
+        realMontreal: false,
         nowMs: now,
       });
     } else if (this.activeBubble && now > this.activeBubbleUntil) {
@@ -2371,6 +2338,7 @@ export class MontrealWorldEngine {
 
     this.audio.updateAmbience({
       speedKmh: stepRes.speedKmh,
+      vehicleMode: postState.vehicleMode,
       onCobbles,
       isSnowing: atmo.isSnowing,
       isRaining: atmo.isRain,
