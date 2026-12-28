@@ -772,6 +772,62 @@ function createCorrugatedCladdingTex(
   return tex;
 }
 
+/**
+ * Opaque architectural curtain-wall glazing texture for the Montreal Science Centre & IMAX®TELUS:
+ * tinted steel-blue double-glazed panes, subtle warm exhibition-hall interior depth,
+ * and dark anodized aluminum transoms/spandrels (100% opaque — zero see-through hollowness!).
+ */
+function createCurtainWallGlassTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  // Deep reflective blue-slate glass gradient with warm lower exhibition lobby glow
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#274f6e');
+  grad.addColorStop(0.32, '#1f415c');
+  grad.addColorStop(0.68, '#2b5370');
+  grad.addColorStop(1, '#394f5c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle diagonal sky reflection sheen across panes
+  const sheen = ctx.createLinearGradient(0, 0, 256, 180);
+  sheen.addColorStop(0, 'rgba(190, 228, 252, 0.24)');
+  sheen.addColorStop(0.45, 'rgba(130, 195, 235, 0.08)');
+  sheen.addColorStop(1, 'rgba(20, 40, 58, 0.16)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle warm interior exhibition light bands behind lower/mid panes
+  const warm = ctx.createLinearGradient(0, 120, 0, 240);
+  warm.addColorStop(0, 'rgba(255, 206, 138, 0.0)');
+  warm.addColorStop(0.65, 'rgba(255, 206, 138, 0.14)');
+  warm.addColorStop(1, 'rgba(255, 196, 118, 0.22)');
+  ctx.fillStyle = warm;
+  ctx.fillRect(0, 120, 256, 124);
+
+  // Crisp dark anodized aluminum curtain-wall mullion & transom grid + dark spandrel band
+  ctx.fillStyle = '#1b222b';
+  ctx.fillRect(0, 0, 256, 10);
+  ctx.fillRect(0, 82, 256, 8);
+  ctx.fillRect(0, 168, 256, 10);
+  ctx.fillRect(0, 246, 256, 10);
+  for (let x = 0; x < 256; x += 64) {
+    ctx.fillRect(x, 0, 7, 256);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 interface CullZone {
   obj: THREE.Object3D;
   x: number;
@@ -1102,6 +1158,17 @@ export class MontrealOldPort {
         addWaterfrontEdgeRun(slabMatrix, waterLocalX, runStart, zMax, deckYAt);
       }
 
+      // Guard against placing promenade lamps/benches inside the Science Centre & IMAX®TELUS footprint
+      const sciCos = Math.cos(0.38);
+      const sciSin = Math.sin(0.38);
+      const isInsideScienceBuilding = (wx: number, wz: number): boolean => {
+        const dxS = wx - 1287.3;
+        const dzS = wz - 22.2;
+        const lxS = dxS * sciCos - dzS * sciSin;
+        const lzS = dxS * sciSin + dzS * sciCos;
+        return lxS >= -21.0 && lxS <= 22.0 && lzS >= -69.0 && lzS <= 62.0;
+      };
+
       // Merged warm globe lampposts w/ solid 3D VIEUX-PORT banners & wooden benches (inland side so clear of waterfront view)
       const steps = Math.max(3, Math.floor(len / 34));
       for (let s = 0; s <= steps; s++) {
@@ -1109,6 +1176,8 @@ export class MontrealOldPort {
         const propY = deckYAt(oz);
         const lampX = inlandLocalX * 0.76;
         const benchX = inlandLocalX * 0.58;
+        const [pwx, pwz] = localToWorldXZ(s % 2 === 0 ? lampX : benchX, oz);
+        if (isInsideScienceBuilding(pwx, pwz)) continue;
 
         if (s % 2 === 0) {
           const pm = composeTransform(lampX, propY + 2.1, oz);
@@ -1261,13 +1330,16 @@ export class MontrealOldPort {
 
   // =========================================================================
   // B. Montreal Science Centre & Cinéma IMAX®TELUS (Quai King-Edward)
-  //    Lowered daytime imaxGlassMat.emissiveIntensity (0.38 -> 0.06) + merged dc!
+  //    100% solid 4-wall + closed-roof architectural massing:
+  //    - Zero overlapping/z-fighting faces between IMAX cube, connecting link & brick shed
+  //    - Zero transparent hollow see-through glass shells (opaque architectural glazing + solid backing)
+  //    - Closed pitched clerestory roof gables & grounded -0.4 m plinth skirts throughout
   // =========================================================================
   private buildScienceCentreAndImax(): void {
     const cx = 1287.3;
     const cz = 22.2;
 
-    const brickTex = createRedBrickTex(7, 2);
+    const brickTex = createRedBrickTex(2, 3);
     if (brickTex) this.track(brickTex);
     const brickMat = this.track(
       new THREE.MeshStandardMaterial({
@@ -1277,7 +1349,7 @@ export class MontrealOldPort {
       }),
     );
 
-    const silverCladTex = createCorrugatedCladdingTex('#b8c2cc', 'rgba(240,246,252,0.45)', 'rgba(55,65,78,0.45)', 5, 1);
+    const silverCladTex = createCorrugatedCladdingTex('#b8c2cc', 'rgba(240,246,252,0.45)', 'rgba(55,65,78,0.45)', 1, 1);
     if (silverCladTex) this.track(silverCladTex);
     const silverMat = this.track(
       new THREE.MeshStandardMaterial({
@@ -1288,7 +1360,7 @@ export class MontrealOldPort {
       }),
     );
 
-    const charcoalFlutedTex = createCorrugatedCladdingTex('#252c35', 'rgba(95,108,125,0.4)', 'rgba(10,14,18,0.6)', 4, 1);
+    const charcoalFlutedTex = createCorrugatedCladdingTex('#252c35', 'rgba(95,108,125,0.4)', 'rgba(10,14,18,0.6)', 1, 1);
     if (charcoalFlutedTex) this.track(charcoalFlutedTex);
     const charcoalCladMat = this.track(
       new THREE.MeshStandardMaterial({
@@ -1304,21 +1376,24 @@ export class MontrealOldPort {
     );
     this.interiorGlowMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xd8cec0,
-        emissive: 0xffc675,
-        emissiveIntensity: 0.12,
-        roughness: 0.78,
+        color: 0xc5ccd4,
+        emissive: 0xffd28a,
+        emissiveIntensity: 0.08,
+        roughness: 0.72,
       }),
     );
+
+    const curtainGlassTex = createCurtainWallGlassTex();
+    if (curtainGlassTex) this.track(curtainGlassTex);
+    // 100% opaque architectural curtain-wall glass (eliminates transparent self-sorting & hollow see-through walls!)
     this.imaxGlassMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x3b6e8f,
-        emissive: 0x38bdf8,
+        ...(curtainGlassTex ? { map: curtainGlassTex, emissiveMap: curtainGlassTex } : {}),
+        color: curtainGlassTex ? 0xddebf5 : 0x2d5a78,
+        emissive: 0x38a5d8,
         emissiveIntensity: 0.06,
-        roughness: 0.12,
-        metalness: 0.45,
-        transparent: true,
-        opacity: 0.82,
+        roughness: 0.14,
+        metalness: 0.48,
       }),
     );
 
@@ -1333,67 +1408,140 @@ export class MontrealOldPort {
     const mainPool = new GeoPool();
     const trussPool = new VColorPool();
 
-    // 1. Long maritime red-brick & corrugated-silver exhibition shed
-    mainPool.addBox(brickMat, 31, 9.2, 96, 0, 4.6, 10);
-    mainPool.addBox(silverMat, 32.0, 3.4, 97.0, 0, 9.4, 10);
-    mainPool.addBox(charcoalCladMat, 32.6, 0.9, 97.8, 0, 11.4, 10);
+    // -----------------------------------------------------------------------
+    // 1. Long Maritime Red-Brick & Corrugated-Silver Exhibition Shed (Z = -29.5 .. +58.5)
+    //    Non-overlapping stacked volumes grounded -0.4 m into the King-Edward pier!
+    // -----------------------------------------------------------------------
+    const shedCenterZ = 14.5;
+    const shedLen = 88.0; // Strictly Z = -29.5 .. +58.5 (zero overlap with IMAX cube!)
+    // Solid 4-wall brick base (y = -0.4 .. +8.0 m)
+    mainPool.addBox(brickMat, 31.0, 8.4, shedLen, 0, 3.8, shedCenterZ);
+    // Stacked corrugated silver upper band (y = +8.0 .. +11.2 m)
+    mainPool.addBox(silverMat, 31.6, 3.2, shedLen + 0.6, 0, 9.6, shedCenterZ);
+    // Sealed charcoal roof deck & parapet fascia (y = +11.2 .. +12.1 m)
+    mainPool.addBox(charcoalCladMat, 32.4, 0.9, shedLen + 1.4, 0, 11.65, shedCenterZ);
 
-    // Pitched clerestory skylight monitor
-    mainPool.addBox(this.imaxGlassMat, 11.6, 2.2, 84, 0, 12.8, 10);
-    mainPool.addBox(charcoalCladMat, 6.8, 0.45, 85, -3.1, 14.3, 10, 0, 0, 0.24);
-    mainPool.addBox(charcoalCladMat, 6.8, 0.45, 85, 3.1, 14.3, 10, 0, 0, -0.24);
+    // Sealed Clerestory Skylight Monitor (Z = -23.5 .. +52.5, closed opaque structural core + solid extruded gable roof!)
+    mainPool.addBox(charcoalCladMat, 10.6, 2.1, 76.0, 0, 13.15, shedCenterZ);
+    mainPool.addBox(this.imaxGlassMat, 0.22, 1.75, 74.6, -5.42, 13.15, shedCenterZ);
+    mainPool.addBox(this.imaxGlassMat, 0.22, 1.75, 74.6, 5.42, 13.15, shedCenterZ);
+    const monRoofShape = new THREE.Shape();
+    monRoofShape.moveTo(-6.0, 0);
+    monRoofShape.lineTo(6.0, 0);
+    monRoofShape.lineTo(0, 1.65);
+    monRoofShape.closePath();
+    const monRoofGeo = new THREE.ExtrudeGeometry(monRoofShape, { depth: 77.0, bevelEnabled: false });
+    monRoofGeo.translate(0, 14.2, -24.0);
+    mainPool.addGeo(charcoalCladMat, monRoofGeo);
+    monRoofGeo.dispose();
 
-    // Exposed industrial steel portal trusses
-    for (let z = -32; z <= 52; z += 14.0) {
-      trussPool.addBox(0x1f2730, 0.9, 12.0, 0.9, -16.3, 6.0, z);
-      trussPool.addBox(0x1f2730, 0.9, 12.0, 0.9, 16.3, 6.0, z);
-      trussPool.addBox(Math.round(z) % 28 === 0 ? 0x0c66a8 : 0xd92d38, 34.2, 0.72, 1.0, 0, 11.9, z);
+    // Exposed industrial steel portal trusses strictly spanning the brick exhibition shed (Z = -25 .. +57)
+    for (let z = -25; z <= 57; z += 14.0) {
+      trussPool.addBox(0x1f2730, 0.9, 12.8, 0.9, -16.45, 6.0, z);
+      trussPool.addBox(0x1f2730, 0.9, 12.8, 0.9, 16.45, 6.0, z);
+      trussPool.addBox(Math.round(z + 25) % 28 === 0 ? 0x0c66a8 : 0xd92d38, 33.8, 0.72, 1.0, 0, 12.45, z);
     }
 
-    // Glazed panoramic waterfront lobby
-    mainPool.addBox(this.interiorGlowMat, 1.2, 5.4, 52, 15.2, 3.0, 8);
-    mainPool.addBox(this.imaxGlassMat, 1.4, 6.0, 54, 16.0, 3.2, 8);
-    mainPool.addBox(charcoalCladMat, 5.2, 0.55, 58, 18.0, 6.4, 8);
+    // Solid East Waterfront Panoramic Lobby (+X, Z = -18 .. +42, all 4 walls + roof sealed!)
+    mainPool.addBox(charcoalCladMat, 2.4, 6.6, 60.0, 16.7, 2.9, 12.0);
+    mainPool.addBox(this.interiorGlowMat, 2.6, 0.75, 60.4, 16.75, -0.02, 12.0);
+    mainPool.addBox(this.imaxGlassMat, 0.24, 5.4, 57.6, 18.02, 3.15, 12.0);
+    mainPool.addBox(charcoalCladMat, 4.8, 0.65, 62.0, 17.9, 6.52, 12.0);
 
-    // 2. Dramatic architectural IMAX®TELUS cube on north end of pier
-    mainPool.addBox(charcoalCladMat, 28.5, 19.6, 28.5, 0, 9.8, -48);
-    mainPool.addBox(silverMat, 29.1, 10.6, 25.0, 0, 13.8, -48);
+    // Solid West Promenade Entrance Pavilion (-X, Z = +4 .. +32, matching Science Centre promenade entry!)
+    mainPool.addBox(charcoalCladMat, 2.0, 6.6, 28.0, -16.5, 2.9, 18.0);
+    mainPool.addBox(this.interiorGlowMat, 2.2, 0.75, 28.4, -16.55, -0.02, 18.0);
+    mainPool.addBox(this.imaxGlassMat, 0.24, 5.4, 26.0, -17.62, 3.15, 18.0);
+    mainPool.addBox(charcoalCladMat, 3.8, 0.65, 30.0, -17.4, 6.52, 18.0);
 
-    // Real 3D fluted vertical architectural fins around all 4 sides of the IMAX cube
+    // Solid South River-End Glazed Gallery Bay (+Z = +58.5 facing Habitat 67)
+    mainPool.addBox(this.imaxGlassMat, 20.4, 5.2, 0.24, 0, 3.4, 58.62);
+    mainPool.addBox(charcoalCladMat, 22.0, 0.55, 1.8, 0, 6.3, 59.3);
+
+    // -----------------------------------------------------------------------
+    // 2. Solid Connecting Atrium Link (Z = -34.5 .. -29.5)
+    //    Cleanly joins the IMAX®TELUS Cube to the Brick Exhibition Shed with ZERO overlap!
+    // -----------------------------------------------------------------------
+    mainPool.addBox(charcoalCladMat, 27.6, 12.2, 5.0, 0, 5.7, -32.0);
+    mainPool.addBox(charcoalCladMat, 28.4, 0.55, 5.2, 0, 11.98, -32.0);
+    mainPool.addBox(this.imaxGlassMat, 0.24, 6.6, 4.2, -13.92, 3.7, -32.0);
+    mainPool.addBox(this.imaxGlassMat, 0.24, 6.6, 4.2, 13.92, 3.7, -32.0);
+
+    // -----------------------------------------------------------------------
+    // 3. Dramatic Architectural IMAX®TELUS Cube (Z = -62.5 .. -34.5, X = -14.5 .. +14.5)
+    //    Solid 4-wall + sealed-roof monolith with zero clipping or transparent gaps!
+    // -----------------------------------------------------------------------
+    mainPool.addBox(charcoalCladMat, 29.0, 20.0, 28.0, 0, 9.6, -48.5);
+    mainPool.addBox(silverMat, 29.4, 10.2, 24.4, 0, 13.7, -48.5);
+    mainPool.addBox(charcoalCladMat, 29.6, 0.9, 28.6, 0, 19.65, -48.5);
+
+    // Real 3D fluted vertical architectural fins cleanly proud of all 4 faces (zero buried fins!)
     for (let o = -12; o <= 12; o += 4) {
-      mainPool.addBox(silverMat, 0.45, 18.8, 0.55, o, 9.6, -62.45);
-      mainPool.addBox(silverMat, 0.45, 18.8, 0.55, o, 9.6, -33.55);
-      mainPool.addBox(charcoalCladMat, 0.45, 18.8, 0.55, -14.45, 9.6, -48 + o);
-      mainPool.addBox(charcoalCladMat, 0.45, 18.8, 0.55, 14.45, 9.6, -48 + o);
+      // North face above cantilevered canopy (y = 7.8 .. 19.2)
+      mainPool.addBox(silverMat, 0.44, 11.4, 0.52, o, 13.5, -62.76);
+      // South face strictly above connecting atrium link roof (y = 12.2 .. 19.2)
+      mainPool.addBox(silverMat, 0.44, 7.0, 0.52, o, 15.7, -34.24);
+    }
+    for (let zFin = -59.5; zFin <= -37.5; zFin += 4.4) {
+      // East & West upper flutes cleanly proud of silver cladding (±14.7 -> ±14.84)
+      mainPool.addBox(charcoalCladMat, 0.34, 10.2, 0.46, -14.84, 13.7, zFin);
+      mainPool.addBox(charcoalCladMat, 0.34, 10.2, 0.46, 14.84, 13.7, zFin);
     }
 
-    // Recessed glass foyer & cantilevered awning
-    mainPool.addBox(this.interiorGlowMat, 22.0, 6.8, 1.0, 0, 3.6, -61.8);
-    mainPool.addBox(this.imaxGlassMat, 24.0, 7.2, 2.2, 0, 3.6, -62.2);
-    mainPool.addBox(this.imaxGlassMat, 29.6, 7.2, 14.0, 0, 3.6, -44);
-    mainPool.addBox(charcoalCladMat, 26.0, 0.75, 5.2, 0, 7.6, -64.4);
+    // Solid Grounded North IMAX®TELUS Foyer (-Z = -64.4 .. -62.5) + Cantilevered Canopy
+    mainPool.addBox(charcoalCladMat, 24.6, 7.4, 1.9, 0, 3.3, -63.45);
+    mainPool.addBox(this.interiorGlowMat, 25.0, 0.75, 2.2, 0, -0.02, -63.55);
+    mainPool.addBox(this.imaxGlassMat, 23.4, 6.2, 0.24, 0, 3.5, -64.52);
+    mainPool.addBox(charcoalCladMat, 26.2, 0.8, 4.8, 0, 7.4, -64.9);
+
+    // Solid Grounded West & East IMAX®TELUS Glazed Foyer Bays (X = ±14.5 .. ±15.1, Z = -57.5 .. -39.5)
+    for (const sx of [-1, 1]) {
+      mainPool.addBox(charcoalCladMat, 0.65, 7.4, 18.0, sx * 14.82, 3.3, -48.5);
+      mainPool.addBox(this.interiorGlowMat, 0.85, 0.75, 18.4, sx * 14.88, -0.02, -48.5);
+      mainPool.addBox(this.imaxGlassMat, 0.24, 6.2, 16.8, sx * 15.22, 3.5, -48.5);
+      mainPool.addBox(charcoalCladMat, 1.5, 0.55, 18.8, sx * 15.25, 7.28, -48.5);
+    }
 
     // Flush main silhouette meshes (5 dc: brick, silver, charcoal, interiorGlow, imaxGlass) + portal trusses (1 dc)
-    mainPool.flush(root, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+    mainPool.flush(root, (o) => this.track(o), { castShadow: true, receiveShadow: true, boxUvTile: 4.5 });
     trussPool.flush(root, vSteelMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
 
-    // Fine mullions + 3D IMAX® TELUS marquee sign (culled > 600 m!)
+    // Fine mullions + canopy tie-struts + 3D IMAX® TELUS marquee sign (culled > 600 m!)
     const fineGroup = new THREE.Group();
     fineGroup.name = 'science-centre-fine-props';
     const mullionPool = new VColorPool();
-    for (let mx = -10.5; mx <= 10.5; mx += 3.5) {
-      mullionPool.addBox(0x1f2730, 0.28, 7.3, 0.36, mx, 3.6, -63.32);
+
+    // North foyer vertical & transom steel mullions + cantilevered canopy diagonal tension struts
+    for (let mx = -11.7; mx <= 11.75; mx += 3.9) {
+      mullionPool.addBox(0x1b222b, 0.26, 6.6, 0.34, mx, 3.5, -64.68);
     }
-    mullionPool.addBox(0x1f2730, 24.2, 0.28, 0.38, 0, 4.9, -63.32);
-    for (let mz = -49.5; mz <= -38.5; mz += 2.75) {
-      mullionPool.addBox(0x1f2730, 0.36, 7.3, 0.28, -14.88, 3.6, mz);
-      mullionPool.addBox(0x1f2730, 0.36, 7.3, 0.28, 14.88, 3.6, mz);
+    mullionPool.addBox(0x1b222b, 23.8, 0.26, 0.36, 0, 4.7, -64.68);
+    for (const tx of [-10.0, 0.0, 10.0]) {
+      mullionPool.addOwned(
+        makeStrutGeo(new THREE.Vector3(tx, 7.8, -66.8), new THREE.Vector3(tx, 10.4, -62.5), 0.11, 6),
+        0x1f2730,
+      );
+    }
+
+    // West & East IMAX glazed foyer mullions (strictly centered Z = -56.9 .. -40.1)
+    for (let mz = -56.9; mz <= -40.0; mz += 2.8) {
+      mullionPool.addBox(0x1b222b, 0.32, 6.6, 0.26, -15.38, 3.5, mz);
+      mullionPool.addBox(0x1b222b, 0.32, 6.6, 0.26, 15.38, 3.5, mz);
     }
     for (const sx of [-1, 1]) {
-      mullionPool.addBox(0x1f2730, 0.38, 0.28, 14.2, sx * 14.88, 4.9, -44);
+      mullionPool.addBox(0x1b222b, 0.34, 0.26, 17.2, sx * 15.38, 4.7, -48.5);
     }
-    // 3D sign box housing
-    const signM = composeTransform(-14.7, 14.8, -48, 0, -Math.PI / 2, 0);
+
+    // East waterfront & West promenade lobby mullions
+    for (let mz = -16.8; mz <= 40.8; mz += 4.8) {
+      mullionPool.addBox(0x1b222b, 0.28, 5.8, 0.24, 18.18, 3.15, mz);
+    }
+    for (let mz = 5.0; mz <= 31.0; mz += 4.3) {
+      mullionPool.addBox(0x1b222b, 0.28, 5.8, 0.24, -17.78, 3.15, mz);
+    }
+
+    // 3D IMAX® TELUS sign box housing cleanly proud of west fluted fins (x = -15.22)
+    const signM = composeTransform(-15.22, 14.6, -48.5, 0, -Math.PI / 2, 0);
     mullionPool.addBox(0x1a2028, 20.5, 4.8, 0.52, 0, 0, 0, 0, 0, 0, signM);
     mullionPool.flush(fineGroup, vSteelMat, (o) => this.track(o));
 
