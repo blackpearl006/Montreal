@@ -141,9 +141,9 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
           'Semicircular dressed-limestone terrace with classical stone balustrades framing Montréal’s quintessential panoramic view of Place Ville Marie, downtown spires, and the St. Lawrence River.',
         descriptionFr:
           'Terrasse semi-circulaire en pierre calcaire à balustrades classiques offrant la vue panoramique emblématique sur la Place Ville Marie, le centre-ville et le fleuve Saint-Laurent.',
-        x: -1472.5,
-        z: 175.8,
-        headingDeg: 97.6,
+        x: -1446.3,
+        z: 194.9,
+        headingDeg: 115.4,
         moodHint: 'golden',
       },
       {
@@ -156,9 +156,9 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
           'French Beaux-Arts limestone pavilion crowned by a steep hipped slate roof and arched loggia opening directly onto the Kondiaronk esplanade.',
         descriptionFr:
           'Pavillon Beaux-Arts en pierre calcaire coiffé d’un toit en ardoise et bordé d’une loggia à arcades s’ouvrant directement sur l’esplanade Kondiaronk.',
-        x: -1479.6,
-        z: 179.0,
-        headingDeg: 295.3,
+        x: -1491.4,
+        z: 173.5,
+        headingDeg: 295.4,
         moodHint: 'golden',
       },
       {
@@ -212,9 +212,9 @@ export const GUIDEBOOK_CHAPTERS: readonly GuidebookChapter[] = [
           'Masterpiece of Gothic Revival architecture facing Place d’Armes, defined by twin 69-metre limestone towers (Persévérance & Tempérance), triple pointed-arch portals, and a carved rose window.',
         descriptionFr:
           'Chef-d’œuvre néogothique face à la place d’Armes, reconnu pour ses deux tours de 69 mètres (Persévérance et Tempérance), son triple portail en ogive et sa rosace sculptée.',
-        x: 860.8,
-        z: 36.2,
-        headingDeg: 111.0,
+        x: 820.0,
+        z: 4.0,
+        headingDeg: 119.9,
         spotId: 'notre-dame',
         moodHint: 'golden',
       },
