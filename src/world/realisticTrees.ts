@@ -1261,6 +1261,100 @@ function buildMountRoyalPineGeometries(): {
 // ============================================================================
 
 /**
+ * Dilate nearest-opaque leaf/needle RGB outward into transparent & low-alpha fringe texels
+ * within each atlas tile so bilinear filtering and mipmaps never blend against canvas-zeroed
+ * or premultiplied edge colors.
+ */
+function dilateTileEdgeRgb(
+  data: Uint8Array,
+  size: number,
+  tilesPerSide: number,
+  alphaThresh = 124,
+  passes = 4,
+): void {
+  const tile = Math.max(1, Math.floor(size / tilesPerSide));
+  const n = size * size;
+  let valid = new Uint8Array(n);
+  let nextValid = new Uint8Array(n);
+  const scratchRgb = new Uint8Array(n * 3);
+
+  for (let i = 0; i < n; i++) {
+    const k = i * 4;
+    if (data[k + 3] >= alphaThresh) {
+      valid[i] = 1;
+      scratchRgb[i * 3] = data[k];
+      scratchRgb[i * 3 + 1] = data[k + 1];
+      scratchRgb[i * 3 + 2] = data[k + 2];
+    }
+  }
+
+  for (let pass = 0; pass < passes; pass++) {
+    let filledAny = false;
+    nextValid.set(valid);
+    for (let y = 0; y < size; y++) {
+      const ty = Math.floor(y / tile);
+      const row = y * size;
+      for (let x = 0; x < size; x++) {
+        const i = row + x;
+        if (valid[i]) continue;
+        const tx = Math.floor(x / tile);
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        let cnt = 0;
+        if (x > 0 && Math.floor((x - 1) / tile) === tx && valid[i - 1]) {
+          const s = (i - 1) * 3;
+          sr += scratchRgb[s];
+          sg += scratchRgb[s + 1];
+          sb += scratchRgb[s + 2];
+          cnt++;
+        }
+        if (x + 1 < size && Math.floor((x + 1) / tile) === tx && valid[i + 1]) {
+          const s = (i + 1) * 3;
+          sr += scratchRgb[s];
+          sg += scratchRgb[s + 1];
+          sb += scratchRgb[s + 2];
+          cnt++;
+        }
+        if (y > 0 && Math.floor((y - 1) / tile) === ty && valid[i - size]) {
+          const s = (i - size) * 3;
+          sr += scratchRgb[s];
+          sg += scratchRgb[s + 1];
+          sb += scratchRgb[s + 2];
+          cnt++;
+        }
+        if (y + 1 < size && Math.floor((y + 1) / tile) === ty && valid[i + size]) {
+          const s = (i + size) * 3;
+          sr += scratchRgb[s];
+          sg += scratchRgb[s + 1];
+          sb += scratchRgb[s + 2];
+          cnt++;
+        }
+        if (cnt > 0) {
+          const dst3 = i * 3;
+          const rVal = Math.round(sr / cnt);
+          const gVal = Math.round(sg / cnt);
+          const bVal = Math.round(sb / cnt);
+          scratchRgb[dst3] = rVal;
+          scratchRgb[dst3 + 1] = gVal;
+          scratchRgb[dst3 + 2] = bVal;
+          const dst4 = i * 4;
+          data[dst4] = rVal;
+          data[dst4 + 1] = gVal;
+          data[dst4 + 2] = bVal;
+          nextValid[i] = 1;
+          filledAny = true;
+        }
+      }
+    }
+    const tmp = valid;
+    valid = nextValid;
+    nextValid = tmp;
+    if (!filledAny) break;
+  }
+}
+
+/**
  * Build a DataTexture with hand-crafted mipmaps that preserve exact per-tile alpha coverage
  * and internal leaf light/dark contrast across every mip level (ported from boris `leafSheet`).
  * Without this, standard GPU box-filtered mipmaps average leaves into flat mushy cut paper by 30m!
@@ -1283,6 +1377,8 @@ function buildCoveragePreservingLeafSheet(
   if (!ctx) return null;
   ctx.drawImage(img, 0, 0, W, W);
   const baseData = new Uint8Array(ctx.getImageData(0, 0, W, W).data.buffer);
+  // Canvas2D premultiplies transparent texels to (0,0,0,0) on drawImage; restore crisp local foliage RGB outward
+  dilateTileEdgeRgb(baseData, W, tilesPerSide, 124, 4);
 
   const levels: Array<{ data: Uint8Array; width: number; height: number }> = [
     { data: baseData, width: W, height: W },
@@ -1316,7 +1412,8 @@ function buildCoveragePreservingLeafSheet(
     levels.push({ data: dst, width: h, height: h });
   }
 
-  // Pull neighbor leaf RGB from coarse mips down into transparent pixels (zero dark edges!)
+  // Pull neighbor leaf RGB from coarse mips down into distant transparent texels,
+  // then re-dilate local edge RGB on fine/mid mips so every alpha cutout edge stays fringe-free!
   for (let i = levels.length - 2; i >= 0; i--) {
     const a = levels[i].data;
     const w = levels[i].width;
@@ -1324,13 +1421,16 @@ function buildCoveragePreservingLeafSheet(
     const h = w >> 1;
     for (let y = 0; y < w; y++) {
       for (let x = 0, k = y * w * 4; x < w; x++, k += 4) {
-        if (a[k + 3] < 8) {
+        if (a[k + 3] < 16 && a[k] === 0 && a[k + 1] === 0 && a[k + 2] === 0) {
           const o = ((y >> 1) * h + (x >> 1)) * 4;
           a[k] = b[o];
           a[k + 1] = b[o + 1];
           a[k + 2] = b[o + 2];
         }
       }
+    }
+    if (i > 0 && w >= tilesPerSide * 4) {
+      dilateTileEdgeRgb(a, w, tilesPerSide, 116, 2);
     }
   }
 
@@ -1424,9 +1524,12 @@ function bleedFallbackAlpha(
 ): void {
   if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return;
   const img = ctx.getImageData(0, 0, w, h);
-  const d = img.data;
+  const d = new Uint8Array(img.data.buffer);
+  if (w === h) {
+    dilateTileEdgeRgb(d, w, 2, 116, 4);
+  }
   for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] < 8) {
+    if (d[i + 3] < 8 && d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 0) {
       d[i] = r;
       d[i + 1] = g;
       d[i + 2] = b;
@@ -2044,7 +2147,6 @@ varying float vTreeSky;
 varying float vTreeInstSeed;
 varying float vTreeShimmer;
 varying float vCrownHeight;
-varying float vTreeDist;
 ${TREE_SHARED_VERTEX_HELPER}`,
       )
       .replace(
@@ -2061,15 +2163,9 @@ vTreeInstSeed = instSeed;
 vTreeSky = aTreeMeta.y;
 vCrownHeight = clamp((position.y - 2.2) / 6.5, 0.0, 1.0);
 
-// GPU rank-based distance card thinning + compensating scale-up (boris mat.js):
-// 100% dense at bike eye level (<22m), smoothly thins to ~42% at 58m and ~16% beyond 125m -> slashes overdraw!
-float camDist = distance(originXZ, cameraPosition.xz);
-vTreeDist = camDist;
-float keep = mix(1.0, 0.42, smoothstep(22.0, 58.0, camDist));
-keep = mix(keep, 0.16, smoothstep(58.0, 130.0, camDist));
-float cardRank = aTreeMeta.x;
-float keepScale = clamp((keep - cardRank * 0.94) / 0.06, 0.0, 1.0) * min(2.15, 1.0 / sqrt(max(keep, 0.16)));
-keepScale = keep > 0.985 ? 1.0 : keepScale;
+// Keep 100% constant foliage card count and scale across all distances so leaves never pop in
+// or inflate/deflate as you ride up to any tree (collapse only bare winter maples).
+float keepScale = 1.0;
 ${isMaple ? 'if (uSeasonWinterBare > 0.5) keepScale = 0.0;' : ''}
 transformed = mix(aCardCenter, transformed, keepScale);
 
@@ -2131,15 +2227,16 @@ if (uSeasonAutumn > 0.01) {
   vec3 springCol = vTreeInstSeed > 0.84 ? blossom : freshGreen;
   diffuseColor.rgb = mix(diffuseColor.rgb, springCol, uSeasonSpring * 0.76 * isLeaf);
 }
-diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnowColor * 0.78, uTreeSnowMix * smoothstep(0.18, 0.76, vTreeUp));`
+float mapleSnowMask = smoothstep(0.72, 0.96, vTreeUp) * smoothstep(0.66, 0.97, vTreeSky) * 0.50;
+diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnowColor * 0.64, uTreeSnowMix * mapleSnowMask);`
       : /* glsl */ `
 // Mount Royal Eastern White Pine (Pinus strobus): deep authentic boreal blue-green retained year-round
-// with sunlit silver-teal needle tips and crisp white snow pillows perched ONLY on topmost bough surfaces
+// with only a subtle frost/snow dusting perched on the very top sky-exposed bough edges
 float isNeedle = smoothstep(0.05, 0.20, gThin);
 diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.58, 0.68, 0.78), isNeedle);
 vec3 sssTint = vec3(0.75, 1.18, 0.82);
-float pineSnowMask = smoothstep(0.62, 0.92, vTreeUp) * smoothstep(0.55, 0.94, vTreeSky) * 0.62;
-diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnowColor * 0.82, uTreeSnowMix * pineSnowMask);`;
+float pineSnowMask = smoothstep(0.80, 0.98, vTreeUp) * smoothstep(0.76, 0.99, vTreeSky) * 0.48;
+diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnowColor * 0.64, uTreeSnowMix * pineSnowMask);`;
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -2157,8 +2254,7 @@ varying float vTreeUp;
 varying float vTreeSky;
 varying float vTreeInstSeed;
 varying float vTreeShimmer;
-varying float vCrownHeight;
-varying float vTreeDist;`,
+varying float vCrownHeight;`,
       )
       .replace(
         '#include <shadowmap_pars_fragment>',
@@ -2169,27 +2265,20 @@ varying float vTreeDist;`,
         `float gThin = 0.56;
 float gGloss = 0.055;
 vec3 gTilt = vec3(0.0);
-vec3 gFace = vTreeDist < 65.0 ? normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))) : normalize(vNormal);
+vec3 rawFaceCross = cross(dFdx(vViewPosition), dFdy(vViewPosition));
+vec3 gFace = dot(rawFaceCross, rawFaceCross) > 1e-10 ? normalize(rawFaceCross) : normalize(vNormal);
 #ifdef USE_MAP
   ${isMaple ? 'if (uSeasonWinterBare > 0.5) discard;' : ''}
   vec4 sampledDiffuseColor = texture2D(map, vMapUv, -0.22);
-  // Edge-on grazing fade near rider (<65m) + crisp fwidth AA for alphaToCoverage
-  float a = sampledDiffuseColor.a;
-  if (vTreeDist < 65.0) {
-    float edge = abs(dot(gFace, normalize(vViewPosition)));
-    a *= smoothstep(0.10, 0.44, edge);
-  }
-  a = clamp((a - 0.42) / max(fwidth(sampledDiffuseColor.a), 0.08) + 0.5, 0.0, 1.0);
-  if (a < 0.04) discard;
-  // Skip sub-pixel tilt normal map tap beyond 58m -> cuts mid/far foliage texture bandwidth in half!
-  if (vTreeDist < 58.0) {
-    vec3 kTilt = texture2D(tTilt, vMapUv, -0.22).rgb;
-    gTilt = vec3(kTilt.xy * 2.0 - 1.0 + vec2(vTreeShimmer * 0.25, vTreeShimmer * 0.18), 0.0) * 1.15;
-    gThin = kTilt.z;
-  }
+  // Clean opaque alpha-cutout discard (diffuseColor.a = 1.0):
+  // avoids fractional alpha leaking the pale page background through non-MSAA N8AO/OutputPass.
+  if (sampledDiffuseColor.a < ${LEAF_ALPHA_TEST.toFixed(2)}) discard;
+  vec3 kTilt = texture2D(tTilt, vMapUv, -0.22).rgb;
+  gTilt = vec3(kTilt.xy * 2.0 - 1.0 + vec2(vTreeShimmer * 0.25, vTreeShimmer * 0.18), 0.0) * 1.15;
+  gThin = kTilt.z;
   gGloss = mix(0.055, 0.14, uTreeWet) * smoothstep(0.06, 0.25, gThin);
   diffuseColor.rgb *= sampledDiffuseColor.rgb * mix(1.0, 0.80, uTreeWet);
-  diffuseColor.a = a;
+  diffuseColor.a = 1.0;
 #endif`,
       )
       .replace(
@@ -2320,13 +2409,8 @@ vBarkUp = objectNormal.y;`,
         `#include <begin_vertex>
 float instSeed;
 vec2 originXZ = mtlTreeOriginXZ(instSeed);
-// Collapse sub-pixel secondary branches beyond 54m for desktop/mobile FPS
-if (aTreeMeta.x > 0.35 && distance(originXZ, cameraPosition.xz) > 54.0) {
-  transformed = vec3(0.0, 2.0, 0.0);
-} else {
-  float gust, windPhase;
-  mtlApplyTreeVariationAndWind(transformed, originXZ, instSeed, aTreeMeta.z, uTreeTime, uTreeWind, gust, windPhase);
-}`,
+float gust, windPhase;
+mtlApplyTreeVariationAndWind(transformed, originXZ, instSeed, aTreeMeta.z, uTreeTime, uTreeWind, gust, windPhase);`,
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -2340,8 +2424,8 @@ varying float vBarkUp;`,
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-// Soft Montreal snow dusting perched on upward-facing trunk forks and limbs
-diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnowColor * 0.86, uTreeSnowMix * smoothstep(0.42, 0.88, vBarkUp) * 0.68);`,
+// Subtle frost dusting perched only on upward-facing trunk forks & top limb edges (keeps bark dark wood)
+diffuseColor.rgb = mix(diffuseColor.rgb, uTreeSnowColor * 0.68, uTreeSnowMix * smoothstep(0.65, 0.94, vBarkUp) * 0.24);`,
       );
   };
 }
@@ -2442,7 +2526,7 @@ export function createRealisticTreeAssets(): RealisticTreeAssets {
     metalness: 0.0,
     envMapIntensity: 0.36,
   });
-  attachBarkShader(mapleTrunkMat, 'maple', 'mtl-maple-bark-v3');
+  attachBarkShader(mapleTrunkMat, 'maple', 'mtl-maple-bark-v4');
 
   const pineTrunkMat = new THREE.MeshStandardMaterial({
     color: sharedBank.pineBarkDiff || pineBarkFallback ? 0xffffff : 0x5c4332,
@@ -2455,33 +2539,33 @@ export function createRealisticTreeAssets(): RealisticTreeAssets {
     metalness: 0.0,
     envMapIntensity: 0.34,
   });
-  attachBarkShader(pineTrunkMat, 'pine', 'mtl-pine-bark-v3');
+  attachBarkShader(pineTrunkMat, 'pine', 'mtl-pine-bark-v4');
 
   const mapleCanopyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: sharedBank.mapleLeaf ?? mapleLeafFallback,
     alphaTest: LEAF_ALPHA_TEST,
-    alphaToCoverage: true,
+    alphaToCoverage: false,
     side: THREE.DoubleSide,
     vertexColors: true,
     roughness: 0.84,
     metalness: 0.0,
     envMapIntensity: 0.52,
   });
-  attachFoliageShader(mapleCanopyMat, 'maple', 'mtl-maple-boris-v3');
+  attachFoliageShader(mapleCanopyMat, 'maple', 'mtl-maple-boris-v4');
 
   const pineCanopyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: sharedBank.pineLeaf ?? pineLeafFallback,
     alphaTest: LEAF_ALPHA_TEST,
-    alphaToCoverage: true,
+    alphaToCoverage: false,
     side: THREE.DoubleSide,
     vertexColors: true,
     roughness: 0.86,
     metalness: 0.0,
     envMapIntensity: 0.46,
   });
-  attachFoliageShader(pineCanopyMat, 'pine', 'mtl-pine-boris-v3');
+  attachFoliageShader(pineCanopyMat, 'pine', 'mtl-pine-boris-v4');
 
   const mapleDepthMat = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
@@ -2536,24 +2620,24 @@ export function createRealisticTreeAssets(): RealisticTreeAssets {
     SHARED_TREE_UNIFORMS.uSeasonAutumn.value = isAutumn ? 1.0 : 0.0;
     SHARED_TREE_UNIFORMS.uSeasonSpring.value = isSpring ? 1.0 : 0.0;
     SHARED_TREE_UNIFORMS.uSeasonWinterBare.value = isWinter ? 1.0 : 0.0;
-    SHARED_TREE_UNIFORMS.uMapleSnowColor.value.setHex(isNight ? 0x7b90a6 : 0xf2f7fc);
-    SHARED_TREE_UNIFORMS.uMapleSnowMix.value = (isWinter ? Math.max(snowClamped, 0.72) : snowClamped) * 0.76;
-    SHARED_TREE_UNIFORMS.uPineSnowColor.value.setHex(isNight ? 0x72889e : 0xedf4fb);
-    SHARED_TREE_UNIFORMS.uPineSnowMix.value = (isWinter ? Math.max(snowClamped, 0.72) : snowClamped) * 0.68;
+    SHARED_TREE_UNIFORMS.uMapleSnowColor.value.setHex(isNight ? 0x6b8096 : 0xe4edf6);
+    SHARED_TREE_UNIFORMS.uMapleSnowMix.value = (isWinter ? Math.max(snowClamped, 0.60) : snowClamped) * 0.20;
+    SHARED_TREE_UNIFORMS.uPineSnowColor.value.setHex(isNight ? 0x64798f : 0xe0eaf4);
+    SHARED_TREE_UNIFORMS.uPineSnowMix.value = (isWinter ? Math.max(snowClamped, 0.60) : snowClamped) * 0.20;
 
     // Update ALL live tree instances (keeps heroDistricts Roddick Gates maples synced with chunks!)
     for (const rec of activeTreeInstances) {
       rec.mapleDepthMat.opacity = isWinter ? 0 : 1;
 
       tmpColor.setHex(isNight ? 0x4f6659 : isRain ? 0xcadbd2 : isGolden ? 0xffe4c2 : 0xffffff);
-      tmpFrost.setHex(isNight ? 0x8ea2b8 : 0xf2f7fc);
-      tmpColor.lerp(tmpFrost, snowClamped * 0.20);
+      tmpFrost.setHex(isNight ? 0x8ea2b8 : 0xe4edf6);
+      tmpColor.lerp(tmpFrost, snowClamped * 0.05);
       rec.mapleCanopyMat.color.copy(tmpColor);
       rec.mapleCanopyMat.roughness = isRain ? 0.62 : 0.84;
 
       tmpColor.setHex(isNight ? 0x42574d : isRain ? 0xc2d6ca : isGolden ? 0xf5dfbe : 0xffffff);
-      tmpFrost.setHex(isNight ? 0x7c92a8 : 0xeaf2fa);
-      tmpColor.lerp(tmpFrost, snowClamped * 0.14);
+      tmpFrost.setHex(isNight ? 0x7c92a8 : 0xdce6f0);
+      tmpColor.lerp(tmpFrost, snowClamped * 0.04);
       rec.pineCanopyMat.color.copy(tmpColor);
       rec.pineCanopyMat.roughness = isRain ? 0.66 : 0.86;
 
