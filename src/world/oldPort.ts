@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BuildingCollider } from './collision';
 import { WATER_THRESHOLD_M } from './terrainHeight';
 import { loadPbrMaps } from './textures';
 
@@ -846,6 +847,7 @@ export class MontrealOldPort {
   readonly group = new THREE.Group();
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly microCullZones: CullZone[] = [];
+  private readonly colliders: BuildingCollider[] = [];
   private disposed = false;
 
   // Animated handles
@@ -856,6 +858,7 @@ export class MontrealOldPort {
   private imaxGlassMat: THREE.MeshStandardMaterial | null = null;
   private interiorGlowMat: THREE.MeshStandardMaterial | null = null;
   private towerLedMat: THREE.MeshBasicMaterial | null = null;
+  private molsonSignMat: THREE.MeshBasicMaterial | null = null;
   private lampGlowMat: THREE.MeshBasicMaterial | null = null;
   private clockFaceMat: THREE.MeshStandardMaterial | null = null;
   private slatePaveMat: THREE.MeshStandardMaterial | null = null;
@@ -909,6 +912,40 @@ export class MontrealOldPort {
     this.buildZiplineAndBungeeTower();
     this.buildClockTowerAndBeach();
     this.flushFlatQuaySlabs();
+  }
+
+  /**
+   * Solid obstacle colliders owned by Old Port hero attractions (Science Centre & IMAX,
+   * Voiles en Voiles pirate ships, Zipline/Bungee tower base, Clock Tower base).
+   */
+  getColliders(): readonly BuildingCollider[] {
+    return this.colliders;
+  }
+
+  private addOrientedCollider(cx: number, cz: number, halfW: number, halfD: number, rotY: number): void {
+    const c = Math.cos(rotY);
+    const s = Math.sin(rotY);
+    const corners: ReadonlyArray<[number, number]> = [
+      [-halfW, -halfD],
+      [halfW, -halfD],
+      [halfW, halfD],
+      [-halfW, halfD],
+    ];
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    const flat: number[] = [];
+    for (const [lx, lz] of corners) {
+      const wx = cx + lx * c + lz * s;
+      const wz = cz - lx * s + lz * c;
+      flat.push(wx, wz);
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wz < minZ) minZ = wz;
+      if (wz > maxZ) maxZ = wz;
+    }
+    this.colliders.push({ minX, maxX, minZ, maxZ, flat });
   }
 
   private track<T extends { dispose: () => void }>(obj: T): T {
@@ -1416,6 +1453,15 @@ export class MontrealOldPort {
     const shedLen = 88.0; // Strictly Z = -29.5 .. +58.5 (zero overlap with IMAX cube!)
     // Solid 4-wall brick base (y = -0.4 .. +8.0 m)
     mainPool.addBox(brickMat, 31.0, 8.4, shedLen, 0, 3.8, shedCenterZ);
+    // Solid collider for Science Centre & IMAX main exhibition building
+    {
+      const scCos = Math.cos(0.38);
+      const scSin = Math.sin(0.38);
+      this.addOrientedCollider(cx + 0 * scCos + 14.5 * scSin, cz - 0 * scSin + 14.5 * scCos, 16.0, 44.5, 0.38);
+      // IMAX cube directly north of exhibition shed
+      this.addOrientedCollider(cx + 0 * scCos + -46.0 * scSin, cz - 0 * scSin + -46.0 * scCos, 16.0, 16.5, 0.38);
+    }
+
     // Stacked corrugated silver upper band (y = +8.0 .. +11.2 m)
     mainPool.addBox(silverMat, 31.6, 3.2, shedLen + 0.6, 0, 9.6, shedCenterZ);
     // Sealed charcoal roof deck & parapet fascia (y = +11.2 .. +12.1 m)
@@ -1660,6 +1706,13 @@ export class MontrealOldPort {
 
     addPirateShip(-15.5, -10, 0.28, 1.05);
     addPirateShip(14.5, 10, -0.26, 0.98);
+    // Solid colliders for both Voiles en Voiles pirate ship hulls
+    {
+      const vCos = Math.cos(0.36);
+      const vSin = Math.sin(0.36);
+      this.addOrientedCollider(cx + -15.5 * vCos + -10 * vSin, cz - -15.5 * vSin + -10 * vCos, 3.8, 12.2, 0.36 + 0.28);
+      this.addOrientedCollider(cx + 14.5 * vCos + 10 * vSin, cz - 14.5 * vSin + 10 * vCos, 3.6, 11.4, 0.36 - 0.26);
+    }
 
     // Aerial wooden rope bridge
     vPool.addBox(TRIM_HEX, 24, 0.42, 2.5, -0.5, 9.6, 0, 0, 0.56, 0);
@@ -1714,11 +1767,14 @@ export class MontrealOldPort {
     const vSteelMat = this.track(
       new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.56 }),
     );
-    this.towerLedMat = this.track(new THREE.MeshBasicMaterial({ color: 0x0ea5e9 }));
+    this.towerLedMat = this.track(
+      new THREE.MeshBasicMaterial({ color: 0x0ea5e9, toneMapped: false }),
+    );
 
     const tower = new THREE.Group();
     tower.name = 'zipline-bungee-tower';
     tower.position.set(tx, OLD_PORT_QUAY_Y, tz);
+    this.addOrientedCollider(tx, tz, 3.8, 3.8, 0);
 
     const staticPool = new VColorPool();
     const ledParts: THREE.BufferGeometry[] = [];
@@ -1866,6 +1922,7 @@ export class MontrealOldPort {
     );
     const towerPool = new VColorPool();
     const towerM = composeTransform(cx, OLD_PORT_QUAY_Y, cz, 0, 0.36, 0);
+    this.addOrientedCollider(cx, cz, 7.2, 7.2, 0.36);
 
     // 1. Stepped maritime memorial plinth -> fluted Art Deco white shaft
     towerPool.addBox(TRIM_STONE, 14.0, 1.6, 14.0, 0, 0.8, 0, 0, 0, 0, towerM);
@@ -2008,7 +2065,10 @@ export class MontrealOldPort {
     const molsonTex = createOldPortSignTex('MOLSON', 'MONTRÉAL · 1786', '#7f1d1d', '#fef3c7', '#eab308', 512, 140);
     if (molsonTex) {
       this.track(molsonTex);
-      const mFaceMat = this.track(new THREE.MeshBasicMaterial({ map: molsonTex, fog: false }));
+      const mFaceMat = this.track(
+        new THREE.MeshBasicMaterial({ map: molsonTex, fog: false, toneMapped: false }),
+      );
+      this.molsonSignMat = mFaceMat;
       const mF = makeSignFacePairGeo(42, 12, 1.4, composeTransform(-14, 56, 20.5).premultiply(molsonM));
       const mB = makeSignFacePairGeo(42, 12, 1.4, composeTransform(-14, 56, -20.5, 0, Math.PI, 0).premultiply(molsonM));
       const mergedMolson = this.track(mergeGeometries([mF, mB], true, false));
@@ -2106,22 +2166,36 @@ export class MontrealOldPort {
       }
     }
 
-    const duskGlow = smoothstep(twilightFactor, 0.25, 0.85);
+    const duskGlow = smoothstep(twilightFactor, 0.22, 0.85);
     if (this.imaxGlassMat) {
-      this.imaxGlassMat.emissiveIntensity = 0.06 + duskGlow * 0.82;
+      this.imaxGlassMat.emissiveIntensity = 0.06 + duskGlow * 1.58;
     }
     if (this.interiorGlowMat) {
-      this.interiorGlowMat.emissiveIntensity = 0.12 + duskGlow * 0.72;
+      this.interiorGlowMat.emissiveIntensity = 0.1 + duskGlow * 1.45;
     }
     if (this.clockFaceMat) {
-      // Crisp verdigris green-turquoise in daylight (emissive 0), warm backlit glow only at twilight
-      this.clockFaceMat.emissiveIntensity = duskGlow * 0.92;
+      // Crisp verdigris green-turquoise in daylight (emissive 0), warm backlit HDR glow at twilight/night
+      this.clockFaceMat.emissiveIntensity = duskGlow * 1.95;
+    }
+    if (this.molsonSignMat) {
+      const mGain = 0.94 + duskGlow * 1.42;
+      this.molsonSignMat.color.setRGB(mGain, mGain * 0.96, mGain * 0.92);
     }
     if (this.towerLedMat) {
-      this.towerLedMat.color.setHex(twilightFactor > 0.28 ? 0x22f0ff : 0x0ea5e9);
+      if (duskGlow > 0.01) {
+        const gain = 1.0 + duskGlow * 1.35;
+        this.towerLedMat.color.setHex(0x22f0ff).multiplyScalar(gain);
+      } else {
+        this.towerLedMat.color.setHex(0x0ea5e9);
+      }
     }
     if (this.lampGlowMat) {
-      this.lampGlowMat.color.setHex(twilightFactor > 0.28 ? 0xffe29c : 0xeef3f8);
+      if (duskGlow > 0.01) {
+        const gain = 1.0 + duskGlow * 1.2;
+        this.lampGlowMat.color.setHex(0xffe29c).multiplyScalar(gain);
+      } else {
+        this.lampGlowMat.color.setHex(0xeef3f8);
+      }
     }
   }
 

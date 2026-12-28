@@ -4700,10 +4700,18 @@ export function buildChunkBuffers(
       [1245, -60, 1340, 110],    // Montreal Science Centre & IMAX®TELUS pier
       [1630, -835, 1770, -640],  // Tour de l'Horloge & Plage de l'Horloge
       [1835, 455, 1995, 695],    // Habitat 67 (reveals all 3 cascading glowing pyramids!)
+      [1038, -450, 1124, -402],  // Montréal City Hall (lm-city-hall)
+      [1128, -437, 1186, -399],  // Château Ramezay (lm-chateau-ramezay, +3m eave margin)
+      [-218, 495, -124, 571],    // Sun Life Building (lm-sun-life)
+      [-103, 804, 0, 872],       // Windsor Station (lm-windsor-station)
+      [-160, 944, -28, 1048],    // Bell Centre (lm-bell-centre)
+      [-989, 658, -909, 717],    // Montreal Museum of Fine Arts (lm-mbam, +3m eave margin)
+      [2800, -1065, 2905, -955], // La Biosphère (lm-biosphere)
     ];
     for (let h = 0; h < HERO_EXCLUSION_AABBS.length; h++) {
-      const [minX, minZ, maxX, maxZ] = HERO_EXCLUSION_AABBS[h];
-      if (cx >= minX && cx <= maxX && cz >= minZ && cz <= maxZ) {
+      const [hMinX, hMinZ, hMaxX, hMaxZ] = HERO_EXCLUSION_AABBS[h];
+      // Full building-AABB overlap check (not centroid-only) so neighbors never slice hero facades
+      if (maxX >= hMinX && minX <= hMaxX && maxZ >= hMinZ && minZ <= hMaxZ) {
         suppressedByLod2 = true;
         break;
       }

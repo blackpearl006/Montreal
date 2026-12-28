@@ -291,15 +291,18 @@ export function applySharedVehicleLampShader(
 }
 
 /**
- * Single shared automotive clearcoat metallic paint shader (`mtl-car-paint-v1`) for ALL car colors:
+ * Single shared automotive clearcoat metallic paint shader (`mtl-car-paint-v2`) for ALL car colors:
  * - `aGap` panel seams (2.4 mm dark door/hood/trunk gaps + edge bevel normal kick, adapted from boris-bikes)
  * - Viewing-angle metallic flop via uniform `uCarFlop`
- * - Subtle lower-sill road film so sills sit naturally in urban Montreal streets
+ * - High-frequency anisotropic clearcoat micro-scratches & car-wash swirl marks (glinting under sun/streetlights)
+ * - Lower-bumper / door-edge scuff scratches exposing primer or bare metal
+ * - Montréal road-salt splatter & subtle wheel-arch rust speckles reactive to `uSnow` and `vCarLocalPos.y < 0.42`
  */
 function enhanceCarPaintMaterial(mat: THREE.MeshPhysicalMaterial, metallicFlop: number): void {
   const uFlop = { value: metallicFlop };
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uCarFlop = uFlop;
+    shader.uniforms.uSnow = carLightUniforms.uSnow;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -315,20 +318,55 @@ function enhanceCarPaintMaterial(mat: THREE.MeshPhysicalMaterial, metallicFlop: 
         '#include <common>',
         `#include <common>
         uniform float uCarFlop;
+        uniform float uSnow;
         varying vec2 vCarGap;
         varying vec3 vCarLocalPos;
         varying vec3 vCarLocalNorm;
         float carGapEdge = 0.0;
         float carGapMask = 0.0;
         float carRoadFilm = 0.0;
-        vec2 carGapGrad = vec2(0.0);`,
+        float carSaltMask = 0.0;
+        float carRustMask = 0.0;
+        float carScuffMask = 0.0;
+        float carMicroScratch = 0.0;
+        float carSwirl = 0.0;
+        vec2 carGapGrad = vec2(0.0);
+
+        float cpHash31(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.yzx + 33.33);
+          return fract((p.x + p.y) * p.z);
+        }
+        float cpNoise3(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float n000 = cpHash31(i + vec3(0.0, 0.0, 0.0));
+          float n100 = cpHash31(i + vec3(1.0, 0.0, 0.0));
+          float n010 = cpHash31(i + vec3(0.0, 1.0, 0.0));
+          float n110 = cpHash31(i + vec3(1.0, 1.0, 0.0));
+          float n001 = cpHash31(i + vec3(0.0, 0.0, 1.0));
+          float n101 = cpHash31(i + vec3(1.0, 0.0, 1.0));
+          float n011 = cpHash31(i + vec3(0.0, 1.0, 1.0));
+          float n111 = cpHash31(i + vec3(1.0, 1.0, 1.0));
+          return mix(
+            mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+            mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
+            f.z
+          );
+        }`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         {
+          vec3 lp = vCarLocalPos;
+          vec3 ln = normalize(vCarLocalNorm);
+          float carDist = length(vViewPosition);
+          float closeFade = 1.0 - smoothstep(10.0, 32.0, carDist);
+
           float gapD = min(abs(vCarGap.x), abs(vCarGap.y)) * 0.02;
-          float px = max(length(dFdx(vCarLocalPos)), length(dFdy(vCarLocalPos)));
+          float px = max(length(dFdx(lp)), length(dFdy(lp)));
           float gapP = max(fwidth(gapD), max(0.6 * px, 1e-5));
           carGapGrad = vec2(dFdx(gapD), dFdy(gapD)) / gapP;
           carGapMask = clamp((0.0024 + gapP * 0.5 - gapD) / gapP, 0.0, 1.0) * min(1.0, 0.0046 / gapP);
@@ -337,17 +375,63 @@ function enhanceCarPaintMaterial(mat: THREE.MeshPhysicalMaterial, metallicFlop: 
           float face = abs(dot(normalize(vNormal), normalize(vViewPosition)));
           diffuseColor.rgb *= mix(1.0, mix(0.76, 1.18, face * face), uCarFlop);
 
-          float lowSill = exp(-max(vCarLocalPos.y - 0.16, 0.0) * 6.0);
-          float downShade = 1.0 + min(vCarLocalNorm.y, 0.0) * 0.42;
-          carRoadFilm = clamp(lowSill * 0.28, 0.0, 0.32);
+          // Lower sill road film (vCarLocalPos.y < 0.42), band-limited against distance aliasing
+          float nyqFade = 1.0 - smoothstep(0.015, 0.065, px);
+          float lowMask = smoothstep(0.42, 0.08, lp.y);
+          float lowSill = exp(-max(lp.y - 0.14, 0.0) * 7.2);
+          float downShade = 1.0 + min(ln.y, 0.0) * 0.42;
+          float splatter = cpNoise3(lp * 4.8);
+          float medNoise = cpNoise3(lp * 11.5 + vec3(2.3, 1.7, 5.1));
+          carRoadFilm = clamp(lowSill * 0.28 + lowMask * splatter * 0.08, 0.0, 0.34);
+
+          // Subtle anisotropic clearcoat micro-scratches & concentric car-wash swirl marks
+          // Expressed via smooth clearcoatRoughness modulation (zero raw derivative white confetti!)
+          vec2 swirlUv = abs(ln.y) > 0.6 ? lp.xz : (abs(ln.x) > 0.6 ? lp.zy : lp.xy);
+          float sMaskLow = cpNoise3(lp * 3.2 + vec3(7.1, 2.4, 3.8));
+          float microFade = closeFade * nyqFade * (1.0 - carGapMask);
+          if (microFade > 0.01) {
+            float scA = cpNoise3(vec3(lp.x * 16.0, lp.y * 54.0, lp.z * 6.0));
+            float scB = cpNoise3(vec3(lp.x * 7.0, lp.y * 46.0, lp.z * 18.0));
+            carMicroScratch = (smoothstep(0.68, 0.92, scA) * 0.6 + smoothstep(0.72, 0.94, scB) * 0.4)
+              * smoothstep(0.30, 0.76, sMaskLow) * microFade * 0.55;
+
+            vec2 sCell = fract(swirlUv * 2.8) - 0.5;
+            float sDist = length(sCell);
+            float swirlRing = 0.5 + 0.5 * sin(sDist * 48.0 + sMaskLow * 6.283);
+            carSwirl = swirlRing * smoothstep(0.46, 0.08, sDist) * microFade * (0.25 + 0.75 * face) * 0.45;
+
+            // Subtle lower-bumper & door-edge scuff wear exposing muted primer
+            float edgeScuff = carGapEdge * smoothstep(0.62, 0.90, medNoise) * 0.38;
+            float bumperScuff = smoothstep(0.30, 0.08, lp.y) * smoothstep(0.70, 0.92, splatter * 0.6 + medNoise * 0.4) * 0.34;
+            carScuffMask = clamp((edgeScuff + bumperScuff) * microFade, 0.0, 0.48);
+          }
+
+          // Smooth Montréal road-salt winter haze & subtle wheel-arch rust (reactive to uSnow & y < 0.42)
+          float archSide = smoothstep(0.42, 0.88, abs(ln.x));
+          float archZ = smoothstep(0.56, 0.16, abs(abs(lp.z) - 1.28));
+          float saltZone = smoothstep(0.38, 0.06, lp.y) * smoothstep(0.34, 0.78, splatter * 0.7 + medNoise * 0.3) * (0.20 + 0.80 * archSide);
+          carSaltMask = clamp(saltZone * mix(0.06, 0.52, uSnow), 0.0, 0.48);
+
+          float rustZone = smoothstep(0.24, 0.07, lp.y) * (0.25 + 0.75 * archZ) * smoothstep(0.68, 0.90, medNoise * 0.65 + splatter * 0.35);
+          carRustMask = clamp(rustZone * mix(0.22, 0.62, uSnow) * (1.0 - carGapMask), 0.0, 0.50);
+
           diffuseColor.rgb = mix(diffuseColor.rgb * downShade, vec3(0.13, 0.125, 0.12), carRoadFilm * 0.45);
+          // Muted matte primer shift (no bright white specks on dark paint!)
+          vec3 mutedPrimer = mix(diffuseColor.rgb * 0.72, vec3(0.26, 0.27, 0.29), 0.55);
+          diffuseColor.rgb = mix(diffuseColor.rgb, mutedPrimer, carScuffMask * 0.62);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.63, 0.62), carSaltMask * 0.48);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.28, 0.09, 0.024), carRustMask * 0.78);
           diffuseColor.rgb *= 1.0 - carGapMask * 0.90;
         }`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = clamp(roughnessFactor + carRoadFilm * 0.28 + carGapMask * 0.42, 0.04, 1.0);`,
+        roughnessFactor = clamp(
+          roughnessFactor + carRoadFilm * 0.26 + carGapMask * 0.42 + carSaltMask * 0.46 + carRustMask * 0.62 + carScuffMask * 0.28 + carMicroScratch * 0.06,
+          0.04,
+          1.0
+        );`,
       )
       .replace(
         '#include <clearcoat_normal_fragment_maps>',
@@ -369,13 +453,16 @@ function enhanceCarPaintMaterial(mat: THREE.MeshPhysicalMaterial, metallicFlop: 
         '#include <lights_physical_fragment>',
         `#include <lights_physical_fragment>
         #ifdef USE_CLEARCOAT
-          float ccKeep = (1.0 - carGapMask) * (1.0 - carRoadFilm * 0.7);
-          material.clearcoat *= ccKeep;
-          material.clearcoatRoughness = min(1.0, material.clearcoatRoughness + (1.0 - ccKeep) * 0.35);
+          float ccKeep = (1.0 - carGapMask) * (1.0 - carRoadFilm * 0.64) * (1.0 - carSaltMask * 0.56) * (1.0 - carRustMask * 0.85) * (1.0 - carScuffMask * 0.55);
+          material.clearcoat *= ccKeep * (1.0 - carMicroScratch * 0.08);
+          material.clearcoatRoughness = min(
+            1.0,
+            material.clearcoatRoughness + (1.0 - ccKeep) * 0.34 + carMicroScratch * 0.11 + carSwirl * 0.06
+          );
         #endif`,
       );
   };
-  mat.customProgramCacheKey = () => 'mtl-car-paint-v1';
+  mat.customProgramCacheKey = () => 'mtl-car-paint-v2';
 }
 
 function getSharedMaterials(): SharedBakedMaterials {

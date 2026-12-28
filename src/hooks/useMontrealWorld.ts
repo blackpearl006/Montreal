@@ -44,6 +44,11 @@ export interface PostcardCaptureResult {
 
 type MontrealEngineCtor = typeof MontrealWorldEngine;
 
+type ObservatoryEngineMethods = {
+  enterObservatoryDowntownView?: () => void;
+  exitObservatoryDowntownView?: () => void;
+};
+
 function resolveInitialSpot(): NeighborhoodSpot {
   if (typeof window !== 'undefined') {
     const requestedSpotId = new URLSearchParams(window.location.search).get('spot');
@@ -73,6 +78,8 @@ function buildInitialHudSnapshot(spot: NeighborhoodSpot): RideHudSnapshot {
     loadedChunks: 0,
     nearbyBixi: null,
     nearbyMetro: null,
+    nearObservatory: false,
+    observatoryViewActive: false,
     speechBubble: null,
     driftPhaseEn: 'Sunny',
     driftPhaseFr: 'Soleil',
@@ -616,6 +623,12 @@ export function useMontrealWorld(): UseMontrealWorldResult {
       setWaypoint: (target) => {
         setActiveWaypoint(target);
         engineRef.current?.setWaypoint(target);
+      },
+      enterObservatoryView: () => {
+        (engineRef.current as ObservatoryEngineMethods | null)?.enterObservatoryDowntownView?.();
+      },
+      exitObservatoryView: () => {
+        (engineRef.current as ObservatoryEngineMethods | null)?.exitObservatoryDowntownView?.();
       },
       openOverlay: (overlay) => {
         setActiveOverlay(overlay);

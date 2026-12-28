@@ -274,11 +274,14 @@ export const MONTREAL_CREDITS: readonly CreditEntry[] = [
   {
     id: 'landmark-photos',
     category: 'libraries',
-    name: 'Montreal Landmark Reference Photographs',
-    by: 'Wikimedia Commons & public Montreal archives',
-    licence: 'CC-BY 4.0',
+    name: 'Montreal 30-Landmark Reference Photographs (86 curated images)',
+    by: 'Wikimedia Commons contributors (Public Domain, CC0 1.0, CC BY 2.0/3.0/4.0)',
+    licence: 'CC0 1.0',
+    licenceUrl: 'https://commons.wikimedia.org/',
     url: 'https://commons.wikimedia.org/',
-    changedEn: 'Curated architectural references for McGill, Biosphère, Habitat 67, Old Port, and Ste-Catherine',
-    changedFr: 'Références architecturales pour McGill, la Biosphère, Habitat 67, le Vieux-Port et Sainte-Catherine',
+    changedEn:
+      '30 compact 800px architectural photos & 86 reference views (20/30 primary PD/CC0, 10/30 CC BY 2.0–4.0 — zero NC/ND/copyrighted images) informing all 30 Montreal landmarks, including Montréal City Hall, Château Ramezay, Sun Life, Windsor Station, Bell Centre & MBAM; coordinates cross-verified against OpenStreetMap Nominatim & Wikipedia',
+    changedFr:
+      '30 photographies architecturales 800px et 86 vues de référence (20/30 principales DP/CC0, 10/30 CC BY 2.0–4.0 — aucune image NC/ND) guidant les 30 repères montréalais, dont l’Hôtel de Ville, Château Ramezay, Sun Life, Gare Windsor, Centre Bell et le MBAM; coordonnées vérifiées via OpenStreetMap et Wikipédia',
   },
 ];

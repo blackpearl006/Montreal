@@ -3,6 +3,7 @@ import type { TerrainSampler } from './terrain';
 import { pointInPolygonXZ, type BuildingCollider } from './collision';
 import { isOldMontrealCobbles } from './neighborhoods';
 import { isInOldPortWater } from './oldPort';
+import { applyWeatheredMetalPBR } from './pbrWeathering';
 import {
   ARRET_SIGN_CENTER_Y,
   ARRET_SIGN_FACE_Z,
@@ -71,15 +72,38 @@ interface IntersectionCorner {
 }
 
 const MAX_CORNERS_PER_CHUNK = 18;
-const MAX_HYDRANTS_PER_CHUNK = 40;
-const MAX_BENCHES_PER_CHUNK = 36;
-const MAX_BINS_PER_CHUNK = 48;
-const MAX_BIKE_RACKS_PER_CHUNK = 36;
-const MAX_LAMPS_PER_CHUNK = 68;
+const MAX_HYDRANTS_PER_CHUNK = 46;
+const MAX_BENCHES_PER_CHUNK = 44;
+const MAX_BINS_PER_CHUNK = 56;
+const MAX_BIKE_RACKS_PER_CHUNK = 44;
+const MAX_LAMPS_PER_CHUNK = 76;
 const MAX_BUS_SHELTERS_PER_CHUNK = 12;
+const MAX_PAY_STATIONS_PER_CHUNK = 24;
+const MAX_BOLLARDS_PER_CHUNK = 64;
+const MAX_PLANTERS_PER_CHUNK = 32;
 const BUS_SHELTER_MIN_SPACING_M = 42;
 const SIDEWALK_Y_OFFSET = 0.20;
 const ROAD_GRID_CELL_M = 32;
+
+const COMMERCIAL_AVENUE_RE =
+  /sainte-?catherine|ste-?catherine|saint-?laurent|st-?laurent|mont-?royal|saint-?paul|st-?paul|mcgill|peel|sherbrooke|ren[eé]-?l[eé]vesque|mais?onneuve|notre-?dame|saint-?denis|st-?denis|crescent|saint-?jacques|st-?jacques|bishop|guy|metcalfe/i;
+const PLANTER_AVENUE_RE =
+  /sainte-?catherine|ste-?catherine|saint-?laurent|st-?laurent|mont-?royal|saint-?paul|st-?paul|mcgill\s+college|saint-?denis|st-?denis|crescent|notre-?dame/i;
+
+function isCommercialSidewalkSpot(x: number, z: number, roadName: string): boolean {
+  if (COMMERCIAL_AVENUE_RE.test(roadName)) return true;
+  if (isOldMontrealCobbles(x, z)) return true;
+  // Downtown Ville-Marie commercial core & Plateau Main corridors
+  if (x >= -1050 && x <= 620 && z >= -520 && z <= 980) return true;
+  if (x >= -1200 && x <= 420 && z >= -2200 && z <= -850) return true;
+  return false;
+}
+
+function isPlanterAvenueSpot(x: number, z: number, roadName: string): boolean {
+  if (PLANTER_AVENUE_RE.test(roadName)) return true;
+  if (isOldMontrealCobbles(x, z) && COMMERCIAL_AVENUE_RE.test(roadName)) return true;
+  return false;
+}
 
 /**
  * Format Montreal street names into authentic Ville de Montréal green enamel blade odonyms
@@ -449,11 +473,14 @@ function sampleSceneNightFactor(scene: THREE.Scene): number {
  * Manages authentic Montréal street furniture per loaded chunk using compact instancing:
  * - Dark Montréal street-sign poles + #0f5c3a green enamel bilingual odonym blades (1×512×512 atlas/chunk)
  * - Iconic red octagonal Québec ARRÊT stop signs (suppressed at signalized intersections)
- * - Sculpted Montréal red & silver fire hydrants (borne-fontaine)
+ * - Sculpted Montréal red & silver/yellow/red fire hydrants (borne-fontaine)
  * - Contoured wooden-slat & cast-iron Montréal sidewalk benches
  * - Brushed-steel Ville de Montréal dual-stream trash & recycling bins
  * - U-shaped Montréal bike racks (arceaux à vélo)
  * - Modern Montréal cobrahead & historic Old Montréal acorn lamp posts with warm night glow
+ * - Authentic Agence de mobilité durable parking pay-stations (borne de paiement)
+ * - Heritage cast-iron street bollards (Old Montréal, plazas & pedestrian corners)
+ * - Sidewalk cedar/granite planter boxes with shrubs along commercial avenues
  * - Authentic STM dark-grey aluminum & clear-glass bus shelters (abribus) with glowing route map,
  *   roof glass, bench, and crisp STM blue/white stop post (preserving BusStopIndex & right-hand placement)
  */
@@ -473,8 +500,10 @@ export class StreetFurnitureManager {
   private readonly arretGeo: THREE.BufferGeometry;
   private readonly arretTex: THREE.CanvasTexture | null;
   private readonly arretMat: THREE.MeshStandardMaterial;
-  private readonly hydrantGeo: THREE.BufferGeometry;
-  private readonly hydrantMat: THREE.MeshStandardMaterial;
+  private readonly hydrantBodyGeo: THREE.BufferGeometry;
+  private readonly hydrantBodyMat: THREE.MeshStandardMaterial;
+  private readonly hydrantCapGeo: THREE.BufferGeometry;
+  private readonly hydrantCapMat: THREE.MeshStandardMaterial;
   private readonly benchGeo: THREE.BufferGeometry;
   private readonly benchMat: THREE.MeshStandardMaterial;
   private readonly binGeo: THREE.BufferGeometry;
@@ -489,6 +518,12 @@ export class StreetFurnitureManager {
   private readonly acornLampMat: THREE.MeshStandardMaterial;
   private readonly acornGlowGeo: THREE.BufferGeometry;
   private readonly acornGlowMat: THREE.MeshStandardMaterial;
+  private readonly payStationGeo: THREE.BufferGeometry;
+  private readonly payStationMat: THREE.MeshStandardMaterial;
+  private readonly bollardGeo: THREE.BufferGeometry;
+  private readonly bollardMat: THREE.MeshStandardMaterial;
+  private readonly planterGeo: THREE.BufferGeometry;
+  private readonly planterMat: THREE.MeshStandardMaterial;
   // Shared STM bus shelter (abribus) assets
   private readonly shelterFrameGeo: THREE.BufferGeometry;
   private readonly shelterFrameMat: THREE.MeshStandardMaterial;
@@ -507,11 +542,14 @@ export class StreetFurnitureManager {
     this.terrain = terrain;
 
     this.poleGeo = this.createSignPoleGeometry();
-    this.poleMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.44,
-      metalness: 0.62,
-    });
+    this.poleMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.44,
+        metalness: 0.62,
+      }),
+      { rustAmount: 0.42, baseSplashY: 0.55, creviceRust: 0.45, bareRoughness: 0.34, rustRoughness: 0.88, saltAmount: 0.25 },
+    );
 
     this.arretHardwareGeo = createArretHardwareGeometry(ARRET_SIGN_RADIUS);
     this.arretHardwareMat = new THREE.MeshStandardMaterial({
@@ -533,12 +571,25 @@ export class StreetFurnitureManager {
       metalness: 0.08,
     });
 
-    this.hydrantGeo = this.createHydrantGeometry();
-    this.hydrantMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.36,
-      metalness: 0.44,
-    });
+    const hydrantParts = this.createHydrantGeometries();
+    this.hydrantBodyGeo = hydrantParts.bodyGeo;
+    this.hydrantCapGeo = hydrantParts.capGeo;
+    this.hydrantBodyMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.36,
+        metalness: 0.44,
+      }),
+      { rustAmount: 0.55, baseSplashY: 0.45, creviceRust: 0.55, bareRoughness: 0.28, rustRoughness: 0.90, saltAmount: 0.30, paintScratch: 0.32 },
+    );
+    this.hydrantCapMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.30,
+        metalness: 0.48,
+      }),
+      { rustAmount: 0.35, baseSplashY: 0.0, creviceRust: 0.45, bareRoughness: 0.28, rustRoughness: 0.86, saltAmount: 0.08, paintScratch: 0.28 },
+    );
 
     this.benchGeo = this.createBenchGeometry();
     this.benchMat = new THREE.MeshStandardMaterial({
@@ -548,25 +599,34 @@ export class StreetFurnitureManager {
     });
 
     this.binGeo = this.createTrashRecyclingBinGeometry();
-    this.binMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.34,
-      metalness: 0.68,
-    });
+    this.binMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.34,
+        metalness: 0.68,
+      }),
+      { rustAmount: 0.38, baseSplashY: 0.40, creviceRust: 0.35, bareRoughness: 0.28, rustRoughness: 0.88, saltAmount: 0.28, paintScratch: 0.22 },
+    );
 
     this.bikeRackGeo = this.createBikeRackGeometry();
-    this.bikeRackMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.38,
-      metalness: 0.72,
-    });
+    this.bikeRackMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.38,
+        metalness: 0.72,
+      }),
+      { rustAmount: 0.52, baseSplashY: 0.45, creviceRust: 0.50, bareRoughness: 0.28, rustRoughness: 0.90, saltAmount: 0.26, paintScratch: 0.38 },
+    );
 
     this.cobraLampGeo = this.createCobraLampGeometry();
-    this.cobraLampMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.38,
-      metalness: 0.72,
-    });
+    this.cobraLampMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.38,
+        metalness: 0.72,
+      }),
+      { rustAmount: 0.38, baseSplashY: 0.85, creviceRust: 0.40, bareRoughness: 0.30, rustRoughness: 0.88, saltAmount: 0.28 },
+    );
     this.cobraGlowGeo = this.createCobraGlowGeometry();
     this.cobraGlowMat = new THREE.MeshStandardMaterial({
       color: 0xf1efe8,
@@ -577,11 +637,14 @@ export class StreetFurnitureManager {
     });
 
     this.acornLampGeo = this.createAcornLampGeometry();
-    this.acornLampMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.42,
-      metalness: 0.64,
-    });
+    this.acornLampMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.42,
+        metalness: 0.64,
+      }),
+      { rustAmount: 0.56, baseSplashY: 0.90, creviceRust: 0.58, bareRoughness: 0.32, rustRoughness: 0.92, saltAmount: 0.24 },
+    );
     this.acornGlowGeo = this.createAcornGlowGeometry();
     this.acornGlowMat = new THREE.MeshStandardMaterial({
       color: 0xf7f1e1,
@@ -589,6 +652,33 @@ export class StreetFurnitureManager {
       emissiveIntensity: 0.45,
       roughness: 0.22,
       metalness: 0.05,
+    });
+
+    this.payStationGeo = this.createPayStationGeometry();
+    this.payStationMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.36,
+        metalness: 0.58,
+      }),
+      { rustAmount: 0.26, baseSplashY: 0.42, creviceRust: 0.28, bareRoughness: 0.30, rustRoughness: 0.84, saltAmount: 0.24, paintScratch: 0.16 },
+    );
+
+    this.bollardGeo = this.createBollardGeometry();
+    this.bollardMat = applyWeatheredMetalPBR(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.42,
+        metalness: 0.66,
+      }),
+      { rustAmount: 0.60, baseSplashY: 0.48, creviceRust: 0.62, bareRoughness: 0.30, rustRoughness: 0.92, saltAmount: 0.34, paintScratch: 0.26 },
+    );
+
+    this.planterGeo = this.createPlanterBoxGeometry();
+    this.planterMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.82,
+      metalness: 0.06,
     });
 
     this.shelterFrameGeo = this.createBusShelterFrameGeometry();
@@ -685,14 +775,19 @@ export class StreetFurnitureManager {
   }
 
   /**
-   * Classic Montréal red & silver cast-iron fire hydrant (borne-fontaine).
+   * Classic Montréal red cast-iron fire hydrant (borne-fontaine) split into barrel body
+   * and flow-rated cap/bonnet so per-instance `setColorAt` renders authentic red/silver/yellow/orange caps.
    */
-  private createHydrantGeometry(): THREE.BufferGeometry {
+  private createHydrantGeometries(): {
+    bodyGeo: THREE.BufferGeometry;
+    capGeo: THREE.BufferGeometry;
+  } {
     const RED = 0xc81e1e;
     const DEEP_RED = 0x991616;
-    const SILVER = 0xdce2e8;
-    const STEEL = 0x9ba4ae;
-    const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+    const CAP_BASE = 0xf4f6f8;
+    const CAP_NUT = 0xd0d6dd;
+    const bodyParts: { geo: THREE.BufferGeometry; color: number }[] = [];
+    const capParts: { geo: THREE.BufferGeometry; color: number }[] = [];
 
     const baseSkirt = createLatheProfile(
       [
@@ -704,7 +799,7 @@ export class StreetFurnitureManager {
       ],
       8,
     );
-    parts.push({ geo: baseSkirt, color: DEEP_RED });
+    bodyParts.push({ geo: baseSkirt, color: DEEP_RED });
 
     const barrel = createLatheProfile(
       [
@@ -719,7 +814,7 @@ export class StreetFurnitureManager {
       ],
       8,
     );
-    parts.push({ geo: barrel, color: RED });
+    bodyParts.push({ geo: barrel, color: RED });
 
     const bonnet = createLatheProfile(
       [
@@ -733,35 +828,38 @@ export class StreetFurnitureManager {
       ],
       8,
     );
-    parts.push({ geo: bonnet, color: SILVER });
+    capParts.push({ geo: bonnet, color: CAP_BASE });
 
     const topNut = new THREE.CylinderGeometry(0.044, 0.052, 0.075, 5);
     topNut.translate(0, 0.945, 0);
-    parts.push({ geo: topNut, color: STEEL });
+    capParts.push({ geo: topNut, color: CAP_NUT });
 
     for (const sx of [-1, 1]) {
       const noz = new THREE.CylinderGeometry(0.056, 0.064, 0.11, 6);
       noz.rotateZ(Math.PI / 2);
       noz.translate(sx * 0.175, 0.56, 0);
-      parts.push({ geo: noz, color: SILVER });
+      bodyParts.push({ geo: noz, color: DEEP_RED });
 
       const cap = new THREE.CylinderGeometry(0.064, 0.064, 0.032, 6);
       cap.rotateZ(Math.PI / 2);
       cap.translate(sx * 0.235, 0.56, 0);
-      parts.push({ geo: cap, color: STEEL });
+      capParts.push({ geo: cap, color: CAP_BASE });
     }
 
     const pumper = new THREE.CylinderGeometry(0.078, 0.086, 0.12, 6);
     pumper.rotateX(Math.PI / 2);
     pumper.translate(0, 0.50, 0.175);
-    parts.push({ geo: pumper, color: SILVER });
+    bodyParts.push({ geo: pumper, color: DEEP_RED });
 
     const pumperCap = new THREE.CylinderGeometry(0.084, 0.084, 0.034, 6);
     pumperCap.rotateX(Math.PI / 2);
     pumperCap.translate(0, 0.50, 0.24);
-    parts.push({ geo: pumperCap, color: STEEL });
+    capParts.push({ geo: pumperCap, color: CAP_BASE });
 
-    return mergeColoredParts(parts, 0.26, 0.42);
+    return {
+      bodyGeo: mergeColoredParts(bodyParts, 0.26, 0.42),
+      capGeo: mergeColoredParts(capParts, 0, 0),
+    };
   }
 
   /**
@@ -1128,6 +1226,183 @@ export class StreetFurnitureManager {
       ],
       8,
     );
+  }
+
+  /**
+   * Authentic Agence de mobilité durable (Stationnement de Montréal) solar parking pay-station
+   * ("borne de paiement") — dark slate aluminum monolith, signature teal/lime header band,
+   * pale keypad/LCD bezel, receipt slot, and tilted rooftop solar cap.
+   */
+  private createPayStationGeometry(): THREE.BufferGeometry {
+    const SLATE = 0x262e38;
+    const DARK_BASE = 0x1a2027;
+    const ALUMINUM = 0x8d97a2;
+    const TEAL = 0x008b8b;
+    const LIME = 0x7cb518;
+    const SCREEN = 0xc9dce6;
+    const SOLAR = 0x14263b;
+    const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+
+    const plinth = new THREE.BoxGeometry(0.42, 0.09, 0.34);
+    plinth.translate(0, 0.045, 0);
+    parts.push({ geo: plinth, color: DARK_BASE });
+
+    const body = new THREE.BoxGeometry(0.34, 1.38, 0.26);
+    body.translate(0, 0.78, 0);
+    parts.push({ geo: body, color: SLATE });
+
+    const sideRib = new THREE.BoxGeometry(0.365, 1.24, 0.08);
+    sideRib.translate(0, 0.80, -0.02);
+    parts.push({ geo: sideRib, color: ALUMINUM });
+
+    // Agence de mobilité durable teal + lime header band on top front
+    const tealBand = new THREE.BoxGeometry(0.35, 0.22, 0.27);
+    tealBand.translate(0, 1.38, 0);
+    parts.push({ geo: tealBand, color: TEAL });
+
+    const limeStripe = new THREE.BoxGeometry(0.356, 0.045, 0.276);
+    limeStripe.translate(0, 1.25, 0);
+    parts.push({ geo: limeStripe, color: LIME });
+
+    // Recessed pale LCD display + stainless keypad face facing +Z (sidewalk user)
+    const panel = new THREE.BoxGeometry(0.24, 0.42, 0.032);
+    panel.translate(0, 1.00, 0.125);
+    parts.push({ geo: panel, color: ALUMINUM });
+
+    const screen = new THREE.BoxGeometry(0.18, 0.11, 0.022);
+    screen.translate(0, 1.12, 0.136);
+    parts.push({ geo: screen, color: SCREEN });
+
+    const slot = new THREE.BoxGeometry(0.12, 0.06, 0.028);
+    slot.translate(0, 0.66, 0.126);
+    parts.push({ geo: slot, color: DARK_BASE });
+
+    // Tilted photovoltaic solar cap + stub cellular antenna
+    const cap = new THREE.BoxGeometry(0.38, 0.075, 0.34);
+    cap.rotateX(0.22);
+    cap.translate(0, 1.56, 0.01);
+    parts.push({ geo: cap, color: DARK_BASE });
+
+    const solar = new THREE.BoxGeometry(0.32, 0.018, 0.28);
+    solar.rotateX(0.22);
+    solar.translate(0, 1.605, 0.015);
+    parts.push({ geo: solar, color: SOLAR });
+
+    const antenna = new THREE.CylinderGeometry(0.012, 0.016, 0.18, 5);
+    antenna.translate(0.10, 1.68, -0.08);
+    parts.push({ geo: antenna, color: DARK_BASE });
+
+    return mergeColoredParts(parts, 0.35, 0.34);
+  }
+
+  /**
+   * Heritage cast-iron Montréal street bollard (borne d'amarrage / potelet Vieux-Montréal)
+   * with fluted octagonal base skirt, twin collar rings, tapered shaft, and domed finial.
+   */
+  private createBollardGeometry(): THREE.BufferGeometry {
+    const IRON = 0x1f252c;
+    const IRON_TRIM = 0x353e48;
+    const BRONZE = 0x735b3c;
+    const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+
+    const profile = createLatheProfile(
+      [
+        [0.14, 0.0],
+        [0.14, 0.06],
+        [0.115, 0.09],
+        [0.105, 0.20],
+        [0.12, 0.225],
+        [0.095, 0.25],
+        [0.082, 0.64],
+        [0.102, 0.665],
+        [0.08, 0.69],
+        [0.092, 0.78],
+        [0.088, 0.84],
+        [0.056, 0.895],
+        [0.02, 0.92],
+        [0.001, 0.928],
+      ],
+      8,
+    );
+    parts.push({ geo: profile, color: IRON });
+
+    const ring = new THREE.TorusGeometry(0.092, 0.012, 4, 8);
+    ring.rotateX(Math.PI / 2);
+    ring.translate(0, 0.72, 0);
+    parts.push({ geo: ring, color: BRONZE });
+
+    const baseCap = new THREE.CylinderGeometry(0.112, 0.132, 0.05, 8);
+    baseCap.translate(0, 0.025, 0);
+    parts.push({ geo: baseCap, color: IRON_TRIM });
+
+    return mergeColoredParts(parts, 0.36, 0.42);
+  }
+
+  /**
+   * Sidewalk cedar & granite planter box with sculpted multi-lobe evergreen/deciduous shrub clusters
+   * (zero alpha-cutout overdraw, 1 draw call per chunk).
+   */
+  private createPlanterBoxGeometry(): THREE.BufferGeometry {
+    const GRANITE = 0x8b8e90;
+    const GRANITE_DARK = 0x676b6f;
+    const CEDAR_A = 0xa86f3e;
+    const CEDAR_B = 0x8f5b31;
+    const IRON = 0x22272f;
+    const SOIL = 0x3b2a1e;
+    const SHRUB_DARK = 0x2b4e27;
+    const SHRUB_MID = 0x3e6b32;
+    const SHRUB_LIGHT = 0x58863d;
+    const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+
+    // Grounded granite curb base
+    const base = new THREE.BoxGeometry(1.44, 0.16, 0.62);
+    base.translate(0, 0.08, 0);
+    parts.push({ geo: base, color: GRANITE_DARK });
+
+    // Horizontal warm cedar slat body
+    for (let s = 0; s < 3; s++) {
+      const slat = new THREE.BoxGeometry(1.38, 0.13, 0.56);
+      slat.translate(0, 0.23 + s * 0.145, 0);
+      parts.push({ geo: slat, color: s % 2 === 0 ? CEDAR_A : CEDAR_B });
+    }
+
+    // Dressed granite top coping rim
+    const rim = new THREE.BoxGeometry(1.46, 0.055, 0.64);
+    rim.translate(0, 0.625, 0);
+    parts.push({ geo: rim, color: GRANITE });
+
+    // Dark iron corner straps
+    for (const sx of [-0.69, 0.69]) {
+      for (const sz of [-0.28, 0.28]) {
+        const strap = new THREE.BoxGeometry(0.04, 0.48, 0.04);
+        strap.translate(sx, 0.39, sz);
+        parts.push({ geo: strap, color: IRON });
+      }
+    }
+
+    // Rich mulch soil bed
+    const soil = new THREE.BoxGeometry(1.30, 0.04, 0.48);
+    soil.translate(0, 0.645, 0);
+    parts.push({ geo: soil, color: SOIL });
+
+    // Multi-lobe organic shrub clusters baked with sunlit gradient tones
+    const lobes: ReadonlyArray<readonly [number, number, number, number, number, number, number]> = [
+      [-0.42, 0.84, 0.02, 0.26, 0.24, 0.22, SHRUB_DARK],
+      [-0.22, 0.90, -0.05, 0.22, 0.26, 0.20, SHRUB_MID],
+      [0.02, 0.95, 0.03, 0.28, 0.30, 0.23, SHRUB_MID],
+      [0.14, 1.05, -0.03, 0.19, 0.20, 0.18, SHRUB_LIGHT],
+      [0.34, 0.86, 0.02, 0.25, 0.25, 0.21, SHRUB_DARK],
+      [0.46, 0.82, -0.04, 0.20, 0.20, 0.19, SHRUB_LIGHT],
+      [-0.36, 0.96, 0.04, 0.17, 0.18, 0.16, SHRUB_LIGHT],
+    ];
+    for (const [lx, ly, lz, sx, sy, sz, col] of lobes) {
+      const lobe = new THREE.DodecahedronGeometry(1, 0);
+      lobe.scale(sx, sy, sz);
+      lobe.translate(lx, ly, lz);
+      parts.push({ geo: lobe, color: col });
+    }
+
+    return mergeColoredParts(parts, 0.18, 0.30);
   }
 
   /**
@@ -1797,6 +2072,7 @@ export class StreetFurnitureManager {
     const corners = this.extractCorners(roads, roadGrid, colliders);
     if (corners.length > 0) {
       const poleInst = new THREE.InstancedMesh(this.poleGeo, this.poleMat, corners.length);
+      const tmpPoleCol = new THREE.Color();
       const bladeLabels: string[] = [];
       const bPos: number[] = [];
       const bNorm: number[] = [];
@@ -1808,11 +2084,16 @@ export class StreetFurnitureManager {
         const c = corners[i];
         const py = this.terrain.getHeight(c.poleX, c.poleZ) + SIDEWALK_Y_OFFSET;
 
+        const pHash = Math.sin(c.poleX * 12.9898 + c.poleZ * 78.233) * 43758.5453;
+        const pRand = pHash - Math.floor(pHash);
         dummy.position.set(c.poleX, py, c.poleZ);
         dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
+        dummy.scale.set(1, 0.98 + pRand * 0.04, 1);
         dummy.updateMatrix();
         poleInst.setMatrixAt(i, dummy.matrix);
+        const pLum = 0.88 + pRand * 0.18;
+        tmpPoleCol.setRGB(pLum, pLum * 1.0, pLum * (0.98 + pRand * 0.04));
+        poleInst.setColorAt(i, tmpPoleCol);
 
         const addBlade = (seg: VertexSegRef, yRel: number) => {
           const slot = bladeLabels.length;
@@ -1874,6 +2155,8 @@ export class StreetFurnitureManager {
       }
 
       poleInst.instanceMatrix.needsUpdate = true;
+      if (poleInst.instanceColor) poleInst.instanceColor.needsUpdate = true;
+      poleInst.computeBoundingSphere();
       group.add(poleInst);
       disposables.push(poleInst);
 
@@ -1915,6 +2198,8 @@ export class StreetFurnitureManager {
         }
         arretHwInst.instanceMatrix.needsUpdate = true;
         arretFaceInst.instanceMatrix.needsUpdate = true;
+        arretHwInst.computeBoundingSphere();
+        arretFaceInst.computeBoundingSphere();
         group.add(arretHwInst);
         group.add(arretFaceInst);
         disposables.push(arretHwInst, arretFaceInst);
@@ -1928,6 +2213,10 @@ export class StreetFurnitureManager {
       rotY: number;
       tiltX?: number;
       tiltZ?: number;
+      scaleXZ?: number;
+      scaleY?: number;
+      color?: number;
+      capColor?: number;
     }
 
     const hydrantPlacements: PropPlacement[] = [];
@@ -1937,6 +2226,9 @@ export class StreetFurnitureManager {
     const cobraLampPlacements: PropPlacement[] = [];
     const acornLampPlacements: PropPlacement[] = [];
     const shelterPlacements: PropPlacement[] = [];
+    const payStationPlacements: PropPlacement[] = [];
+    const bollardPlacements: PropPlacement[] = [];
+    const planterPlacements: PropPlacement[] = [];
     const chunkBusStops: BusStopEntry[] = [];
 
     const tooCloseToCorner = (x: number, z: number, minDist: number): boolean => {
@@ -2057,7 +2349,39 @@ export class StreetFurnitureManager {
       }
     }
 
-    // Pass B: Populate lamps, hydrants, bins, benches, and U-shaped bike racks evenly along segments
+    // Pass B: Populate lamps, hydrants, bins, benches, bike racks, pay-stations, bollards & planters
+    const HYDRANT_CAP_PALETTE = [0xe4e8ec, 0xe4e8ec, 0xf2bf24, 0xf2bf24, 0xd42c24, 0xe36b1c] as const;
+
+    // Corner heritage cast-iron bollards in Old Montreal & downtown pedestrian intersections
+    for (let ci = 0; ci < corners.length && bollardPlacements.length < MAX_BOLLARDS_PER_CHUNK; ci++) {
+      const c = corners[ci];
+      const inOld = isOldMontrealCobbles(c.poleX, c.poleZ);
+      if (!inOld && !isCommercialSidewalkSpot(c.poleX, c.poleZ, c.a.name)) continue;
+      const outA = (c.poleX - c.x) * c.a.ux + (c.poleZ - c.z) * c.a.uz >= 0 ? 1 : -1;
+      const outB = (c.poleX - c.x) * c.b.ux + (c.poleZ - c.z) * c.b.uz >= 0 ? 1 : -1;
+      const pairCount = inOld ? 3 : 2;
+      for (let bi = 0; bi < pairCount && bollardPlacements.length < MAX_BOLLARDS_PER_CHUNK; bi++) {
+        const useA = bi % 2 === 0;
+        const step = 1.65 + Math.floor(bi / 2) * 1.75;
+        const bx = c.poleX + (useA ? c.a.ux * outA : c.b.ux * outB) * step;
+        const bz = c.poleZ + (useA ? c.a.uz * outA : c.b.uz * outB) * step;
+        if (
+          isSafeSidewalkSpot(bx, bz, inOld ? 0.72 : 0.85, 0.35) &&
+          bollardPlacements.every((p) => Math.hypot(bx - p.x, bz - p.z) > 1.35)
+        ) {
+          bollardPlacements.push({
+            x: bx,
+            z: bz,
+            rotY: nextRand() * Math.PI * 2,
+            tiltX: microLean(0.012),
+            tiltZ: microLean(0.012),
+            scaleXZ: 0.96 + nextRand() * 0.08,
+            scaleY: 0.95 + nextRand() * 0.10,
+          });
+        }
+      }
+    }
+
     for (let oi = 0; oi < orderedIndices.length; oi++) {
       const totalLamps = cobraLampPlacements.length + acornLampPlacements.length;
       if (
@@ -2065,6 +2389,9 @@ export class StreetFurnitureManager {
         benchPlacements.length >= MAX_BENCHES_PER_CHUNK &&
         binPlacements.length >= MAX_BINS_PER_CHUNK &&
         bikeRackPlacements.length >= MAX_BIKE_RACKS_PER_CHUNK &&
+        payStationPlacements.length >= MAX_PAY_STATIONS_PER_CHUNK &&
+        bollardPlacements.length >= MAX_BOLLARDS_PER_CHUNK &&
+        planterPlacements.length >= MAX_PLANTERS_PER_CHUNK &&
         totalLamps >= MAX_LAMPS_PER_CHUNK
       ) {
         break;
@@ -2080,6 +2407,8 @@ export class StreetFurnitureManager {
       const mx = (r.x1 + r.x2) * 0.5;
       const mz = (r.z1 + r.z2) * 0.5;
       const inOldMtl = isOldMontrealCobbles(mx, mz);
+      const isCommercial = isCommercialSidewalkSpot(mx, mz, r.name || '');
+      const isPlanterAve = isPlanterAvenueSpot(mx, mz, r.name || '');
       // Allow kind 3 pedestrian/cobble streets in Old Montreal; otherwise stick to kind 1-2
       if (r.kind > 2 && !inOldMtl) continue;
 
@@ -2090,7 +2419,7 @@ export class StreetFurnitureManager {
       const widthM = r.widthM ?? defaultRoadWidth(r.kind);
       const baseSide = nextRand() < 0.5 ? 1 : -1;
 
-      // Sub-sample long avenues every ~36m so 300m-600m streets are richly lined, not empty!
+      // Sub-sample long avenues every ~34m so 300m-600m streets are richly lined, not empty!
       const stations = Math.max(1, Math.min(8, Math.floor(len / 34)));
       const curbClear = inOldMtl ? 0.78 : 0.92;
       const bldgClear = inOldMtl ? 0.35 : 0.50;
@@ -2107,7 +2436,7 @@ export class StreetFurnitureManager {
           const lx = r.x1 + dx * lt + nx * lLat;
           const lz = r.z1 + dz * lt + nz * lLat;
           const isOld = isOldMontrealCobbles(lx, lz);
-          const minLampGap = isOld ? 16 : 26;
+          const minLampGap = isOld ? 15 : 24;
           const farEnough =
             cobraLampPlacements.every((l) => Math.hypot(lx - l.x, lz - l.z) > minLampGap) &&
             acornLampPlacements.every((l) => Math.hypot(lx - l.x, lz - l.z) > minLampGap);
@@ -2120,17 +2449,19 @@ export class StreetFurnitureManager {
             const placement: PropPlacement = {
               x: lx,
               z: lz,
-              rotY: Math.atan2(-nx * side, -nz * side),
+              rotY: Math.atan2(-nx * side, -nz * side) + microLean(0.018),
               tiltX: microLean(0.006),
               tiltZ: microLean(0.006),
+              scaleXZ: 0.97 + nextRand() * 0.06,
+              scaleY: 0.96 + nextRand() * 0.08,
             };
             if (isOld) acornLampPlacements.push(placement);
             else cobraLampPlacements.push(placement);
           }
         }
 
-        // 2. Classic Montréal Red & Silver Fire Hydrants near curb edge
-        if (hydrantPlacements.length < MAX_HYDRANTS_PER_CHUNK && nextRand() < 0.50) {
+        // 2. Classic Montréal Red Fire Hydrants with authentic red/silver/yellow/orange caps near curb edge
+        if (hydrantPlacements.length < MAX_HYDRANTS_PER_CHUNK && nextRand() < 0.54) {
           const ht = segT0 + nextRand() * (segT1 - segT0);
           const hLat = (widthM * 0.5 + 0.96) * side;
           const hx = r.x1 + dx * ht + nx * hLat;
@@ -2139,20 +2470,23 @@ export class StreetFurnitureManager {
             !tooCloseToCorner(hx, hz, 7) &&
             !tooCloseToShelter(hx, hz, 4.5) &&
             isSafeSidewalkSpot(hx, hz, 0.80, 0.40) &&
-            hydrantPlacements.every((h) => Math.hypot(hx - h.x, hz - h.z) > 30)
+            hydrantPlacements.every((h) => Math.hypot(hx - h.x, hz - h.z) > 28)
           ) {
             hydrantPlacements.push({
               x: hx,
               z: hz,
-              rotY: Math.atan2(-nx * side, -nz * side),
-              tiltX: microLean(0.008),
-              tiltZ: microLean(0.008),
+              rotY: Math.atan2(-nx * side, -nz * side) + microLean(0.05),
+              tiltX: microLean(0.009),
+              tiltZ: microLean(0.009),
+              scaleXZ: 0.96 + nextRand() * 0.08,
+              scaleY: 0.96 + nextRand() * 0.09,
+              capColor: HYDRANT_CAP_PALETTE[Math.floor(nextRand() * HYDRANT_CAP_PALETTE.length)],
             });
           }
         }
 
         // 3. Brushed-Steel Montréal Trash & Recycling Bins
-        if (binPlacements.length < MAX_BINS_PER_CHUNK && nextRand() < 0.56) {
+        if (binPlacements.length < MAX_BINS_PER_CHUNK && nextRand() < 0.60) {
           const bt = segT0 + nextRand() * (segT1 - segT0);
           const bSide = -side;
           const bLat = (widthM * 0.5 + (inOldMtl ? 1.10 : 1.26)) * bSide;
@@ -2162,21 +2496,23 @@ export class StreetFurnitureManager {
             !tooCloseToCorner(tx, tz, 5.5) &&
             !tooCloseToShelter(tx, tz, 3.6) &&
             isSafeSidewalkSpot(tx, tz, curbClear, bldgClear) &&
-            binPlacements.every((b) => Math.hypot(tx - b.x, tz - b.z) > 26) &&
+            binPlacements.every((b) => Math.hypot(tx - b.x, tz - b.z) > 24) &&
             hydrantPlacements.every((h) => Math.hypot(tx - h.x, tz - h.z) > 3.2)
           ) {
             binPlacements.push({
               x: tx,
               z: tz,
-              rotY: Math.atan2(-nx * bSide, -nz * bSide),
+              rotY: Math.atan2(-nx * bSide, -nz * bSide) + microLean(0.06),
               tiltX: microLean(0.011),
               tiltZ: microLean(0.011),
+              scaleXZ: 0.96 + nextRand() * 0.08,
+              scaleY: 0.96 + nextRand() * 0.08,
             });
           }
         }
 
         // 4. Contoured Montréal Wooden-Slat Sidewalk Benches
-        if (benchPlacements.length < MAX_BENCHES_PER_CHUNK && nextRand() < 0.44) {
+        if (benchPlacements.length < MAX_BENCHES_PER_CHUNK && nextRand() < 0.48) {
           const bt = segT0 + nextRand() * (segT1 - segT0);
           const bLat = (widthM * 0.5 + (inOldMtl ? 1.65 : 2.02)) * -side;
           const bx = r.x1 + dx * bt + nx * bLat;
@@ -2185,18 +2521,20 @@ export class StreetFurnitureManager {
             !tooCloseToCorner(bx, bz, 8.5) &&
             !tooCloseToShelter(bx, bz, 5.5) &&
             isSafeSidewalkSpot(bx, bz, 1.05, 0.62) &&
-            benchPlacements.every((b) => Math.hypot(bx - b.x, bz - b.z) > 32)
+            benchPlacements.every((b) => Math.hypot(bx - b.x, bz - b.z) > 30)
           ) {
             benchPlacements.push({
               x: bx,
               z: bz,
-              rotY: Math.atan2(nx * side, nz * side),
+              rotY: Math.atan2(nx * side, nz * side) + microLean(0.03),
+              scaleXZ: 0.96 + nextRand() * 0.08,
+              scaleY: 0.97 + nextRand() * 0.06,
             });
           }
         }
 
         // 5. U-Shaped Montréal Bike Racks (arceaux à vélo)
-        if (bikeRackPlacements.length < MAX_BIKE_RACKS_PER_CHUNK && nextRand() < 0.46) {
+        if (bikeRackPlacements.length < MAX_BIKE_RACKS_PER_CHUNK && nextRand() < 0.50) {
           const rt = segT0 + nextRand() * (segT1 - segT0);
           const rLat = (widthM * 0.5 + (inOldMtl ? 1.18 : 1.38)) * side;
           const rx = r.x1 + dx * rt + nx * rLat;
@@ -2205,27 +2543,119 @@ export class StreetFurnitureManager {
             !tooCloseToCorner(rx, rz, 8.0) &&
             !tooCloseToShelter(rx, rz, 5.2) &&
             isSafeSidewalkSpot(rx, rz, 0.95, 0.58) &&
-            bikeRackPlacements.every((b) => Math.hypot(rx - b.x, rz - b.z) > 32) &&
+            bikeRackPlacements.every((b) => Math.hypot(rx - b.x, rz - b.z) > 28) &&
             hydrantPlacements.every((h) => Math.hypot(rx - h.x, rz - h.z) > 3.6)
           ) {
             bikeRackPlacements.push({
               x: rx,
               z: rz,
-              rotY: Math.atan2(-nx * side, -nz * side),
+              rotY: Math.atan2(-nx * side, -nz * side) + microLean(0.035),
               tiltX: microLean(0.006),
               tiltZ: microLean(0.006),
+              scaleXZ: 0.96 + nextRand() * 0.08,
+              scaleY: 0.96 + nextRand() * 0.08,
+            });
+          }
+        }
+
+        // 6. Agence de mobilité durable parking pay-stations ("borne de paiement")
+        if (
+          payStationPlacements.length < MAX_PAY_STATIONS_PER_CHUNK &&
+          isCommercial &&
+          r.kind <= 2 &&
+          nextRand() < 0.42
+        ) {
+          const pt = segT0 + nextRand() * (segT1 - segT0);
+          const pLat = (widthM * 0.5 + 1.18) * side;
+          const px = r.x1 + dx * pt + nx * pLat;
+          const pz = r.z1 + dz * pt + nz * pLat;
+          if (
+            !tooCloseToCorner(px, pz, 8.5) &&
+            !tooCloseToShelter(px, pz, 5.0) &&
+            isSafeSidewalkSpot(px, pz, curbClear, bldgClear) &&
+            payStationPlacements.every((p) => Math.hypot(px - p.x, pz - p.z) > 36) &&
+            hydrantPlacements.every((h) => Math.hypot(px - h.x, pz - h.z) > 3.8) &&
+            binPlacements.every((b) => Math.hypot(px - b.x, pz - b.z) > 3.0)
+          ) {
+            payStationPlacements.push({
+              x: px,
+              z: pz,
+              rotY: Math.atan2(nx * side, nz * side) + microLean(0.025),
+              tiltX: microLean(0.006),
+              tiltZ: microLean(0.006),
+              scaleXZ: 0.98 + nextRand() * 0.04,
+              scaleY: 0.98 + nextRand() * 0.04,
+            });
+          }
+        }
+
+        // 7. Heritage Cast-Iron Street Bollards along Old Montréal & narrow pedestrian curbs
+        if (
+          bollardPlacements.length < MAX_BOLLARDS_PER_CHUNK &&
+          inOldMtl &&
+          nextRand() < 0.62
+        ) {
+          const bt = segT0 + nextRand() * (segT1 - segT0);
+          const bLat = (widthM * 0.5 + 0.88) * side;
+          const bx = r.x1 + dx * bt + nx * bLat;
+          const bz = r.z1 + dz * bt + nz * bLat;
+          if (
+            !tooCloseToCorner(bx, bz, 4.5) &&
+            !tooCloseToShelter(bx, bz, 4.2) &&
+            isSafeSidewalkSpot(bx, bz, 0.72, 0.35) &&
+            bollardPlacements.every((p) => Math.hypot(bx - p.x, bz - p.z) > 10)
+          ) {
+            bollardPlacements.push({
+              x: bx,
+              z: bz,
+              rotY: nextRand() * Math.PI * 2,
+              tiltX: microLean(0.012),
+              tiltZ: microLean(0.012),
+              scaleXZ: 0.95 + nextRand() * 0.10,
+              scaleY: 0.95 + nextRand() * 0.10,
+            });
+          }
+        }
+
+        // 8. Sidewalk Cedar/Granite Planter Boxes with Shrubs along commercial avenues
+        if (
+          planterPlacements.length < MAX_PLANTERS_PER_CHUNK &&
+          (isPlanterAve || (isCommercial && r.kind === 1 && nextRand() < 0.25)) &&
+          nextRand() < 0.68
+        ) {
+          const plt = segT0 + nextRand() * (segT1 - segT0);
+          const plSide = -side;
+          const plLat = (widthM * 0.5 + (inOldMtl ? 1.48 : 1.72)) * plSide;
+          const plx = r.x1 + dx * plt + nx * plLat;
+          const plz = r.z1 + dz * plt + nz * plLat;
+          if (
+            !tooCloseToCorner(plx, plz, 9.0) &&
+            !tooCloseToShelter(plx, plz, 5.8) &&
+            isSafeSidewalkSpot(plx, plz, 1.02, 0.62) &&
+            planterPlacements.every((p) => Math.hypot(plx - p.x, plz - p.z) > 18) &&
+            benchPlacements.every((b) => Math.hypot(plx - b.x, plz - b.z) > 3.2) &&
+            hydrantPlacements.every((h) => Math.hypot(plx - h.x, plz - h.z) > 3.6)
+          ) {
+            planterPlacements.push({
+              x: plx,
+              z: plz,
+              rotY: Math.atan2(-uz, ux) + microLean(0.06),
+              scaleXZ: 0.92 + nextRand() * 0.16,
+              scaleY: 0.90 + nextRand() * 0.20,
             });
           }
         }
       }
     }
 
+    const tmpColor = new THREE.Color();
     const addInstanced = (
       geo: THREE.BufferGeometry,
       mat: THREE.Material,
       list: PropPlacement[],
       castShadow = false,
       nightSyncHook = false,
+      colorFn?: (i: number, p: PropPlacement, out: THREE.Color) => void,
     ): THREE.InstancedMesh | null => {
       if (list.length === 0) return null;
       const inst = new THREE.InstancedMesh(geo, mat, list.length);
@@ -2233,11 +2663,19 @@ export class StreetFurnitureManager {
         const p = list[i];
         dummy.position.set(p.x, this.terrain.getHeight(p.x, p.z) + SIDEWALK_Y_OFFSET, p.z);
         dummy.rotation.set(p.tiltX ?? 0, p.rotY, p.tiltZ ?? 0);
-        dummy.scale.set(1, 1, 1);
+        const sxz = p.scaleXZ ?? 1;
+        const sy = p.scaleY ?? 1;
+        dummy.scale.set(sxz, sy, sxz);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
+        if (colorFn) {
+          colorFn(i, p, tmpColor);
+          inst.setColorAt(i, tmpColor);
+        }
       }
       inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.computeBoundingSphere();
       inst.castShadow = castShadow;
       inst.receiveShadow = castShadow;
       if (nightSyncHook) {
@@ -2248,20 +2686,66 @@ export class StreetFurnitureManager {
       return inst;
     };
 
-    addInstanced(this.hydrantGeo, this.hydrantMat, hydrantPlacements, false);
-    addInstanced(this.benchGeo, this.benchMat, benchPlacements, false);
-    addInstanced(this.binGeo, this.binMat, binPlacements, false);
-    addInstanced(this.bikeRackGeo, this.bikeRackMat, bikeRackPlacements, false);
+    const detRand = (x: number, z: number, salt: number): number => {
+      const h = Math.sin(x * 12.9898 + z * 78.233 + salt * 37.719) * 43758.5453;
+      return h - Math.floor(h);
+    };
+
+    if (hydrantPlacements.length > 0) {
+      addInstanced(this.hydrantBodyGeo, this.hydrantBodyMat, hydrantPlacements, false, false, (i, p, c) => {
+        const t = detRand(p.x, p.z, i + 1);
+        c.setRGB(0.90 + t * 0.16, 0.84 + t * 0.16, 0.82 + t * 0.14);
+      });
+      addInstanced(this.hydrantCapGeo, this.hydrantCapMat, hydrantPlacements, false, false, (_i, p, c) => {
+        c.setHex(p.capColor ?? 0xe4e8ec);
+      });
+    }
+    addInstanced(this.benchGeo, this.benchMat, benchPlacements, false, false, (i, p, c) => {
+      const t = detRand(p.x, p.z, i + 2);
+      // Sun-bleached vs oiled cedar tone variation
+      c.setRGB(0.86 + t * 0.20, 0.84 + t * 0.18, 0.78 + t * 0.18);
+    });
+    addInstanced(this.binGeo, this.binMat, binPlacements, false, false, (i, p, c) => {
+      const t = detRand(p.x, p.z, i + 3);
+      const lum = 0.86 + t * 0.17;
+      c.setRGB(lum * 0.99, lum, lum * (1.01 - t * 0.03));
+    });
+    addInstanced(this.bikeRackGeo, this.bikeRackMat, bikeRackPlacements, false, false, (i, p, c) => {
+      const t = detRand(p.x, p.z, i + 4);
+      const lum = 0.84 + t * 0.22;
+      c.setRGB(lum, lum * 0.99, lum * 1.02);
+    });
 
     if (cobraLampPlacements.length > 0) {
-      addInstanced(this.cobraLampGeo, this.cobraLampMat, cobraLampPlacements, false);
+      addInstanced(this.cobraLampGeo, this.cobraLampMat, cobraLampPlacements, false, false, (i, p, c) => {
+        const t = detRand(p.x, p.z, i + 5);
+        const lum = 0.88 + t * 0.16;
+        c.setRGB(lum, lum * 1.0, lum * 1.02);
+      });
       addInstanced(this.cobraGlowGeo, this.cobraGlowMat, cobraLampPlacements, false, true);
     }
 
     if (acornLampPlacements.length > 0) {
-      addInstanced(this.acornLampGeo, this.acornLampMat, acornLampPlacements, false);
+      addInstanced(this.acornLampGeo, this.acornLampMat, acornLampPlacements, false, false, (i, p, c) => {
+        const t = detRand(p.x, p.z, i + 6);
+        c.setRGB(0.86 + t * 0.18, 0.88 + t * 0.16, 0.86 + t * 0.14);
+      });
       addInstanced(this.acornGlowGeo, this.acornGlowMat, acornLampPlacements, false, true);
     }
+
+    addInstanced(this.payStationGeo, this.payStationMat, payStationPlacements, false, false, (i, p, c) => {
+      const t = detRand(p.x, p.z, i + 7);
+      const lum = 0.90 + t * 0.14;
+      c.setRGB(lum, lum, lum * 1.02);
+    });
+    addInstanced(this.bollardGeo, this.bollardMat, bollardPlacements, false, false, (i, p, c) => {
+      const t = detRand(p.x, p.z, i + 8);
+      c.setRGB(0.84 + t * 0.20, 0.82 + t * 0.18, 0.80 + t * 0.16);
+    });
+    addInstanced(this.planterGeo, this.planterMat, planterPlacements, false, false, (i, p, c) => {
+      const t = detRand(p.x, p.z, i + 9);
+      c.setRGB(0.86 + t * 0.20, 0.88 + t * 0.18, 0.82 + t * 0.16);
+    });
 
     if (shelterPlacements.length > 0) {
       addInstanced(this.shelterFrameGeo, this.shelterFrameMat, shelterPlacements, true);
@@ -2322,8 +2806,10 @@ export class StreetFurnitureManager {
     this.arretGeo.dispose();
     this.arretTex?.dispose();
     this.arretMat.dispose();
-    this.hydrantGeo.dispose();
-    this.hydrantMat.dispose();
+    this.hydrantBodyGeo.dispose();
+    this.hydrantBodyMat.dispose();
+    this.hydrantCapGeo.dispose();
+    this.hydrantCapMat.dispose();
     this.benchGeo.dispose();
     this.benchMat.dispose();
     this.binGeo.dispose();
@@ -2338,6 +2824,12 @@ export class StreetFurnitureManager {
     this.acornLampMat.dispose();
     this.acornGlowGeo.dispose();
     this.acornGlowMat.dispose();
+    this.payStationGeo.dispose();
+    this.payStationMat.dispose();
+    this.bollardGeo.dispose();
+    this.bollardMat.dispose();
+    this.planterGeo.dispose();
+    this.planterMat.dispose();
     this.shelterFrameGeo.dispose();
     this.shelterFrameMat.dispose();
     this.shelterGlassGeo.dispose();

@@ -43,6 +43,95 @@ export interface RoadMaterialSet {
 }
 
 // ============================================================================
+// Shared Planar Reflection Uniforms & Material Registry (zero chunkBuilder edit)
+// ============================================================================
+
+const PLANAR_FALLBACK_TEX = (() => {
+  const data = new Uint8Array([0, 0, 0, 255]);
+  const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+const SHARED_PLANAR_UNIFORMS = {
+  uPlanarTex: { value: PLANAR_FALLBACK_TEX as THREE.Texture },
+  uPlanarStrength: { value: 0.0 },
+  uPlanarViewport: { value: new THREE.Vector2(1, 1) },
+  uPlanarTime: { value: 0.0 },
+};
+
+const ACTIVE_PLANAR_EXCLUDE_MATERIALS = new Set<THREE.Material>();
+
+/**
+ * Updates shared screen-space planar reflection uniforms across every active chunk's
+ * road, REV bikeway, Lachine Canal path, and sidewalk material with zero shader recompiles.
+ */
+export function setRoadPlanarReflection(
+  tex: THREE.Texture | null,
+  strength: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  timeSec = 0,
+): void {
+  SHARED_PLANAR_UNIFORMS.uPlanarTex.value = tex ?? PLANAR_FALLBACK_TEX;
+  SHARED_PLANAR_UNIFORMS.uPlanarStrength.value = Math.max(0, Math.min(1, strength));
+  SHARED_PLANAR_UNIFORMS.uPlanarViewport.value.set(
+    Math.max(1, viewportWidth),
+    Math.max(1, viewportHeight),
+  );
+  SHARED_PLANAR_UNIFORMS.uPlanarTime.value = timeSec;
+}
+
+export function getRoadPlanarStrength(): number {
+  return SHARED_PLANAR_UNIFORMS.uPlanarStrength.value;
+}
+
+/** Active road/sidewalk/crosswalk materials to hide during the planar reflection pass. */
+export function getActiveRoadPlanarMaterials(): ReadonlySet<THREE.Material> {
+  return ACTIVE_PLANAR_EXCLUDE_MATERIALS;
+}
+
+function buildPlanarReflectionGlsl(
+  worldPosVar: string,
+  roughVar: string,
+  norXZVar: string,
+  surfScale: number,
+  topFaceOnly = false,
+): string {
+  const guard = topFaceOnly
+    ? 'if (vSwNormW.y > 0.5 && uPlanarStrength > 0.015)'
+    : 'if (uPlanarStrength > 0.015)';
+  return `
+{
+  ${guard} {
+    vec2 pW = ${worldPosVar}.xz;
+    vec3 pV = normalize(vViewPosition);
+    vec3 pN = normalize(normal);
+    float pNdv = clamp(dot(pN, pV), 0.0, 1.0);
+    // Dielectric asphalt/water Fresnel Schlick curve (F0 = 0.04)
+    float pFresnel = 0.04 + 0.96 * pow(1.0 - pNdv, 4.0);
+    float pNoise = rdVNoise(pW * 0.11) * 0.52 + rdVNoise(pW * 0.34 + 5.2) * 0.34;
+    float pPuddle = smoothstep(0.46, 0.58, pNoise);
+    float pRipple = sin(pW.x * 9.5 + uPlanarTime * 4.2 + pNoise * 6.0) * 0.0022 * uRainWet;
+    vec2 pDistort = (${norXZVar} * 0.018 + vec2(pRipple, -pRipple * 0.7)) * mix(0.65, 0.25, pPuddle);
+    vec2 pUv = clamp(
+      vec2(gl_FragCoord.x / max(uPlanarViewport.x, 1.0), 1.0 - gl_FragCoord.y / max(uPlanarViewport.y, 1.0)) + pDistort,
+      vec2(0.002),
+      vec2(0.998)
+    );
+    vec3 pRefl = min(texture2D(uPlanarTex, pUv).rgb, vec3(2.2));
+    float pRoughMax = mix(0.92, 0.72, uRainWet);
+    float pRoughAtten = 1.0 - smoothstep(0.06, pRoughMax, ${roughVar});
+    float pWetBoost = mix(mix(0.42, 0.88, pPuddle), 1.0, uRainWet);
+    float pMix = clamp(uPlanarStrength * pFresnel * pRoughAtten * pWetBoost * ${surfScale.toFixed(2)}, 0.0, 0.68);
+    outgoingLight = mix(outgoingLight, pRefl * 0.92, pMix) + pRefl * (pMix * 0.14);
+  }
+}
+#include <opaque_fragment>`;
+}
+
+// ============================================================================
 // Sin-free World-Space GLSL Noise & Dual-Angle Anti-Tiling (WebGL2 / Metal safe)
 // ============================================================================
 
@@ -696,7 +785,7 @@ export function createRoadMaterialSet(): RoadMaterialSet {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
-  roadMat.customProgramCacheKey = () => 'mtl-road-asphalt-v4';
+  roadMat.customProgramCacheKey = () => 'mtl-road-asphalt-v5';
   roadMat.onBeforeCompile = (shader) => {
     shader.uniforms.uDiffMap = asphaltUniforms.diff;
     shader.uniforms.uNorMap = asphaltUniforms.nor;
@@ -705,6 +794,10 @@ export function createRoadMaterialSet(): RoadMaterialSet {
     shader.uniforms.uSnowMix = sharedMoodUniforms.uSnowMix;
     shader.uniforms.uNightMix = sharedMoodUniforms.uNightMix;
     shader.uniforms.uGoldenMix = sharedMoodUniforms.uGoldenMix;
+    shader.uniforms.uPlanarTex = SHARED_PLANAR_UNIFORMS.uPlanarTex;
+    shader.uniforms.uPlanarStrength = SHARED_PLANAR_UNIFORMS.uPlanarStrength;
+    shader.uniforms.uPlanarViewport = SHARED_PLANAR_UNIFORMS.uPlanarViewport;
+    shader.uniforms.uPlanarTime = SHARED_PLANAR_UNIFORMS.uPlanarTime;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -727,6 +820,10 @@ uniform float uRainWet;
 uniform float uSnowMix;
 uniform float uNightMix;
 uniform float uGoldenMix;
+uniform sampler2D uPlanarTex;
+uniform float uPlanarStrength;
+uniform vec2 uPlanarViewport;
+uniform float uPlanarTime;
 varying vec3 vRoadW;
 varying vec2 vRoadUv;
 ${ROAD_GLSL_COMMON}
@@ -858,6 +955,10 @@ vec2 rdG_NorXZ = vec2(0.0);`,
   vec3 rdPerturbV = (viewMatrix * vec4(rdG_NorXZ.x, 0.0, rdG_NorXZ.y, 0.0)).xyz;
   normal = normalize(normal + rdPerturbV);
 }`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        buildPlanarReflectionGlsl('vRoadW', 'rdG_Rough', 'rdG_NorXZ', 1.0),
       );
   };
 
@@ -874,7 +975,7 @@ vec2 rdG_NorXZ = vec2(0.0);`,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  revBikeMat.customProgramCacheKey = () => 'mtl-rev-bikelane-v4';
+  revBikeMat.customProgramCacheKey = () => 'mtl-rev-bikelane-v5';
   revBikeMat.onBeforeCompile = (shader) => {
     shader.uniforms.uDiffMap = asphaltUniforms.diff;
     shader.uniforms.uNorMap = asphaltUniforms.nor;
@@ -883,6 +984,10 @@ vec2 rdG_NorXZ = vec2(0.0);`,
     shader.uniforms.uSnowMix = sharedMoodUniforms.uSnowMix;
     shader.uniforms.uNightMix = sharedMoodUniforms.uNightMix;
     shader.uniforms.uGoldenMix = sharedMoodUniforms.uGoldenMix;
+    shader.uniforms.uPlanarTex = SHARED_PLANAR_UNIFORMS.uPlanarTex;
+    shader.uniforms.uPlanarStrength = SHARED_PLANAR_UNIFORMS.uPlanarStrength;
+    shader.uniforms.uPlanarViewport = SHARED_PLANAR_UNIFORMS.uPlanarViewport;
+    shader.uniforms.uPlanarTime = SHARED_PLANAR_UNIFORMS.uPlanarTime;
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vRevW;\nvarying vec2 vRevUv;')
@@ -902,6 +1007,10 @@ uniform float uRainWet;
 uniform float uSnowMix;
 uniform float uNightMix;
 uniform float uGoldenMix;
+uniform sampler2D uPlanarTex;
+uniform float uPlanarStrength;
+uniform vec2 uPlanarViewport;
+uniform float uPlanarTime;
 varying vec3 vRevW;
 varying vec2 vRevUv;
 ${ROAD_GLSL_COMMON}
@@ -993,6 +1102,10 @@ vec2 revG_NorXZ = vec2(0.0);`,
   vec3 revPerturbV = (viewMatrix * vec4(revG_NorXZ.x, 0.0, revG_NorXZ.y, 0.0)).xyz;
   normal = normalize(normal + revPerturbV);
 }`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        buildPlanarReflectionGlsl('vRevW', 'revG_Rough', 'revG_NorXZ', 0.78),
       );
   };
 
@@ -1009,7 +1122,7 @@ vec2 revG_NorXZ = vec2(0.0);`,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  canalPathMat.customProgramCacheKey = () => 'mtl-canal-path-v4';
+  canalPathMat.customProgramCacheKey = () => 'mtl-canal-path-v5';
   canalPathMat.onBeforeCompile = (shader) => {
     shader.uniforms.uDiffMap = asphaltUniforms.diff;
     shader.uniforms.uNorMap = asphaltUniforms.nor;
@@ -1018,6 +1131,10 @@ vec2 revG_NorXZ = vec2(0.0);`,
     shader.uniforms.uSnowMix = sharedMoodUniforms.uSnowMix;
     shader.uniforms.uNightMix = sharedMoodUniforms.uNightMix;
     shader.uniforms.uGoldenMix = sharedMoodUniforms.uGoldenMix;
+    shader.uniforms.uPlanarTex = SHARED_PLANAR_UNIFORMS.uPlanarTex;
+    shader.uniforms.uPlanarStrength = SHARED_PLANAR_UNIFORMS.uPlanarStrength;
+    shader.uniforms.uPlanarViewport = SHARED_PLANAR_UNIFORMS.uPlanarViewport;
+    shader.uniforms.uPlanarTime = SHARED_PLANAR_UNIFORMS.uPlanarTime;
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vCanW;\nvarying vec2 vCanUv;')
@@ -1037,6 +1154,10 @@ uniform float uRainWet;
 uniform float uSnowMix;
 uniform float uNightMix;
 uniform float uGoldenMix;
+uniform sampler2D uPlanarTex;
+uniform float uPlanarStrength;
+uniform vec2 uPlanarViewport;
+uniform float uPlanarTime;
 varying vec3 vCanW;
 varying vec2 vCanUv;
 ${ROAD_GLSL_COMMON}
@@ -1122,6 +1243,10 @@ vec2 canG_NorXZ = vec2(0.0);`,
   vec3 canPerturbV = (viewMatrix * vec4(canG_NorXZ.x, 0.0, canG_NorXZ.y, 0.0)).xyz;
   normal = normalize(normal + canPerturbV);
 }`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        buildPlanarReflectionGlsl('vCanW', 'canG_Rough', 'canG_NorXZ', 0.85),
       );
   };
 
@@ -1140,7 +1265,7 @@ vec2 canG_NorXZ = vec2(0.0);`,
     polygonOffsetFactor: -0.5,
     polygonOffsetUnits: -0.5,
   });
-  sidewalkMat.customProgramCacheKey = () => 'mtl-sidewalk-concrete-v4';
+  sidewalkMat.customProgramCacheKey = () => 'mtl-sidewalk-concrete-v5';
   sidewalkMat.onBeforeCompile = (shader) => {
     shader.uniforms.uDiffMap = concreteUniforms.diff;
     shader.uniforms.uNorMap = concreteUniforms.nor;
@@ -1149,6 +1274,10 @@ vec2 canG_NorXZ = vec2(0.0);`,
     shader.uniforms.uSnowMix = sharedMoodUniforms.uSnowMix;
     shader.uniforms.uNightMix = sharedMoodUniforms.uNightMix;
     shader.uniforms.uGoldenMix = sharedMoodUniforms.uGoldenMix;
+    shader.uniforms.uPlanarTex = SHARED_PLANAR_UNIFORMS.uPlanarTex;
+    shader.uniforms.uPlanarStrength = SHARED_PLANAR_UNIFORMS.uPlanarStrength;
+    shader.uniforms.uPlanarViewport = SHARED_PLANAR_UNIFORMS.uPlanarViewport;
+    shader.uniforms.uPlanarTime = SHARED_PLANAR_UNIFORMS.uPlanarTime;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -1171,6 +1300,10 @@ uniform float uRainWet;
 uniform float uSnowMix;
 uniform float uNightMix;
 uniform float uGoldenMix;
+uniform sampler2D uPlanarTex;
+uniform float uPlanarStrength;
+uniform vec2 uPlanarViewport;
+uniform float uPlanarTime;
 varying vec3 vSwW;
 varying vec2 vSwUv;
 varying vec3 vSwNormW;
@@ -1334,6 +1467,10 @@ if (vSwNormW.y > 0.5) {
   vec3 swPerturbV = (viewMatrix * vec4(swG_NorXZ.x, 0.0, swG_NorXZ.y, 0.0)).xyz;
   normal = normalize(normal + swPerturbV);
 }`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        buildPlanarReflectionGlsl('vSwW', 'swG_Rough', 'swG_NorXZ', 0.42, true),
       );
   };
 
@@ -1531,9 +1668,20 @@ vec2 cwG_NorXZ = vec2(0.0);`,
     }
   };
 
+  ACTIVE_PLANAR_EXCLUDE_MATERIALS.add(roadMat);
+  ACTIVE_PLANAR_EXCLUDE_MATERIALS.add(revBikeMat);
+  ACTIVE_PLANAR_EXCLUDE_MATERIALS.add(canalPathMat);
+  ACTIVE_PLANAR_EXCLUDE_MATERIALS.add(sidewalkMat);
+  ACTIVE_PLANAR_EXCLUDE_MATERIALS.add(crosswalkMat);
+
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    ACTIVE_PLANAR_EXCLUDE_MATERIALS.delete(roadMat);
+    ACTIVE_PLANAR_EXCLUDE_MATERIALS.delete(revBikeMat);
+    ACTIVE_PLANAR_EXCLUDE_MATERIALS.delete(canalPathMat);
+    ACTIVE_PLANAR_EXCLUDE_MATERIALS.delete(sidewalkMat);
+    ACTIVE_PLANAR_EXCLUDE_MATERIALS.delete(crosswalkMat);
     for (const t of textures) t.dispose();
     textures.length = 0;
     roadMat.dispose();

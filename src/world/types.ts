@@ -476,6 +476,8 @@ export interface RideHudSnapshot {
   loadedChunks: number;
   nearbyBixi: LiveBixiDock | null;
   nearbyMetro: MetroEntrance | null;
+  nearObservatory?: boolean;
+  observatoryViewActive?: boolean;
   speechBubble: FrenchBubble | null;
   driftPhaseEn: string;
   driftPhaseFr: string;

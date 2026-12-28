@@ -40,6 +40,7 @@ import { TrafficSignalManager, type SignalQuery } from './traffic/TrafficSignals
 import { MontrealSoulManager, type FrenchBubble } from './montrealSoul';
 import { NpcBixiManager } from './npcBixiCyclists';
 import { MontrealLandmarks } from './landmarks';
+import { MontrealLandmarks30 } from './landmarksCatalog30';
 import { MontrealHeroDistricts } from './heroDistricts';
 import { MontrealOldPort, sampleOldPortSurfaceY } from './oldPort';
 import { MontrealShopsManager } from './montrealShops';
@@ -61,6 +62,10 @@ import {
 } from './collision';
 import { inferNeighborhood, isOldMontrealCobbles } from './neighborhoods';
 import { AtmosphereSystem } from './engine/AtmosphereSystem';
+import { PlanarReflectionSystem } from './engine/PlanarReflectionSystem';
+import { VolumetricLightSystem } from './engine/VolumetricLightSystem';
+import type { ColorGradingPassHandle } from './engine/ColorGradingPass';
+import { getActiveRoadPlanarMaterials, setRoadPlanarReflection } from './roadMaterials';
 import { CameraRig, computeBaseFov, PANORAMIC_CAMERA_FAR } from './engine/CameraRig';
 import {
   RidePhysics,
@@ -192,7 +197,11 @@ export class MontrealWorldEngine {
   private bloomPass: UnrealBloomPass | null = null;
   private smaaPass: SMAAPass | null = null;
   private outputPass: OutputPass | null = null;
+  private colorGradingPass: ColorGradingPassHandle | null = null;
   private postProcessingActive = false;
+  private readonly planarReflections = new PlanarReflectionSystem();
+  private readonly volumetricLights = new VolumetricLightSystem();
+  private readonly planarAlwaysHide: THREE.Object3D[] = [];
 
   private readonly reducedMotionQuery: MediaQueryList | null;
   private motionPolicy: MotionPolicy;
@@ -212,6 +221,7 @@ export class MontrealWorldEngine {
   private readonly soul: MontrealSoulManager;
   private readonly npcBixis: NpcBixiManager;
   private readonly landmarks: MontrealLandmarks;
+  private readonly landmarks30: MontrealLandmarks30;
   private readonly heroDistricts: MontrealHeroDistricts;
   private readonly oldPort: MontrealOldPort;
   private readonly shops: MontrealShopsManager;
@@ -232,6 +242,15 @@ export class MontrealWorldEngine {
   private lastHeroSeason: WorldSeason | null = null;
   private lastWallLocked = false;
   private hopSfxPlayedForPendingHop = false;
+  private extraColliderProviders: Array<() => readonly BuildingCollider[]> = [];
+  private observatoryViewActive = false;
+  private observatoryReturnPose: {
+    x: number;
+    z: number;
+    headingDeg: number;
+    viewMode: BikeViewMode;
+    isCruising: boolean;
+  } | null = null;
 
   private readonly keys = new Set<string>();
   private touchState: TouchInputState = { steer: 0, pedal: false, brake: false };
@@ -333,6 +352,7 @@ export class MontrealWorldEngine {
     this.waterMesh = terrainMeshes.waterMesh;
     this.waterMat = terrainMeshes.waterMat;
     this.updateWaterTime = terrainMeshes.updateWaterTime;
+    this.planarAlwaysHide.push(this.groundMesh, this.waterMesh, this.volumetricLights.group);
     this.scene.add(this.groundMesh, this.waterMesh);
 
     this.materials = createArchitecturalMaterials();
@@ -403,6 +423,8 @@ export class MontrealWorldEngine {
       isLowQuality: !this.activeQualityBudget.shadowsEnabled,
     });
     this.landmarks = new MontrealLandmarks(this.terrain);
+    this.landmarks30 = new MontrealLandmarks30((x, z) => this.terrain.getHeight(x, z));
+    this.registerColliderProvider(() => this.landmarks30.getColliders());
     this.heroDistricts = new MontrealHeroDistricts((x, z) => this.terrain.getHeight(x, z));
     this.oldPort = new MontrealOldPort((x, z) => this.terrain.getHeight(x, z));
     this.shops = new MontrealShopsManager((x, z) => this.terrain.getHeight(x, z));
@@ -466,12 +488,14 @@ export class MontrealWorldEngine {
       this.soul.root,
       this.npcBixis.root,
       this.landmarks.root,
+      this.landmarks30.group,
       this.heroDistricts.group,
       this.oldPort.group,
       this.shops.group,
       this.birds.group,
       this.picker.group,
       this.streetFurniture.root,
+      this.volumetricLights.group,
       this.bikeRig.root,
     );
 
@@ -543,6 +567,17 @@ export class MontrealWorldEngine {
             autoRideActive: this.roadNav.isActive || this.roadNav.isTourActive,
             skylineLoaded: this.skylineBackdrop.isLoaded,
             skylineDrawCalls: this.skylineBackdrop.drawCallCount,
+            visualStack: {
+              planarReflectionsActive: this.planarReflections.isEnabled,
+              planarDrawActive: this.planarReflections.didRenderLastFrame,
+              volumetricBeamsVisible: this.volumetricLights.getVisibleBeamCount(),
+              colorGradingActive: Boolean(
+                this.colorGradingPass && this.colorGradingPass.enabled && this.postProcessingActive,
+              ),
+              bloomStrength: Math.round((this.bloomPass ? this.bloomPass.strength : 0) * 1000) / 1000,
+              bloomThreshold: Math.round((this.bloomPass ? this.bloomPass.threshold : 0) * 1000) / 1000,
+              mood: this.atmosphere.effectiveMood,
+            },
           };
         },
         teleport: (spotId: string) => {
@@ -565,6 +600,8 @@ export class MontrealWorldEngine {
         rideToPlace: (x: number, z: number, label: string) => this.rideToPlace(x, z, label),
         startAutoTour: () => this.startAutoTour(),
         stopRoadNavigation: () => this.stopRoadNavigation(),
+        enterObservatoryDowntownView: () => this.enterObservatoryDowntownView(),
+        exitObservatoryDowntownView: () => this.exitObservatoryDowntownView(),
       };
     }
 
@@ -579,10 +616,90 @@ export class MontrealWorldEngine {
   jumpToSpot(spot: NeighborhoodSpot, gentleSwoop = true): void {
     if (this.disposed) return;
     this.audio.unlock();
+    this.observatoryViewActive = false;
+    this.observatoryReturnPose = null;
     this.stopRoadNavigation();
     this.physics.setCruising(false);
     this.teleportEpoch++;
     void this.performJumpToSpot(spot, gentleSwoop);
+  }
+
+  /** Optional plug-in hook for additional landmark collider providers (e.g. MontrealLandmarks30). */
+  registerColliderProvider(provider: () => readonly BuildingCollider[]): () => void {
+    this.extraColliderProviders.push(provider);
+    return () => {
+      const idx = this.extraColliderProviders.indexOf(provider);
+      if (idx >= 0) this.extraColliderProviders.splice(idx, 1);
+    };
+  }
+
+  /**
+   * Enter the contextual Mount Royal Observatory "Downtown View" mode at the prime
+   * front rail of Belvédère Kondiaronk facing Place Ville Marie & Downtown Montreal.
+   */
+  enterObservatoryDowntownView(): void {
+    if (this.disposed) return;
+    this.audio.unlock();
+    this.stopRoadNavigation();
+    if (!this.observatoryViewActive) {
+      const st = this.physics.getState();
+      this.observatoryReturnPose = {
+        x: st.x,
+        z: st.z,
+        headingDeg: (st.headingRad * 180) / Math.PI,
+        viewMode: this.cameraRig.getMode(),
+        isCruising: st.isCruising,
+      };
+    }
+    this.observatoryViewActive = true;
+    this.physics.setCruising(false);
+    this.cameraRig.setMode('stroll');
+    this.strollManualActive = false;
+    this.teleportEpoch++;
+    void this.performJumpToSpot(
+      {
+        id: 'kondiaronk-downtown-view',
+        nameEn: 'Belvédère Kondiaronk · Downtown View',
+        nameFr: 'Belvédère Kondiaronk · Vue centre-ville',
+        shortEn: 'Downtown View',
+        shortFr: 'Vue centre-ville',
+        // Parked cleanly inside open balustrade bay between pier #6 (center lamp) and pier #7 (lx=+4.0, lz=+27.0)
+        x: -1432.8,
+        z: 196.8,
+        headingDeg: 102,
+      },
+      true,
+    );
+  }
+
+  /** Exit Mount Royal Observatory "Downtown View" mode and restore the rider's bike view. */
+  exitObservatoryDowntownView(): void {
+    if (this.disposed || !this.observatoryViewActive) return;
+    const saved = this.observatoryReturnPose;
+    this.observatoryViewActive = false;
+    this.observatoryReturnPose = null;
+    this.strollManualActive = false;
+    if (saved) {
+      this.cameraRig.setMode(saved.viewMode === 'stroll' ? 'chase' : saved.viewMode);
+      this.teleportEpoch++;
+      void this.performJumpToSpot(
+        {
+          id: 'observatory-return',
+          nameEn: 'Mount Royal',
+          nameFr: 'Mont-Royal',
+          shortEn: 'Mount Royal',
+          shortFr: 'Mont-Royal',
+          x: saved.x,
+          z: saved.z,
+          headingDeg: saved.headingDeg,
+        },
+        false,
+      );
+      if (saved.isCruising) this.physics.setCruising(true);
+    } else {
+      this.cameraRig.setMode('chase');
+    }
+    this.emitHudSnapshot();
   }
 
   /**
@@ -593,6 +710,8 @@ export class MontrealWorldEngine {
   rideToPlace(x: number, z: number, label: string): void {
     if (this.disposed) return;
     this.audio.unlock();
+    this.observatoryViewActive = false;
+    this.observatoryReturnPose = null;
     this.clearSelectedPlace();
     this.tourDwellSec = 0;
     const myEpoch = ++this.navEpoch;
@@ -615,6 +734,8 @@ export class MontrealWorldEngine {
   startAutoTour(): void {
     if (this.disposed) return;
     this.audio.unlock();
+    this.observatoryViewActive = false;
+    this.observatoryReturnPose = null;
     this.clearSelectedPlace();
     this.tourDwellSec = 0;
     const myEpoch = ++this.navEpoch;
@@ -759,6 +880,8 @@ export class MontrealWorldEngine {
   teleportToXZ(x: number, z: number, headingDeg?: number): void {
     if (this.disposed) return;
     this.audio.unlock();
+    this.observatoryViewActive = false;
+    this.observatoryReturnPose = null;
     this.stopRoadNavigation();
     this.physics.setCruising(false);
     this.churchChimeTracker.onTeleport(performance.now());
@@ -978,6 +1101,9 @@ export class MontrealWorldEngine {
     );
     if (hasTouchAction) {
       this.audio.unlock();
+      if (this.observatoryViewActive) {
+        this.exitObservatoryDowntownView();
+      }
       if (this.roadNav.isActive || this.roadNav.isTourActive) {
         this.stopRoadNavigation();
       }
@@ -1017,6 +1143,13 @@ export class MontrealWorldEngine {
             ? 1.02
             : 1.04;
     this.landmarks.setSnowFactor(this.atmosphere.snowFactor);
+    if (this.bloomPass) {
+      const bloomCfg = this.atmosphere.getBloomSettings();
+      this.bloomPass.threshold = bloomCfg.threshold;
+      this.bloomPass.strength = bloomCfg.strength;
+      this.bloomPass.radius = bloomCfg.radius;
+    }
+    this.colorGradingPass?.updateMood(this.atmosphere.effectiveMood, 0, performance.now() * 0.001, false);
     this.syncHeroDistrictsSeason(this.atmosphere.season);
     this.shadowForceDirty = true;
   }
@@ -1083,7 +1216,19 @@ export class MontrealWorldEngine {
 
   setViewMode(mode: BikeViewMode): BikeViewMode {
     this.audio.unlock();
-    this.cameraRig.setMode(mode);
+    const validMode: BikeViewMode =
+      mode === 'handlebars' ||
+      mode === 'chase' ||
+      mode === 'orbit' ||
+      mode === 'drone' ||
+      mode === 'stroll'
+        ? mode
+        : 'chase';
+    if (validMode !== 'stroll' && this.observatoryViewActive) {
+      this.observatoryViewActive = false;
+      this.observatoryReturnPose = null;
+    }
+    this.cameraRig.setMode(validMode);
     this.keys.delete(' ');
     this.strollManualActive = false;
     this.syncPhysicsTouchInput();
@@ -1339,12 +1484,16 @@ export class MontrealWorldEngine {
     this.soul.dispose();
     this.npcBixis.dispose();
     this.landmarks.dispose();
+    this.landmarks30.dispose();
     this.heroDistricts.dispose();
     this.oldPort.dispose();
     this.shops.dispose();
     this.birds.dispose();
     this.picker.dispose();
     this.streetFurniture.dispose();
+    this.volumetricLights.dispose();
+    this.planarReflections.dispose();
+    setRoadPlanarReflection(null, 0, 1, 1, 0);
     this.bikeRig.dispose();
 
     this.scene.remove(
@@ -1361,12 +1510,14 @@ export class MontrealWorldEngine {
       this.soul.root,
       this.npcBixis.root,
       this.landmarks.root,
+      this.landmarks30.group,
       this.heroDistricts.group,
       this.oldPort.group,
       this.shops.group,
       this.birds.group,
       this.picker.group,
       this.streetFurniture.root,
+      this.volumetricLights.group,
       this.bikeRig.root,
     );
 
@@ -1400,14 +1551,23 @@ export class MontrealWorldEngine {
     const k = this.kondiaronkDeck;
     const dx = x - k.lookX;
     const dz = z - k.lookZ;
-    // Fast AABB reject around the 82 m esplanade + 32 m semicircular overlook
-    if (dx * dx + dz * dz > 92 * 92) return null;
+    // Fast AABB reject around the 82 m esplanade, 32 m semicircular overlook & NW access ramp
+    if (dx * dx + dz * dz > 102 * 102) return null;
     const lx = dx * k.cosYaw - dz * k.sinYaw;
     const lz = dx * k.sinYaw + dz * k.cosYaw;
     const onSemicircle = lz >= 0 && lx * lx + lz * lz <= 32.3 * 32.3;
     const onEsplanade = lz <= 0 && lz >= -82.0 && Math.abs(lx) <= 27.3;
     const onFlare = lz <= 0 && lz >= -7.2 && Math.abs(lx) <= 32.5;
-    return onSemicircle || onEsplanade || onFlare ? k.surfaceY : null;
+    if (onSemicircle || onEsplanade || onFlare) return k.surfaceY;
+
+    // Gentle northwest access ramp (18m wide corridor off the esplanade edge sloping to Chemin Olmsted)
+    if (lx > 27.3 && lx <= 47.3 && lz >= -44.0 && lz <= -24.0) {
+      const t = (lx - 27.3) / 20.0;
+      const s = t * t * (3 - 2 * t);
+      const rawY = this.terrain.getHeight(x, z);
+      return k.surfaceY + (rawY - k.surfaceY) * s;
+    }
+    return null;
   }
 
   private sampleRiderGroundY(x: number, z: number): number {
@@ -1438,7 +1598,19 @@ export class MontrealWorldEngine {
     margin = 24,
   ): readonly BuildingCollider[] {
     const chunkCols = this.chunkStore.getNearbyBuildingColliders(x, z, margin);
-    const heroCols = this.heroDistricts.getColliders();
+    const oldPortCols = (
+      this.oldPort as { getColliders?: () => readonly BuildingCollider[] }
+    ).getColliders?.();
+    const landmarkCols = (
+      this.landmarks as { getColliders?: () => readonly BuildingCollider[] }
+    ).getColliders?.();
+    const colliderLists: Array<readonly BuildingCollider[]> = [this.heroDistricts.getColliders()];
+    if (oldPortCols) colliderLists.push(oldPortCols);
+    if (landmarkCols) colliderLists.push(landmarkCols);
+    for (let i = 0; i < this.extraColliderProviders.length; i++) {
+      colliderLists.push(this.extraColliderProviders[i]());
+    }
+
     const b = LACHINE_CANAL_COLLIDERS_BOUNDS;
     const canalMargin = Math.max(40, margin);
     const nearCanal =
@@ -1447,16 +1619,19 @@ export class MontrealWorldEngine {
       z >= b.minZ - canalMargin &&
       z <= b.maxZ + canalMargin;
     let out: BuildingCollider[] | null = null;
-    for (let i = 0; i < heroCols.length; i++) {
-      const c = heroCols[i];
-      if (
-        x + margin >= c.minX &&
-        x - margin <= c.maxX &&
-        z + margin >= c.minZ &&
-        z - margin <= c.maxZ
-      ) {
-        if (!out) out = [...chunkCols];
-        out.push(c);
+    for (let l = 0; l < colliderLists.length; l++) {
+      const list = colliderLists[l];
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (
+          x + margin >= c.minX &&
+          x - margin <= c.maxX &&
+          z + margin >= c.minZ &&
+          z - margin <= c.maxZ
+        ) {
+          if (!out) out = [...chunkCols];
+          out.push(c);
+        }
       }
     }
     if (nearCanal) {
@@ -1493,12 +1668,14 @@ export class MontrealWorldEngine {
         { UnrealBloomPass },
         { SMAAPass },
         { OutputPass },
+        { createColorGradingPass },
         n8aoMod,
       ] = await Promise.all([
         import('three/examples/jsm/postprocessing/EffectComposer.js'),
         import('three/examples/jsm/postprocessing/UnrealBloomPass.js'),
         import('three/examples/jsm/postprocessing/SMAAPass.js'),
         import('three/examples/jsm/postprocessing/OutputPass.js'),
+        import('./engine/ColorGradingPass'),
         // @ts-expect-error n8ao ships ESM without bundled TypeScript declarations
         import('n8ao'),
       ]);
@@ -1546,11 +1723,17 @@ export class MontrealWorldEngine {
       const output = new OutputPass();
       composer.addPass(output);
 
+      // Cinematic finishing pass placed strictly AFTER OutputPass (zero double tone-mapping!)
+      const colorGrading = createColorGradingPass();
+      colorGrading.updateMood(this.atmosphere.effectiveMood, 0, performance.now() * 0.001, true);
+      composer.addPass(colorGrading.pass);
+
       this.composer = composer;
       this.n8aoPass = n8ao;
       this.bloomPass = bloom;
       this.smaaPass = smaa;
       this.outputPass = output;
+      this.colorGradingPass = colorGrading;
       this.applyQualityBudget(this.activeQualityBudget);
     } catch {
       this.disposePostProcessing();
@@ -1573,6 +1756,7 @@ export class MontrealWorldEngine {
     (this.heroDistricts as VisibilityCullable).updateVisibility?.(focusX, focusZ);
     (this.oldPort as VisibilityCullable).updateVisibility?.(focusX, focusZ);
     (this.landmarks as VisibilityCullable).updateVisibility?.(focusX, focusZ);
+    this.landmarks30.updateVisibility(focusX, focusZ);
     (this.cityProps as VisibilityCullable).updateVisibility?.(focusX, focusZ);
   }
 
@@ -1614,6 +1798,8 @@ export class MontrealWorldEngine {
     this.smaaPass = null;
     this.outputPass?.dispose();
     this.outputPass = null;
+    this.colorGradingPass?.dispose();
+    this.colorGradingPass = null;
     this.composer?.dispose();
     this.composer = null;
   }
@@ -1637,6 +1823,12 @@ export class MontrealWorldEngine {
     if (this.n8aoPass) this.n8aoPass.enabled = budget.aoEnabled;
     if (this.bloomPass) this.bloomPass.enabled = budget.bloomEnabled;
     if (this.smaaPass) this.smaaPass.enabled = budget.smaaEnabled;
+    if (this.colorGradingPass) this.colorGradingPass.enabled = this.postProcessingActive;
+    this.planarReflections.setEnabled(budget.planarReflectionsEnabled);
+    this.volumetricLights.setFullQuality(budget.volumetricFullEnabled);
+    if (!budget.planarReflectionsEnabled) {
+      setRoadPlanarReflection(null, 0, 1, 1, 0);
+    }
   }
 
   private syncBusStopsToTraffic(): void {
@@ -1794,6 +1986,11 @@ export class MontrealWorldEngine {
     if (k === 'r' || k === 'g' || k === 'e' || k === 'p' || k === 'm') return;
 
     if (RIDE_MOVE_KEYS.has(k)) {
+      if (this.observatoryViewActive) {
+        this.exitObservatoryDowntownView();
+        e.preventDefault();
+        return;
+      }
       if (this.roadNav.isActive || this.roadNav.isTourActive) {
         this.stopRoadNavigation();
       }
@@ -1940,6 +2137,9 @@ export class MontrealWorldEngine {
       }
     }
 
+    const nearObservatory =
+      Math.hypot(state.x - this.kondiaronkDeck.lookX, state.z - this.kondiaronkDeck.lookZ) <= 260;
+
     this.onHudUpdate({
       x: state.x,
       z: state.z,
@@ -1970,7 +2170,9 @@ export class MontrealWorldEngine {
       effectiveWeatherFr: this.atmosphere.effectiveWeatherFr,
       cameraAltitudeM: Math.round(this.cameraRig.getAltitudeM()),
       cameraTargetXZ: { x: focus.x, z: focus.z },
-    });
+      nearObservatory,
+      observatoryViewActive: this.observatoryViewActive,
+    } as RideHudSnapshot);
   }
 
   private readonly loop = () => {
@@ -2128,7 +2330,7 @@ export class MontrealWorldEngine {
     const riderGroundY = this.sampleRiderGroundY(postState.x, postState.z);
     const postGrade = this.sampleSurfaceGrade(postState.x, postState.z, postState.headingRad);
     const onCobbles = isOldMontrealCobbles(stepRes.x, stepRes.z) && stepRes.speedMs > 2.2;
-    this.bikeRig.setRiderVisible(mode !== 'handlebars');
+    this.bikeRig.setRiderVisible(mode === 'chase' || mode === 'orbit' || mode === 'drone');
     const freeFwd = (wPressed || this.touchState.pedal ? 1 : 0) - (sPressed || this.touchState.brake ? 1 : 0);
     const freeRight = (dPressed ? 1 : 0) - (aPressed ? 1 : 0) + this.touchState.steer;
 
@@ -2164,7 +2366,12 @@ export class MontrealWorldEngine {
       strollMove,
     });
 
-    this.bikeRig.root.visible = camPose.bikeVisible;
+    this.bikeRig.root.visible = this.observatoryViewActive ? false : camPose.bikeVisible;
+    if (this.observatoryViewActive) {
+      // Elevate eye cleanly above the 1.05m Kondiaronk balustrade for unobstructed downtown panorama
+      this.camera.position.y += 0.52;
+      this.camera.updateMatrixWorld();
+    }
     this.bikeRig.root.position.set(stepRes.x, riderGroundY + 0.14, stepRes.z);
     this.bikeRig.root.rotation.set(Math.atan(postGrade) * 0.85, -stepRes.headingRad, 0, 'YXZ');
     this.bikeRig.update({
@@ -2229,6 +2436,7 @@ export class MontrealWorldEngine {
     this.updateSubsystemVisibility(focusXZ.x, focusXZ.z, now);
     this.skylineBackdrop.update(atmo.twilight, this.atmosphere.sunDirection);
     this.landmarks.update(dt, atmo.twilight);
+    this.landmarks30.update(now * 0.001, atmo.twilight);
     this.heroDistricts.update(this.motionPolicy.reducedMotion ? 0 : dt, atmo.twilight);
     this.oldPort.update(this.motionPolicy.reducedMotion ? 0 : dt, atmo.twilight);
     this.birds.update(dt, postState.x, postState.z, this.motionPolicy.reducedMotion);
@@ -2242,6 +2450,25 @@ export class MontrealWorldEngine {
     if (!this.motionPolicy.reducedMotion) {
       this.updateWaterTime(now * 0.001);
     }
+
+    const effectiveMood = this.atmosphere.effectiveMood;
+    this.volumetricLights.update({
+      dt,
+      timeSec: now * 0.001,
+      mood: effectiveMood,
+      twilight: atmo.twilight,
+      riderX: postState.x,
+      riderY: riderGroundY,
+      riderZ: postState.z,
+      riderHeadingRad: postState.headingRad,
+      riderGrade: postGrade,
+      camera: this.camera,
+      sunDirection: this.atmosphere.sunDirection,
+      roads: this.chunkStore.getLoadedRoads(),
+      sampleHeight: this.sampleSurfaceBound,
+      reducedMotion: this.motionPolicy.reducedMotion,
+      fullQuality: this.activeQualityBudget.volumetricFullEnabled,
+    });
 
     // 5. Stream spatial chunks & refresh street life around camera focus
     const chunkRadius = this.cameraRig.getChunkRadius(this.isMobileDevice);
@@ -2410,6 +2637,35 @@ export class MontrealWorldEngine {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
+    this.renderer.info.autoReset = false;
+    this.renderer.info.reset();
+
+    if (this.activeQualityBudget.planarReflectionsEnabled) {
+      const planarStats = this.planarReflections.updateAndRender({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.camera,
+        riderX: postState.x,
+        riderZ: postState.z,
+        riderGroundY,
+        sampleHeight: this.sampleSurfaceBound,
+        mood: effectiveMood,
+        alwaysHide: this.planarAlwaysHide,
+        chunksRoot: this.chunkStore.root,
+        excludeMaterials: getActiveRoadPlanarMaterials(),
+        timeSec: now * 0.001,
+      });
+      setRoadPlanarReflection(
+        planarStats.didRender ? this.planarReflections.texture : null,
+        planarStats.didRender ? planarStats.strength : 0,
+        this.planarReflections.drawingWidth,
+        this.planarReflections.drawingHeight,
+        now * 0.001,
+      );
+    } else {
+      setRoadPlanarReflection(null, 0, 1, 1, 0);
+    }
+
     if (this.postProcessingActive && this.composer) {
       if (this.bloomPass) {
         const bloomCfg = this.atmosphere.getBloomSettings();
@@ -2417,13 +2673,14 @@ export class MontrealWorldEngine {
         this.bloomPass.strength = bloomCfg.strength;
         this.bloomPass.radius = bloomCfg.radius;
       }
-      this.renderer.info.autoReset = false;
-      this.renderer.info.reset();
+      if (this.colorGradingPass && this.colorGradingPass.enabled) {
+        this.colorGradingPass.updateMood(effectiveMood, dt, now * 0.001);
+      }
       this.composer.render(dt);
-      this.renderer.info.autoReset = true;
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+    this.renderer.info.autoReset = true;
 
     if (hasLandmarkFrameSink()) {
       const mode = this.cameraRig.getMode();

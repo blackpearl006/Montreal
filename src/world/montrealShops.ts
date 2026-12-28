@@ -1872,8 +1872,10 @@ export class MontrealShopsManager {
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly cellEntries: ShopCellEntry[] = [];
   private readonly lampMat: THREE.MeshStandardMaterial;
+  private readonly floorMat: THREE.MeshStandardMaterial;
   private readonly interiorWallMat: THREE.MeshStandardMaterial;
   private readonly glassMat: THREE.MeshPhysicalMaterial;
+  private readonly signAtlasMats: THREE.MeshStandardMaterial[];
 
   constructor(sampleGroundY: (x: number, z: number) => number) {
     this.group.name = 'montreal-look-inside-shops';
@@ -1882,14 +1884,15 @@ export class MontrealShopsManager {
     const floorTex = createCheckFloorTexture();
     if (floorTex) this.disposables.push(floorTex);
 
-    const floorMat = new THREE.MeshStandardMaterial({
+    this.floorMat = new THREE.MeshStandardMaterial({
       map: floorTex,
       color: 0xffffff,
       roughness: 0.42,
       metalness: 0.04,
       emissive: 0x3b2a17,
-      emissiveIntensity: 0.25,
+      emissiveIntensity: 0.16,
     });
+    const floorMat = this.floorMat;
     this.interiorWallMat = new THREE.MeshStandardMaterial({
       color: 0xf4e3c6,
       roughness: 0.85,
@@ -1948,18 +1951,19 @@ export class MontrealShopsManager {
     // Build compact shared French Loi 101 signage atlases (2 textures for all 173 shops!)
     const { textures: signAtlasTextures, mappingByKey: signMappingByKey } =
       buildShopSignAtlases(HERO_MONTREAL_SHOPS);
-    const signAtlasMats: THREE.MeshStandardMaterial[] = signAtlasTextures.map((tex) => {
+    this.signAtlasMats = signAtlasTextures.map((tex) => {
       this.disposables.push(tex);
       const mat = new THREE.MeshStandardMaterial({
         map: tex,
-        roughness: 0.5,
+        roughness: 0.46,
         emissive: 0xffe4b3,
         emissiveMap: tex,
-        emissiveIntensity: 0.16,
+        emissiveIntensity: 0.14,
       });
       this.disposables.push(mat);
       return mat;
     });
+    const signAtlasMats = this.signAtlasMats;
 
     this.disposables.push(
       floorMat,
@@ -2399,10 +2403,18 @@ export class MontrealShopsManager {
   }
 
   updateMood(isNight: boolean, isGolden: boolean, isBlueHour = false): void {
-    const glow = isNight || isBlueHour ? 2.2 : isGolden ? 1.7 : 1.0;
-    this.lampMat.emissiveIntensity = glow;
-    this.interiorWallMat.emissiveIntensity = isNight || isBlueHour ? 0.62 : isGolden ? 0.42 : 0.22;
-    this.glassMat.opacity = isNight || isBlueHour ? 0.16 : 0.22;
+    // HDR emissive intensities calibrated for UnrealBloomPass (day < 1.12, golden >= 0.94, blue/night >= 0.72)
+    const lampGlow = isNight ? 2.75 : isBlueHour ? 2.55 : isGolden ? 1.75 : 0.85;
+    const wallGlow = isNight ? 1.55 : isBlueHour ? 1.38 : isGolden ? 0.68 : 0.18;
+    const signGlow = isNight ? 1.88 : isBlueHour ? 1.62 : isGolden ? 0.78 : 0.14;
+    const floorGlow = isNight ? 0.75 : isBlueHour ? 0.62 : isGolden ? 0.34 : 0.12;
+    this.lampMat.emissiveIntensity = lampGlow;
+    this.interiorWallMat.emissiveIntensity = wallGlow;
+    this.floorMat.emissiveIntensity = floorGlow;
+    for (let i = 0; i < this.signAtlasMats.length; i++) {
+      this.signAtlasMats[i].emissiveIntensity = signGlow;
+    }
+    this.glassMat.opacity = isNight || isBlueHour ? 0.14 : isGolden ? 0.2 : 0.24;
   }
 
   dispose(): void {

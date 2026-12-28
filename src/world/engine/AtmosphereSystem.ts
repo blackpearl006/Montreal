@@ -403,9 +403,9 @@ export class AtmosphereSystem {
     photoGain: new THREE.Vector3(0.96, 1.06, 1.20),
     overcast: 0.0,
     nightFactor: 0.0,
-    bloomThreshold: 1.15,
-    bloomStrength: 0.14,
-    bloomRadius: 0.35,
+    bloomThreshold: 1.12,
+    bloomStrength: 0.15,
+    bloomRadius: 0.36,
     snowFactor: 0,
     twilight: 0,
     isNight: false,
@@ -415,10 +415,12 @@ export class AtmosphereSystem {
   };
 
   private readonly currentBloom: AtmosphereBloomSettings = {
-    threshold: 1.15,
-    strength: 0.14,
-    radius: 0.35,
+    threshold: 1.12,
+    strength: 0.15,
+    radius: 0.36,
   };
+
+  private _effectiveAtmosphere: EffectiveAtmosphere = 'day';
 
   private _snowFactor = 0;
   private _twilight = 0;
@@ -685,6 +687,11 @@ export class AtmosphereSystem {
 
   get mood(): WorldMood {
     return this._mood;
+  }
+
+  /** Resolved effective atmosphere key (including active phase of 'drift' or 'live' mode). */
+  get effectiveMood(): EffectiveAtmosphere {
+    return this._effectiveAtmosphere;
   }
 
   get driftPhaseEn(): string {
@@ -1003,6 +1010,7 @@ export class AtmosphereSystem {
     precip: PrecipKind,
     snowFactor: number,
   ): void {
+    this._effectiveAtmosphere = effective;
     const isNight = effective === 'night';
     const isBlueHour = effective === 'blue-hour';
     const isGolden = effective === 'golden';
@@ -1045,9 +1053,9 @@ export class AtmosphereSystem {
       t.photoGain.set(0.48, 0.50, 0.84);
       t.overcast = 0.08;
       t.nightFactor = 0.42;
-      t.bloomThreshold = 0.84;
-      t.bloomStrength = 0.36;
-      t.bloomRadius = 0.58;
+      t.bloomThreshold = 0.80;
+      t.bloomStrength = 0.44;
+      t.bloomRadius = 0.60;
       this.cloudMesh.visible = false;
     } else if (isNight) {
       t.top.setHex(0x060d1c);
@@ -1070,9 +1078,9 @@ export class AtmosphereSystem {
       t.photoGain.set(0.10, 0.13, 0.22);
       t.overcast = 0.05;
       t.nightFactor = 1.0;
-      t.bloomThreshold = 0.78;
-      t.bloomStrength = 0.44;
-      t.bloomRadius = 0.65;
+      t.bloomThreshold = 0.72;
+      t.bloomStrength = 0.54;
+      t.bloomRadius = 0.68;
       this.cloudMesh.visible = false;
     } else if (isGolden) {
       t.top.setHex(0x1d3f7d);
@@ -1095,9 +1103,9 @@ export class AtmosphereSystem {
       t.photoGain.set(1.26, 1.01, 0.84);
       t.overcast = 0.05;
       t.nightFactor = 0.08;
-      t.bloomThreshold = 1.02;
-      t.bloomStrength = 0.25;
-      t.bloomRadius = 0.46;
+      t.bloomThreshold = 0.94;
+      t.bloomStrength = 0.28;
+      t.bloomRadius = 0.48;
       this.cloudMesh.visible = false;
     } else if (effective === 'snow') {
       t.top.setHex(0x88a4bd);
@@ -1120,9 +1128,9 @@ export class AtmosphereSystem {
       t.photoGain.set(1.06, 1.12, 1.18);
       t.overcast = 0.78;
       t.nightFactor = 0.0;
-      t.bloomThreshold = 1.18;
-      t.bloomStrength = 0.12;
-      t.bloomRadius = 0.35;
+      t.bloomThreshold = 1.14;
+      t.bloomStrength = 0.14;
+      t.bloomRadius = 0.36;
       this.cloudMesh.visible = false;
     } else if (effective === 'rain') {
       t.top.setHex(0x465a70);
@@ -1145,9 +1153,9 @@ export class AtmosphereSystem {
       t.photoGain.set(0.64, 0.70, 0.78);
       t.overcast = 0.92;
       t.nightFactor = 0.0;
-      t.bloomThreshold = 1.12;
-      t.bloomStrength = 0.16;
-      t.bloomRadius = 0.4;
+      t.bloomThreshold = 0.78;
+      t.bloomStrength = 0.48;
+      t.bloomRadius = 0.64;
       this.cloudMesh.visible = false;
     } else {
       t.top.setHex(0x1e60b8);
@@ -1170,9 +1178,9 @@ export class AtmosphereSystem {
       t.photoGain.set(0.96, 1.06, 1.20);
       t.overcast = 0.0;
       t.nightFactor = 0.0;
-      t.bloomThreshold = 1.15;
-      t.bloomStrength = 0.14;
-      t.bloomRadius = 0.35;
+      t.bloomThreshold = 1.12;
+      t.bloomStrength = 0.15;
+      t.bloomRadius = 0.36;
       this.cloudMesh.visible = false;
     }
 

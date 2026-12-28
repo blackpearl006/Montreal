@@ -66,6 +66,8 @@ export interface RideActions {
   setMuted: (muted: boolean) => void;
   setLocale: (locale: Locale) => void;
   setWaypoint: (target: WaypointTarget | null) => void;
+  enterObservatoryView?: () => void;
+  exitObservatoryView?: () => void;
   openOverlay: (overlay: Exclude<HudOverlay, 'none'>) => void;
   closeOverlay: () => void;
 }

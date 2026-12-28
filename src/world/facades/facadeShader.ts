@@ -201,12 +201,13 @@ vec3 facRoomLook(vec2 q, vec2 hs, vec3 rd, float id, float depth, float mode) {
 
   float dz = -d.z * k;
   float depthAtten = mode > 1.5
-    ? mix(0.38 + 0.90 * exp(-dz * 0.50), 0.74 + 0.42 * exp(-dz * 0.32), uGlow)
-    : exp(-dz * 0.24);
+    ? mix(0.42 + 0.96 * exp(-dz * 0.46), 0.82 + 0.48 * exp(-dz * 0.28), uGlow)
+    : exp(-dz * 0.22);
   vec3 lampTint = mode > 0.5 && mode < 1.5
     ? mix(vec3(0.95, 0.96, 1.0), vec3(1.0, 0.88, 0.68), fH1(id, 8.8))
     : vec3(1.0, 0.84, 0.54);
-  return c * depthAtten + lampTint * lampGlow * (mode > 1.5 ? (0.36 * uDay + 1.15 * uGlow) : (0.05 * uDay + 0.88 * uGlow));
+  float hdrLampScale = mode > 1.5 ? (0.42 * uDay + 1.55 * uGlow) : (0.06 * uDay + 1.18 * uGlow);
+  return c * depthAtten + lampTint * lampGlow * hdrLampScale;
 }
 
 // Curtains, venetian slats, roller blinds, net curtains & sill objects (ported from boris-bikes behind())
@@ -339,13 +340,14 @@ void facBehind(
     : mix(vec3(1.0, 0.66, 0.34), vec3(1.0, 0.84, 0.54), fH1(id, 4.4));
 
   float dayAmb = 0.055 * uDay;
-  float dim = 0.48 + 0.52 * fH1(id, 6.1);
+  float dim = 0.54 + 0.56 * fH1(id, 6.1);
   vec3 nightRoom = mix(
-    rm * lc * 1.45,
-    cc * lc * mix(0.28, 0.88, thin) * (0.78 + 0.45 * smoothstep(-hs.y, hs.y, r2.y)) + sillLamp * vec3(1.85, 1.25, 0.62) * mask,
+    rm * lc * 1.82,
+    cc * lc * mix(0.34, 1.06, thin) * (0.80 + 0.48 * smoothstep(-hs.y, hs.y, r2.y)) + sillLamp * vec3(2.25, 1.52, 0.74) * mask,
     cur
   );
-  interiorEmis = mix(rm * dayAmb, cc * 0.035 * uDay, cur) + nightRoom * lit * dim * uGlow * 1.10;
+  // HDR headroom (1.3-2.3 linear on bright lit night interiors & sill lamps) for crisp Bloom
+  interiorEmis = mix(rm * dayAmb, cc * 0.035 * uDay, cur) + nightRoom * lit * dim * uGlow * 1.38;
 }
 
 // Glass micro-waviness + soft reflected opposite-street silhouette (ported from boris-bikes mirror())
@@ -495,7 +497,7 @@ void evalMontrealWall(
       if (uGlow > 0.01) {
         float lit = step(0.50, fH1(roomId, 9.1));
         vec3 lc = mix(vec3(1.0, 0.84, 0.58), vec3(0.84, 0.92, 1.0), step(0.45, fH1(roomId, 4.4)));
-        farRoomEmis = lc * lit * (0.36 + 0.44 * fH1(roomId, 6.1)) * (1.0 - 0.35 * blindF) * uGlow * winMask * 0.62;
+        farRoomEmis = lc * lit * (0.48 + 0.64 * fH1(roomId, 6.1)) * (1.0 - 0.30 * blindF) * uGlow * winMask * 0.95;
       }
     }
     if (facDist < 68.0) {
@@ -555,6 +557,12 @@ void evalMontrealWall(
   float oldGlass = 0.65;
   bool isOfficeStyle = false;
 
+  // Street-level (<55m) fired-clay brick & coursed ashlar micro-relief state
+  float streetRelief = 1.0 - smoothstep(38.0, 55.0, facDist);
+  float masonryMortarMask = 0.0;
+  float masonryRoughShift = 0.0;
+  vec2 masonryBevelN = vec2(0.0);
+
   if (styleId == 0) {
     // Plateau Red Brick Triplex (calibrated to brick_diff.webp exact linear mean lum 0.0700)
     float pk = fH1(bSeed, 10.1);
@@ -565,6 +573,30 @@ void evalMontrealWall(
     float brickRel = clamp(texLum / 0.0700, 0.40, 1.85);
     vec3 brickScan = texCol * (0.145 / 0.0700);
     baseWall = mix(brickScan, pal * brickRel, 0.48);
+    if (facDist < 55.0) {
+      // Street-level running-bond clay brick relief: warmer per-brick hue/roughness variance & deep mortar
+      vec2 brk = vec2(p.x / 0.215, p.y / 0.068);
+      float rowI = floor(brk.y);
+      float colX = brk.x + mod(rowI, 2.0) * 0.5;
+      vec2 brkId = vec2(floor(colX), rowI);
+      vec2 brkF = fract(vec2(colX, brk.y));
+      float hVar = fH1(brkId.x * 3.7 + bSeed * 43.0, brkId.y * 7.3);
+      float hTone = fH1(brkId.x * 11.1 + bSeed * 19.0, brkId.y * 4.9);
+      float jH = smoothstep(0.115 + aa * 2.2, 0.032, min(brkF.y, 1.0 - brkF.y));
+      float jV = smoothstep(0.055 + aa * 1.4, 0.015, min(brkF.x, 1.0 - brkF.x));
+      float mMask = clamp(max(jH, jV), 0.0, 1.0) * (1.0 - far * 0.78) * streetRelief;
+      vec3 clayShift = mix(vec3(0.90, 0.84, 0.80), vec3(1.18, 1.02, 0.88), hVar);
+      vec3 warmBrick = baseWall * clayShift * (0.86 + 0.28 * hTone);
+      vec3 mortarCol = mix(fSrgb(vec3(0.36, 0.34, 0.30)), fSrgb(vec3(0.24, 0.22, 0.19)), nB.r);
+      baseWall = mix(warmBrick, mortarCol * 0.72, mMask * 0.68);
+      baseWall *= 1.0 + smoothstep(0.20, 0.08, 1.0 - brkF.y) * (1.0 - mMask) * streetRelief * 0.09;
+      masonryMortarMask = mMask;
+      masonryRoughShift = mix((hVar - 0.45) * 0.18, 0.16, mMask);
+      masonryBevelN = vec2(
+        (smoothstep(0.11, 0.02, brkF.x) - smoothstep(0.11, 0.02, 1.0 - brkF.x)) * 0.34,
+        (smoothstep(0.18, 0.04, brkF.y) - smoothstep(0.18, 0.04, 1.0 - brkF.y)) * 0.48
+      ) * (1.0 - mMask * 0.5) * streetRelief;
+    }
     baseWall *= mix(vec3(1.0), fDull(bTint, 0.45), 0.55);
     trimCol = mix(fSrgb(vec3(0.69, 0.66, 0.60)), fSrgb(vec3(0.59, 0.57, 0.53)), fH1(bSeed, 11.2));
     frameCol = fH1(bSeed, 12.3) < 0.58 ? fSrgb(vec3(0.86, 0.85, 0.81))
@@ -582,7 +614,28 @@ void evalMontrealWall(
              : pk < 0.72 ? fSrgb(vec3(0.49, 0.31, 0.23))
              : fSrgb(vec3(0.36, 0.26, 0.22));
     float brickRel = clamp(texLum / 0.0700, 0.40, 1.80);
-    baseWall = pal * brickRel * mix(vec3(1.0), fDull(bTint, 0.42), 0.48);
+    baseWall = pal * brickRel;
+    if (facDist < 55.0) {
+      vec2 brk = vec2(p.x / 0.225, p.y / 0.072);
+      float rowI = floor(brk.y);
+      float colX = brk.x + mod(rowI, 2.0) * 0.5;
+      vec2 brkId = vec2(floor(colX), rowI);
+      vec2 brkF = fract(vec2(colX, brk.y));
+      float hVar = fH1(brkId.x * 5.3 + bSeed * 29.0, brkId.y * 6.1);
+      float jH = smoothstep(0.115 + aa * 2.2, 0.032, min(brkF.y, 1.0 - brkF.y));
+      float jV = smoothstep(0.055 + aa * 1.4, 0.015, min(brkF.x, 1.0 - brkF.x));
+      float mMask = clamp(max(jH, jV), 0.0, 1.0) * (1.0 - far * 0.78) * streetRelief;
+      vec3 clayShift = mix(vec3(0.92, 0.86, 0.80), vec3(1.16, 1.01, 0.89), hVar);
+      vec3 mortarCol = mix(fSrgb(vec3(0.32, 0.29, 0.25)), fSrgb(vec3(0.20, 0.18, 0.16)), nB.r);
+      baseWall = mix(baseWall * clayShift * (0.87 + 0.24 * fH1(brkId.x, brkId.y + bSeed)), mortarCol * 0.68, mMask * 0.66);
+      masonryMortarMask = mMask;
+      masonryRoughShift = mix((hVar - 0.45) * 0.16, 0.15, mMask);
+      masonryBevelN = vec2(
+        (smoothstep(0.11, 0.02, brkF.x) - smoothstep(0.11, 0.02, 1.0 - brkF.x)) * 0.30,
+        (smoothstep(0.18, 0.04, brkF.y) - smoothstep(0.18, 0.04, 1.0 - brkF.y)) * 0.44
+      ) * (1.0 - mMask * 0.5) * streetRelief;
+    }
+    baseWall *= mix(vec3(1.0), fDull(bTint, 0.42), 0.48);
     trimCol = fSrgb(vec3(0.67, 0.62, 0.55));
     frameCol = fH1(bSeed, 12.3) < 0.48 ? fSrgb(vec3(0.85, 0.83, 0.78)) : fSrgb(vec3(0.18, 0.16, 0.15));
     fh = mix(3.18, 3.42, fH1(bSeed, 13.1));
@@ -606,12 +659,19 @@ void evalMontrealWall(
       vec2 blkId = vec2(floor(colX), rowI);
       vec2 blkF = fract(vec2(colX, ash.y));
       float ashFade = 1.0 - smoothstep(48.0, 68.0, facDist);
-      float blkTone = mix(1.0, 0.90 + 0.20 * fH1(blkId.x * 3.1 + bSeed * 19.0, blkId.y * 5.7), ashFade);
-      float jH = smoothstep(0.045 + aa * 1.4, 0.015, min(blkF.y, 1.0 - blkF.y));
-      float jV = smoothstep(0.024 + aa * 0.8, 0.008, min(blkF.x, 1.0 - blkF.x));
-      float ashJoint = clamp(max(jH, jV), 0.0, 1.0) * (1.0 - far * 0.72) * ashFade;
-      float bevel = smoothstep(0.14, 0.05, 1.0 - blkF.y) * (1.0 - ashJoint) * (1.0 - far) * ashFade * 0.07;
-      baseWall *= blkTone * (1.0 - 0.34 * ashJoint + bevel);
+      float blkSeed = fH1(blkId.x * 3.1 + bSeed * 19.0, blkId.y * 5.7);
+      float blkTone = mix(1.0, 0.88 + 0.24 * blkSeed, ashFade);
+      float jH = smoothstep(0.052 + aa * 1.4, 0.015, min(blkF.y, 1.0 - blkF.y));
+      float jV = smoothstep(0.028 + aa * 0.8, 0.008, min(blkF.x, 1.0 - blkF.x));
+      float ashJoint = clamp(max(jH, jV), 0.0, 1.0) * (1.0 - far * 0.70) * ashFade;
+      float bevel = smoothstep(0.14, 0.05, 1.0 - blkF.y) * (1.0 - ashJoint) * (1.0 - far) * ashFade * 0.095;
+      baseWall *= blkTone * (1.0 - mix(0.34, 0.48, streetRelief) * ashJoint + bevel);
+      masonryMortarMask = ashJoint * streetRelief;
+      masonryRoughShift = mix((blkSeed - 0.5) * 0.14, 0.15, ashJoint) * streetRelief;
+      masonryBevelN = vec2(
+        (smoothstep(0.09, 0.02, blkF.x) - smoothstep(0.09, 0.02, 1.0 - blkF.x)) * 0.42,
+        (smoothstep(0.13, 0.03, blkF.y) - smoothstep(0.13, 0.03, 1.0 - blkF.y)) * 0.56
+      ) * (1.0 - ashJoint * 0.4) * streetRelief;
     }
     baseWall *= mix(vec3(1.0), fDull(bTint, 0.26), 0.38);
     trimCol = pal * 1.13;
@@ -674,13 +734,25 @@ void evalMontrealWall(
   float band = smoothstep(bandH + aa, bandH - aa, y);
   float bandShad = smoothstep(bandH + 0.22, bandH, y) * (1.0 - band);
   surf = mix(surf, trimCol * (0.86 + 0.16 * nB.r), band * 0.85);
-  surf *= 1.0 - 0.18 * bandShad * (0.5 + 0.5 * dirt);
+  surf *= 1.0 - 0.22 * bandShad * (0.5 + 0.5 * dirt);
 
-  // Masonry tangent-space normal from 2K PBR normal map (smoothly faded to 0 before 58m LOD cutoff)
-  float norStr = pbrKind == 0 ? 0.85 : (pbrKind == 1 ? 1.12 : 0.68);
+  // Subtle Montreal winter salt efflorescence & rain-drip streaking at street level (<55m)
+  if (streetRelief > 0.01) {
+    float effloTex = smoothstep(0.36, 0.82, sootStreak * 0.65 + nB.g * 0.55);
+    float baseSalt = smoothstep(1.18, 0.06, p.y) * (0.09 + 0.26 * uSnow) * effloTex;
+    float corniceDrip = smoothstep(bandH + 0.55, bandH, y) * step(bandH, y) * smoothstep(0.42, 0.82, sootStreak);
+    float corniceSalt = corniceDrip * (0.05 + 0.16 * uSnow) * nB.r;
+    vec3 effloCol = mix(fSrgb(vec3(0.76, 0.75, 0.72)), fSrgb(vec3(0.84, 0.85, 0.83)), uSnow);
+    surf = mix(surf, effloCol, clamp((baseSalt + corniceSalt) * streetRelief * (0.45 + 0.55 * masonryMortarMask + 0.35), 0.0, 0.42));
+    surf *= 1.0 - corniceDrip * (0.12 + 0.10 * dirt) * streetRelief;
+  }
+
+  // Masonry tangent-space normal from 2K PBR normal map + street-level brick/ashlar bevels
+  float norStr = pbrKind == 0 ? 0.94 : (pbrKind == 1 ? 1.24 : 0.72);
   float norFade = (1.0 - smoothstep(42.0, 58.0, facDist)) * (1.0 - far * 0.72) * (1.0 - band * 0.7);
-  vec3 wallN = norFade > 0.01 ? normalize(vec3(texNor.xy * norStr * norFade, 1.0)) : vec3(0.0, 0.0, 1.0);
-  float wallR = clamp(mix(0.76, 0.96, texRough), 0.70, 0.96);
+  vec2 jointN = masonryBevelN * (1.0 - band * 0.85);
+  vec3 wallN = norFade > 0.01 ? normalize(vec3(texNor.xy * norStr * norFade + jointN, 1.0)) : vec3(0.0, 0.0, 1.0);
+  float wallR = clamp(mix(0.74, 0.97, texRough) + masonryRoughShift, 0.66, 0.98);
 
   // Subtle vertical dressed pilasters between bays on classical limestone & greystone facades
   if ((styleId == 1 || styleId == 3) && abs(lx) > bw * 0.5 - 0.16) {
@@ -742,10 +814,15 @@ void evalMontrealWall(
       float underSill = smoothstep(hw + 0.10, hw + 0.05, abs(q.x))
                       * smoothstep(-hs.y - sillH - 0.24, -hs.y - sillH, q.y)
                       * step(q.y, -hs.y - sillH);
-      float cornerDrip = smoothstep(0.11, 0.0, abs(abs(q.x) - hw - 0.05))
-                       * smoothstep(-hs.y - 1.15, -hs.y - sillH, q.y)
+      float cornerDrip = smoothstep(0.13, 0.0, abs(abs(q.x) - hw - 0.05))
+                       * smoothstep(-hs.y - 1.35, -hs.y - sillH, q.y)
                        * step(q.y, -hs.y - sillH);
-      surf *= 1.0 - (0.26 * underSill + 0.24 * dirt * cornerDrip * (0.5 + nB.g)) * dripFade;
+      surf *= 1.0 - (0.30 * underSill + 0.30 * dirt * cornerDrip * (0.55 + nB.g)) * dripFade;
+      // Calcium salt efflorescence streaks directly under projecting stone window sills
+      if (streetRelief > 0.01) {
+        float sillSalt = cornerDrip * (0.08 + 0.22 * uSnow) * smoothstep(0.35, 0.78, nB.g + sootStreak * 0.4) * streetRelief;
+        surf = mix(surf, fSrgb(vec3(0.80, 0.79, 0.76)), clamp(sillSalt, 0.0, 0.32));
+      }
     }
   }
 
@@ -782,7 +859,7 @@ void evalMontrealWall(
         vec3 lc = isOfficeStyle
           ? mix(vec3(1.0, 0.84, 0.58), vec3(0.84, 0.92, 1.0), step(0.45, fH1(roomSeed, 4.4)))
           : mix(vec3(1.0, 0.66, 0.34), vec3(1.0, 0.84, 0.54), fH1(roomSeed, 4.4));
-        farWinEmis = lc * lit * (0.36 + 0.42 * fH1(roomSeed, 6.1)) * uGlow * g * win * 0.68;
+        farWinEmis = lc * lit * (0.50 + 0.62 * fH1(roomSeed, 6.1)) * uGlow * g * win * 0.96;
       }
       farWinRough = mix(0.06, 0.44, fr);
       farWinGlass = g * win;
@@ -1009,7 +1086,7 @@ void evalMontrealStorefront(
     float shopOpenFar = step(0.16, fH1(id, 8.9));
     vec3 warmShopFar = mix(vec3(1.0, 0.78, 0.44), vec3(1.0, 0.90, 0.68), fH1(id, 5.2));
     farSfCol = mix(vec3(0.035, 0.036, 0.038), paintCol * 0.85, bar);
-    farSfEmis = warmShopFar * (0.28 + 0.72 * shopOpenFar) * uGlow * gFar * 0.55;
+    farSfEmis = warmShopFar * (0.42 + 0.95 * shopOpenFar) * uGlow * gFar * 0.84;
     farSfRough = mix(0.06, 0.44, bar);
     farSfGlass = gFar * 0.82;
   }
@@ -1081,12 +1158,12 @@ void evalMontrealStorefront(
     g = 1.0 - frame;
   }
 
-  // Deep 3D raycasted Montreal retail interior behind display glass!
+  // Deep 3D raycasted Montreal retail interior behind display glass! (HDR 1.3-2.3 linear at night for Bloom)
   vec2 roomQ = vec2(inDoor ? r.x + doorX : r.x, r.y - 1.75);
   vec3 shopInside = facRoomLook(roomQ, vec2(shopW * 0.46, 1.55), rd, id * 7.3 + 2.0, 4.6, 2.0);
   float shopOpen = step(0.16, fH1(id, 8.9)); // ~84% of shops warmly lit at twilight/night
   vec3 warmShop = mix(vec3(1.0, 0.78, 0.44), vec3(1.0, 0.90, 0.68), fH1(id, 5.2));
-  vec3 shopLight = shopInside * mix(vec3(0.42, 0.41, 0.40) * uDay, warmShop * (0.35 + 1.05 * shopOpen), uGlow);
+  vec3 shopLight = shopInside * mix(vec3(0.42, 0.41, 0.40) * uDay, warmShop * (0.42 + 1.48 * shopOpen), uGlow);
 
   // Clean dark plate glass letting rich 3D shop interior & warm pendant displays read clearly
   vec3 glassCol = vec3(0.018, 0.022, 0.026) + shopInside * (0.36 * uDay);
@@ -1097,7 +1174,7 @@ void evalMontrealStorefront(
     fMetal = 0.85;
     fRough = 0.25;
   }
-  fEmis = mix(shopLight * g * (0.30 * uDay + 1.08 * uGlow), farSfEmis, sfLod);
+  fEmis = mix(shopLight * g * (0.32 * uDay + 1.36 * uGlow), farSfEmis, sfLod);
   fCol = mix(fCol, farSfCol, sfLod);
   fRough = mix(mix(0.06, 0.44, frame), farSfRough, sfLod);
   fMetal = mix(mix(0.06, 0.12, frame), 0.08, sfLod);

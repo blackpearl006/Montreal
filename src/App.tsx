@@ -381,9 +381,13 @@ export default function App() {
               locale={locale} isDark={isDark} vehicleMode={vehicleMode}
               useTouchTargets={hudViewport.useTouchTargets}
               nearbyBixi={hud.nearbyBixi} nearbyMetro={hud.nearbyMetro}
+              nearObservatory={hud.nearObservatory}
+              observatoryViewActive={hud.observatoryViewActive}
               postcardToast={postcardToast}
               onCycleVehicleMode={hudActions.cycleVehicleMode}
               onOpenMap={() => hudActions.openOverlay('map')}
+              onEnterObservatoryView={hudActions.enterObservatoryView}
+              onExitObservatoryView={hudActions.exitObservatoryView}
             />
             {showTouchControls ? (
               <TouchControls

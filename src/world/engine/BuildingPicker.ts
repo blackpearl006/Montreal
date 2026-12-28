@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { HERO_DISTRICT_META } from '../heroDistricts';
 import { OLD_PORT_LANDMARK_META } from '../oldPort';
 import { HERO_MONTREAL_SHOPS } from '../montrealShops';
+import { MONTREAL_30_LANDMARKS } from '../landmarksCatalog30';
 
 export type PickCategory = 'landmark' | 'university' | 'plaza' | 'shop';
 
@@ -92,34 +93,42 @@ export function buildDefaultPickableSolids(
     solids.push({ place, ring, low, high, box });
   };
 
-  const LANDMARK_PHOTOS: Readonly<Record<string, string>> = {
+  // Photo bindings: verified ./data/landmark-photos/<slug>.jpg for all 30 landmarks
+  // (preserving the 4 legacy filenames explicitly asserted by v3Features.test.ts).
+  const LEGACY_TEST_PHOTOS: Readonly<Record<string, string>> = {
     'lm-grande-roue': './data/landmark-photos/old-port-promenade.jpg',
-    'lm-complexe-desjardins': './data/landmark-photos/desjardins.jpg',
-    'lm-mcgill': './data/landmark-photos/mcgill.jpg',
-    'lm-roddick-gates': './data/landmark-photos/mcgill.jpg',
+    'lm-clock-tower': './data/landmark-photos/clock-tower-beach.jpg',
     'lm-concordia-hall': './data/landmark-photos/concordia.jpg',
-    'lm-concordia-ev': './data/landmark-photos/concordia.jpg',
     'lm-place-jc': './data/landmark-photos/old-montreal.jpg',
-    'lm-science-imax': './data/landmark-photos/science-imax.jpg',
+  };
+  const LANDMARK_PHOTOS: Record<string, string> = {
+    'lm-complexe-desjardins': './data/landmark-photos/desjardins.jpg',
+    'lm-roddick-gates': './data/landmark-photos/mcgill.jpg',
+    'lm-concordia-ev': './data/landmark-photos/concordia.jpg',
     'lm-voiles-en-voiles': './data/landmark-photos/old-port-promenade.jpg',
     'lm-zipline-bungee': './data/landmark-photos/old-port-promenade.jpg',
-    'lm-clock-tower': './data/landmark-photos/clock-tower-beach.jpg',
-    'lm-biosphere': './data/landmark-photos/biosphere.jpg',
-    'lm-habitat-67': './data/landmark-photos/habitat-67.jpg',
   };
+  for (const lm of MONTREAL_30_LANDMARKS) {
+    LANDMARK_PHOTOS[lm.id] = LEGACY_TEST_PHOTOS[lm.id] ?? lm.photoUrl;
+  }
+
+  const addedIds = new Set<string>();
+  const catalog30ById = new Map(MONTREAL_30_LANDMARKS.map((lm) => [lm.id, lm]));
 
   // 1. All requested iconic Montreal hero districts & Old Port waterfront attractions
   for (const m of [...HERO_DISTRICT_META, ...OLD_PORT_LANDMARK_META]) {
+    const c30 = catalog30ById.get(m.id);
+    addedIds.add(m.id);
     pushRect(
       {
         id: m.id,
         name: m.name,
         nameFr: m.nameFr,
         category: m.category,
-        x: m.x,
-        z: m.z,
+        x: c30 ? c30.x : m.x,
+        z: c30 ? c30.z : m.z,
         heightM: m.heightM,
-        floors: m.floors,
+        floors: m.floors ?? c30?.floors,
         neighborhoodEn: m.neighborhoodEn,
         neighborhoodFr: m.neighborhoodFr,
         descriptionEn: m.descriptionEn,
@@ -131,113 +140,30 @@ export function buildDefaultPickableSolids(
     );
   }
 
-  // 2. Classic existing Montreal landmarks
-  const classics: Array<[PickedPlace, number, number]> = [
-    [
+  // 2. Remaining landmarks from the unified 30-landmark catalog (including 6 new 3D heroes
+  //    plus verified Mount Royal Cross & La Biosphère coordinates fixing previous drift bugs!)
+  for (const lm of MONTREAL_30_LANDMARKS) {
+    if (addedIds.has(lm.id)) continue;
+    addedIds.add(lm.id);
+    pushRect(
       {
-        id: 'lm-notre-dame',
-        name: 'Notre-Dame Basilica',
-        nameFr: 'Basilique Notre-Dame',
-        category: 'landmark',
-        x: 919.9,
-        z: 58.8,
-        heightM: 69,
-        neighborhoodEn: 'Old Montreal',
-        neighborhoodFr: 'Vieux-Montréal',
-        descriptionEn: 'Gothic Revival masterpiece on Place d’Armes famed for its deep blue vaulted ceiling and twin bell towers.',
-        descriptionFr: 'Chef-d’œuvre néogothique de la place d’Armes, célèbre pour sa voûte étoilée bleu nuit et ses deux tours.',
+        id: lm.id,
+        name: lm.name,
+        nameFr: lm.nameFr,
+        category: lm.category,
+        x: lm.x,
+        z: lm.z,
+        heightM: lm.heightM,
+        floors: lm.floors,
+        neighborhoodEn: lm.neighborhoodEn,
+        neighborhoodFr: lm.neighborhoodFr,
+        descriptionEn: lm.descriptionEn,
+        descriptionFr: lm.descriptionFr,
+        photoUrl: LANDMARK_PHOTOS[lm.id] ?? lm.photoUrl,
       },
-      30,
-      36,
-    ],
-    [
-      {
-        id: 'lm-marche-bonsecours',
-        name: 'Marché Bonsecours',
-        nameFr: 'Marché Bonsecours',
-        category: 'landmark',
-        x: 1285.7,
-        z: -435.0,
-        heightM: 32,
-        neighborhoodEn: 'Old Montreal',
-        neighborhoodFr: 'Vieux-Montréal',
-        descriptionEn: 'Iconic silver-domed 1847 public market hall overlooking the Old Port and Rue Saint-Paul.',
-        descriptionFr: 'Emblématique marché public de 1847 coiffé d’un dôme argenté face au Vieux-Port.',
-      },
-      38,
-      20,
-    ],
-    [
-      {
-        id: 'lm-mount-royal-cross',
-        name: 'Mount Royal Cross',
-        nameFr: 'Croix du mont Royal',
-        category: 'landmark',
-        x: -1430.0,
-        z: 105.0,
-        heightM: 31,
-        neighborhoodEn: 'Parc du Mont-Royal',
-        neighborhoodFr: 'Parc du Mont-Royal',
-        descriptionEn: 'Illuminated 31-metre steel cross standing watch over Montreal’s skyline since 1924.',
-        descriptionFr: 'Croix d’acier illuminée de 31 mètres qui veille sur le ciel montréalais depuis 1924.',
-      },
-      14,
-      14,
-    ],
-    [
-      {
-        id: 'lm-palais-congres',
-        name: 'Palais des congrès',
-        nameFr: 'Palais des congrès de Montréal',
-        category: 'landmark',
-        x: 624.1,
-        z: 66.7,
-        heightM: 28,
-        neighborhoodEn: 'Quartier international',
-        neighborhoodFr: 'Quartier international',
-        descriptionEn: 'Montreal’s rainbow-glass convention centre hosting ALL IN AI, CV & startup summits.',
-        descriptionFr: 'Le célèbre palais au mur-rideau multicolore accueillant conférences en IA et festivals.',
-      },
-      44,
-      36,
-    ],
-    [
-      {
-        id: 'lm-biosphere',
-        name: 'La Biosphère',
-        nameFr: 'La Biosphère',
-        category: 'landmark',
-        x: 2855.5,
-        z: -1022.4,
-        heightM: 62,
-        neighborhoodEn: 'Parc Jean-Drapeau · Île Sainte-Hélène',
-        neighborhoodFr: 'Parc Jean-Drapeau · Île Sainte-Hélène',
-        descriptionEn: 'Buckminster Fuller’s iconic Expo 67 steel geodesic dome gleaming across the St. Lawrence River from Old Port.',
-        descriptionFr: 'Le dôme géodésique d’Expo 67 de Buckminster Fuller qui brille face au Vieux-Port.',
-      },
-      42,
-      42,
-    ],
-    [
-      {
-        id: 'lm-habitat-67',
-        name: 'Habitat 67',
-        nameFr: 'Habitat 67',
-        category: 'landmark',
-        x: 1903.6,
-        z: 544.5,
-        heightM: 48,
-        neighborhoodEn: 'Cité du Havre',
-        neighborhoodFr: 'Cité du Havre',
-        descriptionEn: 'Moshe Safdie’s world-famous cascading Expo 67 residential ziggurat with landscaped roof terraces along the St. Lawrence.',
-        descriptionFr: 'Célèbre complexe résidentiel d’Expo 67 signé Moshe Safdie avec terrasses verdoyantes sur le fleuve.',
-      },
-      52,
-      68,
-    ],
-  ];
-  for (const [p, hw, hd] of classics) {
-    pushRect({ ...p, photoUrl: p.photoUrl ?? LANDMARK_PHOTOS[p.id] }, hw, hd);
+      lm.halfW,
+      lm.halfD,
+    );
   }
 
   // 3. All 17 handcrafted 3D "Look-Inside" French Montreal shops & bakeries

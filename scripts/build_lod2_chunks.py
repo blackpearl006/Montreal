@@ -52,6 +52,13 @@ EXCLUDE_AABBS: List[Tuple[float, float, float, float]] = [
     (1245.0, -60.0, 1340.0, 110.0),    # Montreal Science Centre & IMAX pier
     (1630.0, -835.0, 1770.0, -640.0),  # Tour de l'Horloge & Plage de l'Horloge
     (1835.0, 455.0, 1995.0, 695.0),    # Habitat 67
+    (1038.0, -450.0, 1124.0, -402.0),  # Montréal City Hall (lm-city-hall)
+    (1128.0, -437.0, 1186.0, -399.0),  # Château Ramezay (lm-chateau-ramezay, +3m eave margin)
+    (-218.0, 495.0, -124.0, 571.0),    # Sun Life Building (lm-sun-life)
+    (-103.0, 804.0, 0.0, 872.0),       # Windsor Station (lm-windsor-station)
+    (-160.0, 944.0, -28.0, 1048.0),    # Bell Centre (lm-bell-centre)
+    (-989.0, 658.0, -909.0, 717.0),    # Montreal Museum of Fine Arts (lm-mbam, +3m eave margin)
+    (2800.0, -1065.0, 2905.0, -955.0), # La Biosphère (lm-biosphere)
 ]
 
 # Exact exclusion circles for hand-sculpted hero landmarks & Roddick Gates!
@@ -71,7 +78,7 @@ EXCLUDE_CIRCLES: List[Tuple[float, float, float]] = [
     (148.3, -313.9, 28.0),   # Quartier des Spectacles festival stage
     (-1540.9, 150.0, 46.0),  # Chalet du Mont-Royal & Belvédère Kondiaronk
     (-1544.8, -433.4, 22.0), # Mount Royal Cross
-    (2824.0, -1011.0, 52.0), # La Biosphère
+    (2853.4, -1009.8, 56.0), # La Biosphère (reconciled OSM/LANDMARKS_30 coord)
     (1138.3, 1232.4, 46.0),  # Farine Five Roses grain elevator
 ]
 
@@ -816,15 +823,19 @@ def _merge_cells_to_rectangles(
 
 
 def _filter_hero_triangles(pos: np.ndarray, idx: np.ndarray) -> np.ndarray:
-    """Drop any individual triangle whose centroid falls inside a hero landmark or Roddick Gates."""
+    """Drop any individual triangle whose XZ AABB overlaps a hero landmark or Roddick Gates."""
     if len(idx) < 3:
         return idx
     tris = idx.reshape(-1, 3)
+    tx0 = pos[tris, 0].min(axis=1)
+    tx1 = pos[tris, 0].max(axis=1)
+    tz0 = pos[tris, 2].min(axis=1)
+    tz1 = pos[tris, 2].max(axis=1)
     cx = (pos[tris[:, 0], 0] + pos[tris[:, 1], 0] + pos[tris[:, 2], 0]) / 3.0
     cz = (pos[tris[:, 0], 2] + pos[tris[:, 1], 2] + pos[tris[:, 2], 2]) / 3.0
     keep = np.ones(len(tris), dtype=bool)
     for min_x, min_z, max_x, max_z in EXCLUDE_AABBS:
-        hit = (cx >= min_x) & (cx <= max_x) & (cz >= min_z) & (cz <= max_z)
+        hit = (tx1 >= min_x) & (tx0 <= max_x) & (tz1 >= min_z) & (tz0 <= max_z)
         keep &= ~hit
     for ex, ez, r in EXCLUDE_CIRCLES:
         hit = ((cx - ex) ** 2 + (cz - ez) ** 2) < (r * r)

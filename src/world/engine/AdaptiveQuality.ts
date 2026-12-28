@@ -16,6 +16,10 @@ export interface QualityBudget {
   aoEnabled: boolean;
   bloomEnabled: boolean;
   smaaEnabled: boolean;
+  /** Desktop high & medium gate for mirrored planar street reflections (false on low & mobile). */
+  planarReflectionsEnabled: boolean;
+  /** Desktop high & medium gate for full volumetric mist cones & sun shafts. */
+  volumetricFullEnabled: boolean;
 }
 
 export interface AdaptiveQualityOptions {
@@ -208,6 +212,8 @@ export class AdaptiveQuality {
         aoEnabled: desktopPost,
         bloomEnabled: desktopPost,
         smaaEnabled: desktopPost,
+        planarReflectionsEnabled: !this.isMobile,
+        volumetricFullEnabled: !this.isMobile,
       };
     }
 
@@ -227,6 +233,8 @@ export class AdaptiveQuality {
         aoEnabled: false,
         bloomEnabled: false,
         smaaEnabled: false,
+        planarReflectionsEnabled: !this.isMobile,
+        volumetricFullEnabled: !this.isMobile,
       };
     }
 
@@ -245,6 +253,8 @@ export class AdaptiveQuality {
       aoEnabled: false,
       bloomEnabled: false,
       smaaEnabled: false,
+      planarReflectionsEnabled: false,
+      volumetricFullEnabled: false,
     };
   }
 }

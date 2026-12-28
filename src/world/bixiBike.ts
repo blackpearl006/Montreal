@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { applyBrushedMetalWearPBR } from './pbrWeathering';
 
 /**
  * Montréal BIXI / E-BIXI bicycle rig, realistic MakeHuman-baked adult cyclist,
@@ -2298,14 +2299,17 @@ export class BixiBikeRig {
     this.motoBodyGroup.visible = false;
     this.bodyLeanGroup.add(this.bixiBodyGroup, this.motoBodyGroup);
 
-    // 2. Authentic Montréal BIXI PBR Materials
-    this.frameMat = new THREE.MeshPhysicalMaterial({
-      color: 0x4b5563,
-      metalness: 0.34,
-      roughness: 0.3,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.18,
-    });
+    // 2. Authentic Montréal BIXI PBR Materials (brushed-metal micro-scratches & clearcoat wear, zero transmission!)
+    this.frameMat = applyBrushedMetalWearPBR(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x4b5563,
+        metalness: 0.34,
+        roughness: 0.3,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.18,
+      }),
+      { brushAmount: 0.22, scratchAmount: 0.18, clearcoatWear: 0.18, bumpStrength: 0.0 },
+    );
     this.accentMat = new THREE.MeshStandardMaterial({
       color: 0xd92d38, // BIXI signature crimson red (switches to electric cyan-blue on E-Bike)
       roughness: 0.3,
@@ -2317,11 +2321,14 @@ export class BixiBikeRig {
       metalness: 0.05,
     });
 
-    const satinAlloyMat = new THREE.MeshStandardMaterial({
-      color: 0xcbd2da,
-      roughness: 0.24,
-      metalness: 0.85,
-    });
+    const satinAlloyMat = applyBrushedMetalWearPBR(
+      new THREE.MeshStandardMaterial({
+        color: 0xcbd2da,
+        roughness: 0.24,
+        metalness: 0.85,
+      }),
+      { brushAmount: 0.28, scratchAmount: 0.16, clearcoatWear: 0.12, bumpStrength: 0.0 },
+    );
     const stainlessSpokeMat = new THREE.MeshStandardMaterial({
       color: 0xdde3ea,
       roughness: 0.18,
@@ -2335,11 +2342,14 @@ export class BixiBikeRig {
       roughness: 0.22,
       metalness: 0.92,
     });
-    const darkAnodizedMat = new THREE.MeshStandardMaterial({
-      color: 0x22262e,
-      roughness: 0.4,
-      metalness: 0.58,
-    });
+    const darkAnodizedMat = applyBrushedMetalWearPBR(
+      new THREE.MeshStandardMaterial({
+        color: 0x22262e,
+        roughness: 0.4,
+        metalness: 0.58,
+      }),
+      { brushAmount: 0.18, scratchAmount: 0.12, clearcoatWear: 0.12, bumpStrength: 0.0 },
+    );
     const cableMat = new THREE.MeshStandardMaterial({
       color: 0x15181e,
       roughness: 0.46,
@@ -2935,13 +2945,16 @@ export class BixiBikeRig {
     );
 
     // 6b. Sleek Montréal Café-Naked Motorcycle Chassis (low-draw-call merged PBR assemblies)
-    const motoTankMat = new THREE.MeshPhysicalMaterial({
-      color: 0x1e2530, // glossy deep midnight slate metallic
-      metalness: 0.42,
-      roughness: 0.22,
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.1,
-    });
+    const motoTankMat = applyBrushedMetalWearPBR(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x1e2530, // glossy deep midnight slate metallic
+        metalness: 0.42,
+        roughness: 0.22,
+        clearcoat: 0.92,
+        clearcoatRoughness: 0.1,
+      }),
+      { brushAmount: 0.12, scratchAmount: 0.12, clearcoatWear: 0.16, bumpStrength: 0.0 },
+    );
     const motoCrimsonMat = new THREE.MeshPhysicalMaterial({
       color: 0xb91c2b, // Montréal café-sport deep crimson metallic
       metalness: 0.36,
@@ -2949,11 +2962,14 @@ export class BixiBikeRig {
       clearcoat: 0.88,
       clearcoatRoughness: 0.12,
     });
-    const motoChassisDarkMat = new THREE.MeshStandardMaterial({
-      color: 0x1a1e26,
-      roughness: 0.46,
-      metalness: 0.62,
-    });
+    const motoChassisDarkMat = applyBrushedMetalWearPBR(
+      new THREE.MeshStandardMaterial({
+        color: 0x1a1e26,
+        roughness: 0.46,
+        metalness: 0.62,
+      }),
+      { brushAmount: 0.20, scratchAmount: 0.14, clearcoatWear: 0.12, bumpStrength: 0.0 },
+    );
     const motoChromeMat = new THREE.MeshStandardMaterial({
       color: 0xd8dfe8,
       roughness: 0.16,

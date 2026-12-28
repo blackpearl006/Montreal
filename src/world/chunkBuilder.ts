@@ -11,6 +11,7 @@ import {
   type RealisticTreeAssets,
 } from './realisticTrees';
 import { createRoadMaterialSet, type RoadMaterialSet } from './roadMaterials';
+import { applyWeatheredMetalPBR } from './pbrWeathering';
 import {
   AWNING_PALETTE,
   CAFE_ATLAS_COLS,
@@ -756,12 +757,24 @@ function getSharedAssets(): SharedChunkAssets {
     metalness: 0.22,
   });
 
-  const plexStairMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    roughness: 0.44,
-    metalness: 0.58,
-  });
+  const plexStairMat = applyWeatheredMetalPBR(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.44,
+      metalness: 0.58,
+    }),
+    {
+      rustAmount: 0.58,
+      baseSplashY: 0.85,
+      creviceRust: 0.62,
+      bareRoughness: 0.32,
+      rustRoughness: 0.92,
+      bumpStrength: 0.44,
+      saltAmount: 0.25,
+      paintScratch: 0.30,
+    },
+  );
 
   // Fallback vertex-colored roof material with world-up snow accumulation shader hook
   const roofSnowUniforms = {
@@ -947,6 +960,7 @@ function hydratePackedGeometry(packed: PackedGeometry): THREE.BufferGeometry {
 function applyInstanceMatrices(mesh: THREE.InstancedMesh, matrices: Float32Array): void {
   (mesh.instanceMatrix.array as Float32Array).set(matrices);
   mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
 }
 
 function applyInstanceColors(mesh: THREE.InstancedMesh, colors: Float32Array): void {
@@ -1320,6 +1334,7 @@ export function buildChunkMeshFromBuffers(
     const stairs = new THREE.InstancedMesh(sa.plexStairGeo, resolved.plexStairMat, stairCount);
     const st = payload.stairTransforms;
     const matArr = stairs.instanceMatrix.array as Float32Array;
+    const tmpCol = new THREE.Color();
     for (let i = 0; i < stairCount; i++) {
       const s4 = i * 4;
       const m16 = i * 16;
@@ -1327,14 +1342,21 @@ export function buildChunkMeshFromBuffers(
       const ty = st[s4 + 1];
       const tz = st[s4 + 2];
       const rotY = st[s4 + 3];
-      const c = Math.cos(rotY);
-      const s = Math.sin(rotY);
+      // Deterministic organic scale & weathered paint/iron tone variance per triplex staircase
+      const h = Math.sin(tx * 12.9898 + tz * 78.233 + i * 3.17) * 43758.5453;
+      const r0 = h - Math.floor(h);
+      const h2 = Math.sin(tx * 39.3468 + tz * 11.135 + i * 7.41) * 24634.6345;
+      const r1 = h2 - Math.floor(h2);
+      const scXZ = 0.985 + r0 * 0.03;
+      const scY = 0.99 + r1 * 0.025;
+      const c = Math.cos(rotY) * scXZ;
+      const s = Math.sin(rotY) * scXZ;
       matArr[m16] = c;
       matArr[m16 + 1] = 0;
       matArr[m16 + 2] = -s;
       matArr[m16 + 3] = 0;
       matArr[m16 + 4] = 0;
-      matArr[m16 + 5] = 1;
+      matArr[m16 + 5] = scY;
       matArr[m16 + 6] = 0;
       matArr[m16 + 7] = 0;
       matArr[m16 + 8] = s;
@@ -1345,8 +1367,20 @@ export function buildChunkMeshFromBuffers(
       matArr[m16 + 13] = ty;
       matArr[m16 + 14] = tz;
       matArr[m16 + 15] = 1;
+      // Subtle iron/charcoal/oxidized-bronze/heritage-green hue variance (multiplies vertexColors)
+      if (r0 < 0.25) {
+        tmpCol.setRGB(0.92 + r1 * 0.14, 0.88 + r1 * 0.10, 0.86 + r1 * 0.08);
+      } else if (r0 < 0.48) {
+        tmpCol.setRGB(0.84 + r1 * 0.12, 0.92 + r1 * 0.12, 0.88 + r1 * 0.10);
+      } else {
+        const lum = 0.84 + r1 * 0.22;
+        tmpCol.setRGB(lum, lum * 0.99, lum * 1.01);
+      }
+      stairs.setColorAt(i, tmpCol);
     }
     stairs.instanceMatrix.needsUpdate = true;
+    if (stairs.instanceColor) stairs.instanceColor.needsUpdate = true;
+    stairs.computeBoundingSphere();
     stairs.castShadow = true;
     stairs.receiveShadow = true;
     disposables.push(stairs);
