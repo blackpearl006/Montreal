@@ -172,6 +172,13 @@ export class MontrealWorldEngine {
   private readonly waterMat: THREE.MeshStandardMaterial;
   private readonly updateWaterTime: (timeSec: number) => void;
   private readonly sampleSurfaceBound: (x: number, z: number) => number;
+  private readonly kondiaronkDeck: {
+    lookX: number;
+    lookZ: number;
+    cosYaw: number;
+    sinYaw: number;
+    surfaceY: number;
+  };
   private readonly lachineCanalStations: readonly LachineCanalStation[];
   private readonly lachineCanalColliders: readonly BuildingCollider[];
   private readonly churchChimeTracker = new ChurchChimeTracker();
@@ -301,6 +308,22 @@ export class MontrealWorldEngine {
     );
 
     this.terrain = new TerrainSampler(opts.manifest.terrain);
+    {
+      const chaletX = -1540.9;
+      const chaletZ = 150.0;
+      const lookX = -1458.9;
+      const lookZ = 188.9;
+      const chaletY = this.terrain.getHeight(chaletX, chaletZ);
+      const lookY = this.terrain.getHeight(lookX, lookZ);
+      const viewYaw = Math.atan2(lookX - chaletX, lookZ - chaletZ);
+      this.kondiaronkDeck = {
+        lookX,
+        lookZ,
+        cosYaw: Math.cos(viewYaw),
+        sinYaw: Math.sin(viewYaw),
+        surfaceY: Math.max(lookY, chaletY - 0.85) + 0.45,
+      };
+    }
     this.lachineCanalStations = buildLachineCanalStations(this.terrain);
     this.lachineCanalColliders = buildLachineCanalColliders(this.lachineCanalStations);
     this.sampleSurfaceBound = (x: number, z: number) => this.sampleRiderGroundY(x, z);
@@ -557,6 +580,7 @@ export class MontrealWorldEngine {
     if (this.disposed) return;
     this.audio.unlock();
     this.stopRoadNavigation();
+    this.physics.setCruising(false);
     this.teleportEpoch++;
     void this.performJumpToSpot(spot, gentleSwoop);
   }
@@ -736,6 +760,7 @@ export class MontrealWorldEngine {
     if (this.disposed) return;
     this.audio.unlock();
     this.stopRoadNavigation();
+    this.physics.setCruising(false);
     this.churchChimeTracker.onTeleport(performance.now());
 
     const hasExplicitHeading = typeof headingDeg === 'number' && Number.isFinite(headingDeg);
@@ -1371,14 +1396,31 @@ export class MontrealWorldEngine {
     });
   }
 
+  private sampleKondiaronkDeckY(x: number, z: number): number | null {
+    const k = this.kondiaronkDeck;
+    const dx = x - k.lookX;
+    const dz = z - k.lookZ;
+    // Fast AABB reject around the 82 m esplanade + 32 m semicircular overlook
+    if (dx * dx + dz * dz > 92 * 92) return null;
+    const lx = dx * k.cosYaw - dz * k.sinYaw;
+    const lz = dx * k.sinYaw + dz * k.cosYaw;
+    const onSemicircle = lz >= 0 && lx * lx + lz * lz <= 32.3 * 32.3;
+    const onEsplanade = lz <= 0 && lz >= -82.0 && Math.abs(lx) <= 27.3;
+    const onFlare = lz <= 0 && lz >= -7.2 && Math.abs(lx) <= 32.5;
+    return onSemicircle || onEsplanade || onFlare ? k.surfaceY : null;
+  }
+
   private sampleRiderGroundY(x: number, z: number): number {
     const bridgeY = sampleLachineBridgeDeckY(x, z, this.terrain, this.lachineCanalStations);
     if (bridgeY !== null) return bridgeY;
     const rawY = this.terrain.getHeight(x, z);
+    const kondiaronkY = this.sampleKondiaronkDeckY(x, z);
+    if (kondiaronkY !== null) return Math.max(rawY, kondiaronkY);
     return sampleOldPortSurfaceY(x, z, rawY);
   }
 
   private sampleSurfaceGrade(x: number, z: number, headingRad: number): number {
+    if (this.sampleKondiaronkDeckY(x, z) !== null) return 0;
     const bridgeY = sampleLachineBridgeDeckY(x, z, this.terrain, this.lachineCanalStations);
     if (bridgeY !== null) {
       const fwdX = Math.sin(headingRad);
