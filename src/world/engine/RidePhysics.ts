@@ -5,6 +5,9 @@ import {
 } from '../collision';
 import { isOnF1Circuit, normalizeAngleRad } from '../neighborhoods';
 import type { CameraMode } from '../types';
+import type { VehicleMode } from '../bixiBike';
+
+export type { VehicleMode };
 
 export const RIDE_THROTTLE_KEYS: ReadonlySet<string> = new Set(['w', 'arrowup']);
 export const RIDE_BRAKE_KEYS: ReadonlySet<string> = new Set(['s', 'arrowdown']);
@@ -62,6 +65,7 @@ export interface RidePhysicsState {
   hopY: number;
   hopVel: number;
   isEbike: boolean;
+  vehicleMode: VehicleMode;
   isCruising: boolean;
   potholeJolt: number;
 }
@@ -118,6 +122,7 @@ export interface RidePhysicsInit {
   z?: number;
   headingDeg?: number;
   isEbike?: boolean;
+  vehicleMode?: VehicleMode;
   isCruising?: boolean;
 }
 
@@ -125,6 +130,13 @@ const RIDER_RADIUS_M = 0.72;
 const DEFAULT_BOUNDS_MARGIN_M = 120;
 const MAX_STEP_DT_SEC = 0.1;
 const HOP_COOLDOWN_SEC = 0.25;
+
+// Montréal Motorcycle 80 km/h (22.22 m/s) physics constants
+export const MOTORCYCLE_MAX_SPEED_MS = 80 / 3.6; // 22.2222... m/s (80.0 km/h)
+const MOTO_ACCEL_MS2 = 9.0;
+const MOTO_BRAKE_DECEL_MS2 = 18.5;
+const MOTO_CRUISE_ACCEL_MS2 = 7.4;
+const MOTO_CRUISE_DECEL_MS2 = 13.5;
 
 // Cruise + steering grace window & gentle progressive touch steering
 const CRUISE_MANUAL_COOLDOWN_SEC = 1.25; // Hold manually steered heading before autopilot resumes
@@ -167,6 +179,7 @@ export class RidePhysics {
   private hopCooldownSec = 0;
   private pendingHopEvent = false;
   private isEbike: boolean;
+  private vehicleMode: VehicleMode;
   private isCruising: boolean;
   private potholeJolt = 0;
   private touchInput: TouchInputState = { steer: 0, pedal: false, brake: false };
@@ -193,10 +206,11 @@ export class RidePhysics {
     this.x = init.x ?? -186.8;
     this.z = init.z ?? 271.0;
     this.headingRad = ((init.headingDeg ?? 34.6) * Math.PI) / 180;
-    this.isEbike = init.isEbike ?? false;
+    this.vehicleMode = init.vehicleMode ?? (init.isEbike ? 'ebike' : 'classic');
+    this.isEbike = this.vehicleMode === 'ebike';
     this.isCruising = init.isCruising ?? false;
     if (this.isCruising) {
-      this.speedMs = 4.2;
+      this.speedMs = this.vehicleMode === 'motorcycle' ? 11.0 : 4.2;
     }
   }
 
@@ -210,6 +224,7 @@ export class RidePhysics {
       hopY: this.hopY,
       hopVel: this.hopVel,
       isEbike: this.isEbike,
+      vehicleMode: this.vehicleMode,
       isCruising: this.isCruising,
       potholeJolt: this.potholeJolt,
     };
@@ -232,14 +247,20 @@ export class RidePhysics {
     x: number,
     z: number,
     headingDeg: number,
-    opts?: { ebike?: boolean; cruise?: boolean },
+    opts?: { ebike?: boolean; vehicleMode?: VehicleMode; cruise?: boolean },
   ): void {
     this.x = x;
     this.z = z;
     this.headingRad = (headingDeg * Math.PI) / 180;
-    if (opts?.ebike !== undefined) this.isEbike = opts.ebike;
+    if (opts?.vehicleMode !== undefined) {
+      this.vehicleMode = opts.vehicleMode;
+      this.isEbike = opts.vehicleMode === 'ebike';
+    } else if (opts?.ebike !== undefined) {
+      this.vehicleMode = opts.ebike ? 'ebike' : 'classic';
+      this.isEbike = opts.ebike;
+    }
     if (opts?.cruise !== undefined) this.isCruising = opts.cruise;
-    this.speedMs = this.isCruising ? 4.8 : 0;
+    this.speedMs = this.isCruising ? (this.vehicleMode === 'motorcycle' ? 11.0 : 4.8) : 0;
     this.steerAngle = 0;
     this.hopY = 0;
     this.hopVel = 0;
@@ -247,14 +268,28 @@ export class RidePhysics {
     this.resetTransientMotionState();
   }
 
+  getVehicleMode(): VehicleMode {
+    return this.vehicleMode;
+  }
+
+  setVehicleMode(mode: VehicleMode): VehicleMode {
+    this.vehicleMode = mode;
+    this.isEbike = mode === 'ebike';
+    // Clamp down cleanly if switching from 80 km/h motorcycle back to BIXI/E-BIXI
+    if (mode !== 'motorcycle') {
+      const cap = mode === 'ebike' ? 10.5 : 8.6;
+      if (this.speedMs > cap) this.speedMs = cap;
+    }
+    return this.vehicleMode;
+  }
+
   setEbike(enabled: boolean): boolean {
-    this.isEbike = enabled;
+    this.setVehicleMode(enabled ? 'ebike' : 'classic');
     return this.isEbike;
   }
 
   toggleEbike(): boolean {
-    this.isEbike = !this.isEbike;
-    return this.isEbike;
+    return this.setEbike(!this.isEbike);
   }
 
   setCruising(enabled: boolean): boolean {
@@ -266,8 +301,12 @@ export class RidePhysics {
         this.blockSource !== null &&
         Math.sin(this.headingRad) * this.blockNx + -Math.cos(this.headingRad) * this.blockNz <=
           WALL_RELEASE_DOT;
-      if (!blockedAhead && this.speedMs < 4) {
-        this.speedMs = 5.2;
+      if (!blockedAhead) {
+        if (this.vehicleMode === 'motorcycle') {
+          if (this.speedMs < 10.0) this.speedMs = 10.0;
+        } else if (this.speedMs < 4) {
+          this.speedMs = 5.2;
+        }
       }
     }
     return this.isCruising;
@@ -462,16 +501,19 @@ export class RidePhysics {
     }
 
     // 5. Steering, speed integration & wall-lock acceleration clamp
+    const isMoto = this.vehicleMode === 'motorcycle';
     const onF1Track = isOnF1Circuit(this.x, this.z);
-    const maxSpeed = onF1Track
-      ? 14.5
-      : this.isEbike
-        ? sprintPressed
-          ? 10.5
-          : 8.8
-        : sprintPressed
-          ? 8.6
-          : 6.7;
+    const maxSpeed = isMoto
+      ? MOTORCYCLE_MAX_SPEED_MS
+      : onF1Track
+        ? 14.5
+        : this.isEbike
+          ? sprintPressed
+            ? 10.5
+            : 8.8
+          : sprintPressed
+            ? 8.6
+            : 6.7;
 
     const lockedIntoWall =
       this.blockSource !== null &&
@@ -531,22 +573,45 @@ export class RidePhysics {
       }
     } else {
       // Normal Cruise or Manual riding
-      const maxSteer = 0.48 / (1 + this.speedMs * 0.075);
+      const maxSteer = isMoto
+        ? 0.48 / (1 + this.speedMs * 0.085)
+        : 0.48 / (1 + this.speedMs * 0.075);
+      const motoHighSpeedSlewScale = isMoto
+        ? Math.max(0.68, 1 - Math.max(0, this.speedMs - 8) * 0.022)
+        : 1;
 
       if (this.isCruising) {
-        const baseCruiseTarget = onF1Track ? 10.5 : this.isEbike ? 6.6 : 5.2;
-        const gradeScale = Math.max(0.55, Math.min(1.35, 1 - grade * 2.2));
-        const cruiseTarget = baseCruiseTarget * gradeScale;
-        if (accelPressed) {
-          // Allow W / Pedal to boost above Cruise target without cancelling Cruise
-          const pedalPower = onF1Track ? 11.5 : this.isEbike ? 8.0 : sprintPressed ? 6.8 : 5.2;
-          const gravityAccel = -grade * 14.0;
-          const drag = 0.15 * this.speedMs + 0.014 * this.speedMs * this.speedMs;
-          this.speedMs += (pedalPower + gravityAccel - drag * 0.5) * dt;
-          const downhillBonus = Math.max(0, -grade * 4.5);
-          this.speedMs = Math.max(0, Math.min(maxSpeed + downhillBonus, this.speedMs));
+        if (isMoto) {
+          // 80 km/h (22.22 m/s) Motorcycle Cruise with smooth hill-torque & corner easing
+          const gradeScale = Math.max(0.78, Math.min(1.0, 1 - Math.max(0, grade) * 0.65));
+          const turnScale = Math.max(0.54, 1 - Math.abs(this.steerAngle) * 1.45);
+          const cruiseTarget = MOTORCYCLE_MAX_SPEED_MS * gradeScale * turnScale;
+          if (accelPressed) {
+            const gravityAccel = -grade * 7.5;
+            const drag = 0.06 * this.speedMs + 0.0045 * this.speedMs * this.speedMs;
+            this.speedMs += (MOTO_ACCEL_MS2 + gravityAccel - drag * 0.5) * dt;
+            this.speedMs = Math.max(0, Math.min(MOTORCYCLE_MAX_SPEED_MS, this.speedMs));
+          } else {
+            const speedDelta = cruiseTarget - this.speedMs;
+            const rate = speedDelta >= 0 ? MOTO_CRUISE_ACCEL_MS2 : MOTO_CRUISE_DECEL_MS2;
+            this.speedMs += Math.sign(speedDelta) * Math.min(Math.abs(speedDelta), rate * dt);
+            this.speedMs = Math.max(0, Math.min(MOTORCYCLE_MAX_SPEED_MS, this.speedMs));
+          }
         } else {
-          this.speedMs += (cruiseTarget - this.speedMs) * Math.min(1, dt * 2.5);
+          const baseCruiseTarget = onF1Track ? 10.5 : this.isEbike ? 6.6 : 5.2;
+          const gradeScale = Math.max(0.55, Math.min(1.35, 1 - grade * 2.2));
+          const cruiseTarget = baseCruiseTarget * gradeScale;
+          if (accelPressed) {
+            // Allow W / Pedal to boost above Cruise target without cancelling Cruise
+            const pedalPower = onF1Track ? 11.5 : this.isEbike ? 8.0 : sprintPressed ? 6.8 : 5.2;
+            const gravityAccel = -grade * 14.0;
+            const drag = 0.15 * this.speedMs + 0.014 * this.speedMs * this.speedMs;
+            this.speedMs += (pedalPower + gravityAccel - drag * 0.5) * dt;
+            const downhillBonus = Math.max(0, -grade * 4.5);
+            this.speedMs = Math.max(0, Math.min(maxSpeed + downhillBonus, this.speedMs));
+          } else {
+            this.speedMs += (cruiseTarget - this.speedMs) * Math.min(1, dt * 2.5);
+          }
         }
 
         let steerTarget: number;
@@ -556,7 +621,7 @@ export class RidePhysics {
           this.cruiseManualCooldownSec = CRUISE_MANUAL_COOLDOWN_SEC;
           this.cruiseAutopilotBlend = 0;
           steerTarget = manualSteerInput * maxSteer;
-          steerSlew = isTouchOnlySteer ? TOUCH_STEER_SLEW : KEY_CRUISE_STEER_SLEW;
+          steerSlew = (isTouchOnlySteer ? TOUCH_STEER_SLEW : KEY_CRUISE_STEER_SLEW) * motoHighSpeedSlewScale;
         } else if (this.cruiseManualCooldownSec > 0) {
           // Post-steer grace window: straighten bars and hold rider's chosen heading cleanly
           this.cruiseManualCooldownSec = Math.max(0, this.cruiseManualCooldownSec - dt);
@@ -568,33 +633,55 @@ export class RidePhysics {
             1,
             this.cruiseAutopilotBlend + dt * CRUISE_AUTOPILOT_RAMP_RATE,
           );
-          steerTarget =
+          const rawAutoSteer =
             this.computeCruiseSteering(params.roadsInChunk ?? []) * this.cruiseAutopilotBlend;
-          steerSlew = 5.5;
+          steerTarget = isMoto
+            ? Math.max(-maxSteer, Math.min(maxSteer, rawAutoSteer))
+            : rawAutoSteer;
+          steerSlew = 5.5 * motoHighSpeedSlewScale;
         }
         this.steerAngle += (steerTarget - this.steerAngle) * Math.min(1, dt * steerSlew);
       } else {
-        const pedalPower = onF1Track ? 11.5 : this.isEbike ? 8.0 : sprintPressed ? 6.8 : 5.2;
-        const gravityAccel = -grade * 14.0;
-        const drag = 0.15 * this.speedMs + 0.014 * this.speedMs * this.speedMs;
-
-        if (accelPressed) {
-          this.speedMs += (pedalPower + gravityAccel - drag * 0.5) * dt;
-        } else if (brakePressed) {
-          this.speedMs -= 11.5 * dt;
+        if (isMoto) {
+          const gravityAccel = -grade * 7.5;
+          const drag = 0.22 * this.speedMs + 0.008 * this.speedMs * this.speedMs;
+          if (accelPressed) {
+            const driveDrag = 0.06 * this.speedMs + 0.0045 * this.speedMs * this.speedMs;
+            this.speedMs += (MOTO_ACCEL_MS2 + gravityAccel - driveDrag * 0.5) * dt;
+          } else if (brakePressed) {
+            this.speedMs -= MOTO_BRAKE_DECEL_MS2 * dt;
+          } else {
+            this.speedMs += (gravityAccel - drag) * dt;
+          }
+          this.speedMs = Math.max(0, Math.min(MOTORCYCLE_MAX_SPEED_MS, this.speedMs));
         } else {
-          this.speedMs += (gravityAccel - drag) * dt;
+          const pedalPower = onF1Track ? 11.5 : this.isEbike ? 8.0 : sprintPressed ? 6.8 : 5.2;
+          const gravityAccel = -grade * 14.0;
+          const drag = 0.15 * this.speedMs + 0.014 * this.speedMs * this.speedMs;
+
+          if (accelPressed) {
+            this.speedMs += (pedalPower + gravityAccel - drag * 0.5) * dt;
+          } else if (brakePressed) {
+            this.speedMs -= 11.5 * dt;
+          } else {
+            this.speedMs += (gravityAccel - drag) * dt;
+          }
+
+          const downhillBonus = Math.max(0, -grade * 4.5);
+          this.speedMs = Math.max(0, Math.min(maxSpeed + downhillBonus, this.speedMs));
         }
 
-        const downhillBonus = Math.max(0, -grade * 4.5);
-        this.speedMs = Math.max(0, Math.min(maxSpeed + downhillBonus, this.speedMs));
-
         const targetSteer = manualSteerInput * maxSteer;
-        const steerSlew = isTouchOnlySteer ? TOUCH_STEER_SLEW : KEY_MANUAL_STEER_SLEW;
+        const steerSlew =
+          (isTouchOnlySteer ? TOUCH_STEER_SLEW : KEY_MANUAL_STEER_SLEW) * motoHighSpeedSlewScale;
         this.steerAngle += (targetSteer - this.steerAngle) * Math.min(1, dt * steerSlew);
       }
 
-      const turnRate = this.steerAngle * Math.min(1.4, 0.35 + this.speedMs * 0.24);
+      const turnRate = isMoto
+        ? this.steerAngle *
+          Math.min(2.6, 0.45 + this.speedMs * 0.32) *
+          (1 / (1 + Math.max(0, this.speedMs - 8) * 0.065))
+        : this.steerAngle * Math.min(1.4, 0.35 + this.speedMs * 0.24);
       this.headingRad -= turnRate * dt;
 
       // 6. Forward integration & collision resolution

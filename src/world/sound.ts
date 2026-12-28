@@ -1,3 +1,7 @@
+import type { VehicleMode } from './bixiBike';
+
+export type { VehicleMode };
+
 /**
  * Guarded haptic feedback helper for mobile browsers supporting Vibration API.
  * Enforces feature check, hidden-tab guard, mute flag, prefers-reduced-motion,
@@ -486,6 +490,8 @@ export class SpeechVoiceController {
 
 export interface AmbienceParams {
   speedKmh: number;
+  /** Optional vehicle mode override; defaults to the mode set via setVehicleMode(). */
+  vehicleMode?: VehicleMode;
   onCobbles?: boolean;
   isSnowing?: boolean;
   isRaining?: boolean;
@@ -566,6 +572,7 @@ export const AUDIO_MIX_LEVELS = {
   cafeGain: 0.052,
   canalGain: 0.046,
   leafGain: 0.016,
+  motoEngineGain: 0.042,
 } as const;
 
 /**
@@ -601,6 +608,13 @@ export class BikeAudioEngine {
   private leafGain: GainNode | null = null;
   private trafficLowGain: GainNode | null = null;
   private trafficMidGain: GainNode | null = null;
+  private motoOsc1: OscillatorNode | null = null;
+  private motoOsc2: OscillatorNode | null = null;
+  private motoLfo: OscillatorNode | null = null;
+  private motoFilter: BiquadFilterNode | null = null;
+  private motoGain: GainNode | null = null;
+  private vehicleMode: VehicleMode = 'classic';
+  private lastSpeedKmh = 0;
   private nextCarWhooshAtCtx = 0;
   private nextCafeClinkAtCtx = 0;
 
@@ -1156,6 +1170,49 @@ export class BikeAudioEngine {
     trafficMidGain.connect(out);
     trafficMidSrc.start();
 
+    // Layer 6c: Subtle warm twin-cylinder motorcycle purr (lowpassed muffler warmth, 0 gain in BIXI modes)
+    const motoFilter = this.trackNode(ctx.createBiquadFilter());
+    motoFilter.type = 'lowpass';
+    motoFilter.frequency.value = 160;
+    motoFilter.Q.value = 1.5;
+
+    const motoPulseGain = this.trackNode(ctx.createGain());
+    motoPulseGain.gain.value = 0.86;
+
+    const motoGain = this.trackNode(ctx.createGain());
+    motoGain.gain.value = 0;
+
+    const motoOsc1 = ctx.createOscillator();
+    motoOsc1.type = 'triangle';
+    motoOsc1.frequency.value = 44;
+    const motoOsc1Gain = this.trackNode(ctx.createGain());
+    motoOsc1Gain.gain.value = 0.78;
+    motoOsc1.connect(motoOsc1Gain);
+    motoOsc1Gain.connect(motoFilter);
+
+    const motoOsc2 = ctx.createOscillator();
+    motoOsc2.type = 'sawtooth';
+    motoOsc2.frequency.value = 88;
+    const motoOsc2Gain = this.trackNode(ctx.createGain());
+    motoOsc2Gain.gain.value = 0.22;
+    motoOsc2.connect(motoOsc2Gain);
+    motoOsc2Gain.connect(motoFilter);
+
+    const motoLfo = ctx.createOscillator();
+    motoLfo.type = 'sine';
+    motoLfo.frequency.value = 7.5;
+    const motoLfoDepth = this.trackNode(ctx.createGain());
+    motoLfoDepth.gain.value = 0.14;
+    motoLfo.connect(motoLfoDepth);
+    motoLfoDepth.connect(motoPulseGain.gain);
+
+    motoFilter.connect(motoPulseGain);
+    motoPulseGain.connect(motoGain);
+    motoGain.connect(out);
+    motoOsc1.start();
+    motoOsc2.start();
+    motoLfo.start();
+
     // Spatial Sub-Bus A: Woodland Birdsong Bus (dry + subtle stereo canopy delay)
     const birdBusGain = this.trackNode(ctx.createGain());
     birdBusGain.gain.value = 0;
@@ -1235,6 +1292,9 @@ export class BikeAudioEngine {
       leafSrc,
       trafficLowSrc,
       trafficMidSrc,
+      motoOsc1,
+      motoOsc2,
+      motoLfo,
     ];
 
     this.windFilter = windFilter;
@@ -1249,6 +1309,11 @@ export class BikeAudioEngine {
     this.leafGain = leafGain;
     this.trafficLowGain = trafficLowGain;
     this.trafficMidGain = trafficMidGain;
+    this.motoOsc1 = motoOsc1;
+    this.motoOsc2 = motoOsc2;
+    this.motoLfo = motoLfo;
+    this.motoFilter = motoFilter;
+    this.motoGain = motoGain;
     this.birdBusGain = birdBusGain;
     this.churchBellBus = churchBellBus;
   }
@@ -1286,6 +1351,7 @@ export class BikeAudioEngine {
     if (this.leafGain) this.leafGain.gain.setTargetAtTime(0, now, tc);
     if (this.trafficLowGain) this.trafficLowGain.gain.setTargetAtTime(0, now, tc);
     if (this.trafficMidGain) this.trafficMidGain.gain.setTargetAtTime(0, now, tc);
+    if (this.motoGain) this.motoGain.gain.setTargetAtTime(0, now, tc);
     this.nextBirdAtCtx = 0;
     this.nextCarWhooshAtCtx = 0;
     this.nextCafeClinkAtCtx = 0;
@@ -1350,6 +1416,70 @@ export class BikeAudioEngine {
     return this.muted;
   }
 
+  getVehicleMode(): VehicleMode {
+    return this.vehicleMode;
+  }
+
+  /**
+   * Switch active vehicle mode (`classic` | `ebike` | `motorcycle`).
+   * Smoothly fades in the subtle muffled twin-cylinder motorcycle purr in `'motorcycle'` mode
+   * and silences it cleanly in BIXI modes. Safe in Node tests and when muted.
+   */
+  setVehicleMode(mode: VehicleMode): void {
+    this.vehicleMode = mode;
+    this.updateMotorcycleEngine(this.lastSpeedKmh, false, 1);
+  }
+
+  /**
+   * Convenience speed/vehicle updater (also updated automatically every frame by `updateAmbience`).
+   */
+  update(speedKmh: number, vehicleMode?: VehicleMode): void {
+    if (vehicleMode !== undefined) {
+      this.vehicleMode = vehicleMode;
+    }
+    this.lastSpeedKmh = Math.max(0, Number.isFinite(speedKmh) ? speedKmh : 0);
+    this.updateMotorcycleEngine(this.lastSpeedKmh, false, 1);
+  }
+
+  private updateMotorcycleEngine(
+    speedKmh: number,
+    braking: boolean,
+    altitudeFactor: number,
+  ): void {
+    const ctx = this.getRunningCtx();
+    if (
+      !ctx ||
+      !this.motoGain ||
+      !this.motoFilter ||
+      !this.motoOsc1 ||
+      !this.motoOsc2 ||
+      !this.motoLfo
+    ) {
+      return;
+    }
+    const now = ctx.currentTime;
+    if (this.vehicleMode !== 'motorcycle') {
+      this.motoGain.gain.setTargetAtTime(0, now, 0.08);
+      return;
+    }
+
+    const speedT = clamp(speedKmh / 80, 0, 1);
+    const brakePitchScale = braking ? 0.9 : 1.0;
+    const baseHz = (44 + speedT * 78) * brakePitchScale;
+    const cutoffHz = clamp(155 + speedT * 225 - (braking ? 38 : 0), 120, 400);
+    const lfoHz = 7.5 + speedT * 14.5;
+    const targetGain =
+      (0.014 + (AUDIO_MIX_LEVELS.motoEngineGain - 0.014) * Math.pow(speedT, 0.75)) *
+      clamp(altitudeFactor, 0, 1);
+
+    this.motoOsc1.frequency.setTargetAtTime(baseHz, now, 0.09);
+    this.motoOsc2.frequency.setTargetAtTime(baseHz * 2.0, now, 0.09);
+    this.motoLfo.frequency.setTargetAtTime(lfoHz, now, 0.12);
+    this.motoFilter.frequency.setTargetAtTime(cutoffHz, now, 0.1);
+    this.motoGain.gain.setTargetAtTime(targetGain, now, 0.1);
+  }
+
+  /** @deprecated Legacy toggle kept strictly opt-in for backwards compatibility. */
   setRealMontreal(enabled: boolean): void {
     this.realMontreal = enabled;
     this.voice.setRealMontreal(enabled);
@@ -1418,12 +1548,19 @@ export class BikeAudioEngine {
 
     const now = ctx.currentTime;
     const speedKmh = Math.max(0, Number.isFinite(params.speedKmh) ? params.speedKmh : 0);
+    this.lastSpeedKmh = speedKmh;
+    if (params.vehicleMode !== undefined) {
+      this.vehicleMode = params.vehicleMode;
+    }
     const windSpeedKmh = Math.max(0, params.windSpeedKmh ?? 0);
     const effectiveBreeze = Math.max(speedKmh, windSpeedKmh * 0.45);
-    const breezeT = clamp((effectiveBreeze - 3) / 28, 0, 1);
+    const breezeT = clamp((effectiveBreeze - 3) / (this.vehicleMode === 'motorcycle' ? 68 : 28), 0, 1);
 
     const altitudeM = Math.max(0, params.cameraAltitudeM ?? 0);
     const bedAltitudeFactor = clamp(1 - (altitudeM - 10) / 55, 0, 1);
+
+    // Subtle procedural motorcycle engine hum/purr (silent in classic/ebike modes)
+    this.updateMotorcycleEngine(speedKmh, Boolean(params.braking), bedAltitudeFactor);
 
     // Layer 1a: Breeze / tire hum (gentle, balanced street feel)
     this.windGain.gain.setTargetAtTime(breezeT * AUDIO_MIX_LEVELS.windGain, now, 0.2);
@@ -2688,6 +2825,11 @@ export class BikeAudioEngine {
     this.leafGain = null;
     this.trafficLowGain = null;
     this.trafficMidGain = null;
+    this.motoOsc1 = null;
+    this.motoOsc2 = null;
+    this.motoLfo = null;
+    this.motoFilter = null;
+    this.motoGain = null;
     this.birdBusGain = null;
     this.churchBellBus = null;
 

@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import type { ActiveRouteInfo, NeighborhoodSpot } from '../types';
 import type { VehicleCollider } from '../collision';
+import type { VehicleMode } from '../bixiBike';
 import { Y_OFF_ROAD } from '../chunkConstants';
 import {
   RoadGraph,
   type RoadEdge,
   type RoadSegmentLike,
 } from '../traffic/RoadGraph';
+
+export type { VehicleMode };
 
 /** Minimal terrain sampler interface (keeps RoadNavigator 100% Node-testable). */
 export interface RoadNavigatorTerrain {
@@ -106,6 +109,7 @@ const WALL_RECOVER_SEC = 0.75;
 const STUCK_RECOVER_THRESHOLD_SEC = 1.5;
 const ARRIVAL_STOP_SPEED_MS = 0.3;
 const MAX_CONSECUTIVE_TOUR_APPROACHES = 3;
+const MOTO_NAV_MAX_SPEED_MS = 80 / 3.6; // 22.22 m/s (80 km/h) avenue cruise
 export const RIBBON_Y_OFFSET_M = Y_OFF_ROAD + 0.03;
 const RIBBON_HALF_WIDTH_M = 0.56;
 const SAMPLE_SPACING_M = 2.0;
@@ -122,7 +126,15 @@ function angleTo(a: number, b: number): number {
   return d;
 }
 
-function edgeCostWeight(origKind: number): number {
+function edgeCostWeight(origKind: number, vehicleMode: VehicleMode = 'classic'): number {
+  if (vehicleMode === 'motorcycle') {
+    if (origKind === 1) return 0.85; // arterial avenue — preferred for 80 km/h cruise
+    if (origKind === 2) return 0.96; // city street
+    if (origKind === 3) return 1.06; // park road (e.g. Chemin Olmsted)
+    if (origKind === 4) return 1.15; // bike lane connector
+    if (origKind === 5) return 1.75; // footpath / plaza connector
+    return 2.0;
+  }
   if (origKind === 4) return 0.84; // bike lane / cycleway — preferred
   if (origKind === 3) return 0.88; // park path (e.g. Chemin Olmsted)
   if (origKind === 2) return 1.0;  // local street
@@ -226,6 +238,7 @@ export class RoadNavigator {
   private targetX = 0;
   private targetZ = 0;
   private active = false;
+  private vehicleMode: VehicleMode = 'classic';
 
   // Trip control state (ported directly from guide.js Trip)
   private offRouteSec = 0;
@@ -264,6 +277,14 @@ export class RoadNavigator {
 
   get isTourActive(): boolean {
     return this.tourMode;
+  }
+
+  getVehicleMode(): VehicleMode {
+    return this.vehicleMode;
+  }
+
+  setVehicleMode(mode: VehicleMode): void {
+    this.vehicleMode = mode;
   }
 
   get remainingM(): number {
@@ -409,7 +430,7 @@ export class RoadNavigator {
         const eid = nodeObj.edges[i];
         const e = this.graph.edges[eid];
         if (!e) continue;
-        const cost = e.length * edgeCostWeight(this.edgeOrigKind[eid] ?? e.kind);
+        const cost = e.length * edgeCostWeight(this.edgeOrigKind[eid] ?? e.kind, this.vehicleMode);
         if (e.endNode === node) seed(e.startNode, dist + cost);
         if (e.startNode === node) seed(e.endNode, dist + cost);
       }
@@ -441,7 +462,7 @@ export class RoadNavigator {
 
         const exitNode = dir === 1 ? e.endNode : e.startNode;
         const backPenalty = eid === prevEdgeId ? 90 : 0;
-        const weight = edgeCostWeight(this.edgeOrigKind[eid] ?? e.kind);
+        const weight = edgeCostWeight(this.edgeOrigKind[eid] ?? e.kind, this.vehicleMode);
         let d = e.length * weight + T.D[exitNode];
         if (eid === T.edge.id) {
           d = Math.min(d, dir === 1 ? T.atS : e.length - T.atS);
@@ -792,6 +813,10 @@ export class RoadNavigator {
     }
 
     const emitApproach = (): RoadRoutePlanResult => {
+      this.active = false;
+      this.routePoints = null;
+      this.routeIdx = 0;
+      this.clearRibbon();
       if (this.tourMode && !isInternalReplan) {
         this.consecutiveApproachPlans++;
       }
@@ -1063,19 +1088,21 @@ export class RoadNavigator {
   ): RoadNavigatorStepResult {
     const P = this.routePoints;
     if (!this.active || !P || P.length < 2) {
+      if (this.routeGroup.visible) this.routeGroup.visible = false;
       return { steer: 0, accel: false, brake: false, arrived: false, info: null };
     }
 
     const safeDt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
     const { x, z, headingRad } = state;
     const v = Math.max(0, state.speedMs);
+    const isMoto = this.vehicleMode === 'motorcycle';
     const wallLocked = Boolean(options?.wallLocked || state.wallLocked);
 
     // 1. Track closest point ahead along the smoothed route
     let b = this.routeIdx;
     let bestDist = Infinity;
     const lo = Math.max(0, this.routeIdx - 4);
-    const hi = Math.min(P.length, this.routeIdx + 22);
+    const hi = Math.min(P.length, this.routeIdx + (isMoto ? 30 : 22));
     for (let i = lo; i < hi; i++) {
       const d = Math.hypot(P[i].x - x, P[i].z - z) + Math.max(0, i - this.routeIdx) * 0.1;
       if (d < bestDist) {
@@ -1086,7 +1113,8 @@ export class RoadNavigator {
     this.routeIdx = b;
 
     const remM = this.remainingM;
-    if (this.arrivingBrake || (remM < 7 && bestDist < 22)) {
+    const arriveTriggerM = isMoto ? Math.max(7, Math.min(13, 5 + v * 0.35)) : 7;
+    if (this.arrivingBrake || (remM < arriveTriggerM && bestDist < 22)) {
       this.arrivingBrake = true;
       if (v >= ARRIVAL_STOP_SPEED_MS) {
         return {
@@ -1145,6 +1173,9 @@ export class RoadNavigator {
           true,
         );
         if (replan.status !== 'ready') {
+          this.active = false;
+          this.routePoints = null;
+          this.clearRibbon();
           return { steer: 0, accel: false, brake: true, arrived: false, info: null };
         }
       }
@@ -1152,8 +1183,8 @@ export class RoadNavigator {
     }
     this.offRouteSec = 0;
 
-    // 3. Look-ahead steering along the lane curve (guide.js: ahead = 4.5 + v * 0.62)
-    const ahead = 4.5 + v * 0.62;
+    // 3. Look-ahead steering along the lane curve
+    const ahead = isMoto ? 5.0 + v * 0.85 : 4.5 + v * 0.62;
     const aim = Math.min(P.length - 1, b + Math.round(ahead / SAMPLE_SPACING_M));
     const a = P[aim];
     const nextPt = P[Math.min(P.length - 1, aim + 1)];
@@ -1165,25 +1196,68 @@ export class RoadNavigator {
     const tx = a.x - (hz / hl) * this.pullOffset;
     const tz = a.z + (hx / hl) * this.pullOffset;
     const err = angleTo(headingRad, Math.atan2(tx - x, -(tz - z)));
-    const steer = clamp(err * 2.6, -1, 1);
+    const steerGain = isMoto ? (v > 10 ? 2.1 : 2.8) : 2.6;
+    const steer = clamp(err * steerGain, -1, 1);
 
     // 4. Target speed: curvature slowing + sharp heading error + gentle arrival deceleration
-    let want = 7.2;
-    const lookEnd = Math.min(P.length - 4, b + 14);
-    for (let i = b + 1; i < lookEnd; i++) {
-      const p = P[i];
-      const q = P[i + 2];
-      const r = P[i + 4];
-      const c = Math.abs(
-        angleTo(
-          Math.atan2(q.x - p.x, -(q.z - p.z)),
-          Math.atan2(r.x - q.x, -(r.z - q.z)),
-        ),
-      );
-      want = Math.min(want, Math.max(2.8, 7.4 - c * 9));
+    let want: number;
+    if (isMoto) {
+      // Motorcycle 80 km/h (22.22 m/s) avenue cruise with kinematic braking-envelope corner slowdown
+      want = MOTO_NAV_MAX_SPEED_MS;
+      const curM = P[b].m;
+      const lookEnd = Math.min(P.length - 4, b + 36); // up to 72m sightline
+      for (let i = b + 1; i < lookEnd; i++) {
+        const p = P[i];
+        const q = P[i + 2];
+        const r = P[i + 4];
+        const cShort = Math.abs(
+          angleTo(
+            Math.atan2(q.x - p.x, -(q.z - p.z)),
+            Math.atan2(r.x - q.x, -(r.z - q.z)),
+          ),
+        );
+        let cWide = 0;
+        if (i + 6 < P.length) {
+          const qW = P[i + 3];
+          const rW = P[i + 6];
+          cWide = Math.abs(
+            angleTo(
+              Math.atan2(qW.x - p.x, -(qW.z - p.z)),
+              Math.atan2(rW.x - qW.x, -(rW.z - qW.z)),
+            ),
+          );
+        }
+        const cEff = Math.max(cShort, cWide * 0.85);
+        if (cEff > 0.08) {
+          const vApex = clamp(MOTO_NAV_MAX_SPEED_MS / (1 + cEff * 2.9), 4.6, MOTO_NAV_MAX_SPEED_MS);
+          const dAhead = Math.max(0, p.m - curM - 3.5);
+          // Comfortable 11.5 m/s² braking envelope well within RidePhysics's 18.5 m/s² brakes
+          const vEntry = Math.sqrt(vApex * vApex + 2 * 11.5 * dAhead);
+          want = Math.min(want, vEntry);
+        }
+      }
+      if (Math.abs(err) > 0.85) want = Math.min(want, 3.2);
+      else if (Math.abs(err) > 0.5) want = Math.min(want, 4.4);
+      const vArrival = Math.sqrt(Math.max(0, 2 * 9.5 * Math.max(0, remM - 5.0)));
+      want = Math.min(want, Math.max(1.8, vArrival));
+    } else {
+      want = this.vehicleMode === 'ebike' ? 8.4 : 7.2;
+      const lookEnd = Math.min(P.length - 4, b + 14);
+      for (let i = b + 1; i < lookEnd; i++) {
+        const p = P[i];
+        const q = P[i + 2];
+        const r = P[i + 4];
+        const c = Math.abs(
+          angleTo(
+            Math.atan2(q.x - p.x, -(q.z - p.z)),
+            Math.atan2(r.x - q.x, -(r.z - q.z)),
+          ),
+        );
+        want = Math.min(want, Math.max(2.8, (this.vehicleMode === 'ebike' ? 8.6 : 7.4) - c * 9));
+      }
+      if (Math.abs(err) > 0.6) want = Math.min(want, 2.4);
+      want = Math.min(want, 1.8 + remM * 0.32);
     }
-    if (Math.abs(err) > 0.6) want = Math.min(want, 2.4);
-    want = Math.min(want, 1.8 + remM * 0.32);
 
     // 5. Traffic-ahead braking & gentle passing pull around stopped vehicles
     const fx = Math.sin(headingRad);
@@ -1191,6 +1265,7 @@ export class RoadNavigator {
     let held = false;
     let side = 0;
 
+    const trafficLookDist = isMoto ? 12 + v * 1.65 : 9 + v * 1.4;
     for (let i = 0; i < vehicles.length; i++) {
       const veh = vehicles[i];
       const dx = veh.x - x;
@@ -1201,10 +1276,13 @@ export class RoadNavigator {
       const vehHalfL = veh.halfL ?? 2.3;
       const vehHalfW = veh.halfW ?? 1.0;
 
-      if (fwdDist > -1 && fwdDist < 9 + v * 1.4 + vehHalfL && latDist < vehHalfW * 2 + 0.75) {
+      if (fwdDist > -1 && fwdDist < trafficLookDist + vehHalfL && latDist < vehHalfW * 2 + 0.75) {
         const room = fwdDist - vehHalfL - 2.0;
         if (this.ghostSec <= 0) {
-          want = Math.min(want, Math.max(0, room * 0.8));
+          const safeV = isMoto
+            ? Math.sqrt(Math.max(0, 2 * 10.5 * Math.max(0, room)))
+            : Math.max(0, room * 0.8);
+          want = Math.min(want, safeV);
         }
         if (room < 3.5) {
           held = true;
@@ -1213,11 +1291,19 @@ export class RoadNavigator {
       }
     }
 
-    // 6. Red-light / crosswalk pedestrian pausing
+    // 6. Red-light / crosswalk pedestrian pausing (with early high-speed look-ahead on motorcycle)
     let waitingAtSignal = false;
-    if (signalQuery && signalQuery(x, z, fx, fz)) {
-      want = 0;
-      waitingAtSignal = true;
+    if (signalQuery) {
+      const probeAheadM = isMoto && v > 9 ? Math.min(18, v * 0.7) : 0;
+      const yieldNow = signalQuery(x, z, fx, fz);
+      const yieldAhead =
+        !yieldNow && probeAheadM > 0
+          ? signalQuery(x + fx * probeAheadM, z + fz * probeAheadM, fx, fz)
+          : false;
+      if (yieldNow || yieldAhead) {
+        want = 0;
+        waitingAtSignal = true;
+      }
     }
 
     // Wait-and-pass hysteresis (only pass stopped traffic, never run red lights!)
@@ -1356,7 +1442,7 @@ export class RoadNavigator {
     this.beaconMesh = beacon;
     this.routeGroup.add(beacon);
 
-    this.routeGroup.visible = true;
+    this.routeGroup.visible = this.isActive;
   }
 
   private clearRibbon(): void {

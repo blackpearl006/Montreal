@@ -54,6 +54,8 @@ export interface MakeHumanBodyAsset {
   auxTex: THREE.DataTexture;
 }
 
+export type VehicleMode = 'classic' | 'ebike' | 'motorcycle';
+
 export interface BixiCyclePoseInput {
   /** Crank assembly X rotation (radians, decreases while pedaling forward). */
   crankRot: number;
@@ -79,6 +81,8 @@ export interface BixiCyclePoseInput {
   bellBlend?: number;
   /** Body sway multiplier (default 1.0). */
   swing?: number;
+  /** True when seated on the Montréal Motorcycle (feet planted on fixed footpegs, no pedaling). */
+  motorcycle?: boolean;
 }
 
 /** Exact Montréal BIXI geometry in `bodyLeanGroup` space (+X right, +Y up, -Z forward). */
@@ -95,6 +99,13 @@ export const BIXI_CYCLE_GEOM = {
   /** Seated hip-joint midpoint target in bike space (buttocks rest flush on y=1.03 saddle). */
   hipSeatY: 1.118,
   hipSeatZ: 0.375,
+  /** Seated hip-joint midpoint target in motorcycle space (buttocks rest flush on y=0.90 moto seat). */
+  motoHipSeatY: 0.988,
+  motoHipSeatZ: 0.305,
+  /** Fixed machined aluminum footpeg target in motorcycle space (+X right, +Y up, -Z forward). */
+  motoPegX: 0.215,
+  motoPegY: 0.37,
+  motoPegZ: 0.16,
   /** Pavement level in bike local space (tire bottom = 0.335 - 0.371 = -0.036). */
   groundLocalY: -0.032,
 } as const;
@@ -409,8 +420,9 @@ export function solveBixiCyclePose(
   const t = s.timeSec;
   const sd = s.seed;
   const foot = clamp(s.footDown ?? 0, 0, 1);
-  const ef = clamp(s.effort, 0, 1) * (1 - foot);
-  const sw = (s.swing ?? 1) * (1 - foot * 0.85);
+  const isMoto = Boolean(s.motorcycle);
+  const ef = isMoto ? 0 : clamp(s.effort, 0, 1) * (1 - foot);
+  const sw = isMoto ? 0 : (s.swing ?? 1) * (1 - foot * 0.85);
   const cRot = s.crankRot;
   const st = s.steerAngle;
   const cosS = Math.cos(st);
@@ -421,19 +433,21 @@ export function solveBixiCyclePose(
   const La = distJ(J, 7, 8);
   const Lf = distJ(J, 8, 9);
 
-  // Subtle pelvis rock synced to crank stroke (left pedal down => slight right hip drop)
-  const rock = Math.sin(cRot) * 0.032 * (0.35 + ef * 0.65) * sw;
-  const late = Math.sin(cRot - 0.55) * 0.026 * sw;
+  // Subtle pelvis rock synced to crank stroke on bicycles (planted & steady on motorcycle)
+  const rock = isMoto ? 0 : Math.sin(cRot) * 0.032 * (0.35 + ef * 0.65) * sw;
+  const late = isMoto ? 0 : Math.sin(cRot - 0.55) * 0.026 * sw;
   const breathe = Math.sin(t * 1.7 + sd * 9) * 0.008;
 
-  // Hip-joint midpoint in unscaled body space: sits squarely on BIXI saddle,
-  // perching gently forward on the saddle when touching left toe down at a red light.
-  vHip[0] = (Math.sin(cRot) * 0.006 * sw - foot * 0.018) * k0;
+  // Hip-joint midpoint in unscaled body space: sits squarely on BIXI or sculpted motorcycle saddle,
+  // perching gently forward when touching left toe down at a standstill.
+  const baseSeatY = isMoto ? BIXI_CYCLE_GEOM.motoHipSeatY : BIXI_CYCLE_GEOM.hipSeatY;
+  const baseSeatZ = isMoto ? BIXI_CYCLE_GEOM.motoHipSeatZ : BIXI_CYCLE_GEOM.hipSeatZ;
+  vHip[0] = ((isMoto ? 0 : Math.sin(cRot) * 0.006 * sw) - foot * 0.018) * k0;
   vHip[1] =
-    (mix(BIXI_CYCLE_GEOM.hipSeatY, BIXI_CYCLE_GEOM.hipSeatY - 0.026, foot) +
-      Math.cos(cRot * 2 - 0.6) * 0.003 * sw) *
+    (mix(baseSeatY, baseSeatY - 0.022, foot) +
+      (isMoto ? 0 : Math.cos(cRot * 2 - 0.6) * 0.003 * sw)) *
     k0;
-  vHip[2] = mix(BIXI_CYCLE_GEOM.hipSeatZ, BIXI_CYCLE_GEOM.hipSeatZ - 0.022, foot) * k0;
+  vHip[2] = mix(baseSeatZ, baseSeatZ - 0.02, foot) * k0;
 
   const ly = clamp((s.lookYaw ?? st * 0.62) + Math.sin(t * 0.45 + sd * 3) * 0.035, -1.2, 1.2);
   const np = (s.nod ?? 0) + Math.sin(t * 0.7 + sd * 5) * 0.014;
@@ -524,32 +538,45 @@ export function solveBixiCyclePose(
   childPos(4, 5, J);
 
   // Legs: exact 2-bone IK locking ball of each sneaker flush onto spinning BIXI pedals
+  // (or firmly onto fixed aluminum footpegs in motorcycle mode, with left foot touch-down at standstill)
   for (let k = 0; k < 2; k++) {
     const m: -1 | 1 = k === 0 ? -1 : 1;
     const i = k === 0 ? 14 : 18;
     childPos(0, i, J);
 
-    // Exact pedal surface in bike space matching `crankAssembly.rotation.x = cRot`:
-    // crank arm local (m * 0.145, m * 0.145, 0) rotated around +X by cRot
-    const y0 = m * BIXI_CYCLE_GEOM.crankRadius;
-    const pedalY = BIXI_CYCLE_GEOM.bb[1] + y0 * Math.cos(cRot) + BIXI_CYCLE_GEOM.pedalTopOffset;
-    const pedalZ = BIXI_CYCLE_GEOM.bb[2] + y0 * Math.sin(cRot);
+    let heelUp: number;
+    let footYaw: number;
 
-    // Realistic ankling: heel dips slightly in forward power stroke, lifts through bottom/back
-    const phaseAngle = cRot + (m > 0 ? 0 : PI);
-    let heelUp = 0.14 + 0.18 * Math.cos(phaseAngle + 0.4) * (0.4 + 0.6 * ef);
-    let footYaw = -m * 0.05;
+    if (isMoto) {
+      // Planted motorcycle stance: boots resting solidly on fixed aluminum pegs, knees hugging the fuel tank
+      heelUp = 0.06;
+      footYaw = -m * 0.04;
+      vToe[0] = m * BIXI_CYCLE_GEOM.motoPegX * k0;
+      vToe[1] = BIXI_CYCLE_GEOM.motoPegY * k0 + J[i + 3][1];
+      vToe[2] = (BIXI_CYCLE_GEOM.motoPegZ - 0.015) * k0;
+    } else {
+      // Exact pedal surface in bike space matching `crankAssembly.rotation.x = cRot`:
+      // crank arm local (m * 0.145, m * 0.145, 0) rotated around +X by cRot
+      const y0 = m * BIXI_CYCLE_GEOM.crankRadius;
+      const pedalY = BIXI_CYCLE_GEOM.bb[1] + y0 * Math.cos(cRot) + BIXI_CYCLE_GEOM.pedalTopOffset;
+      const pedalZ = BIXI_CYCLE_GEOM.bb[2] + y0 * Math.sin(cRot);
 
-    vToe[0] = m * BIXI_CYCLE_GEOM.pedalX * k0;
-    vToe[1] = pedalY * k0 + J[i + 3][1];
-    vToe[2] = (pedalZ - 0.01) * k0;
+      // Realistic ankling: heel dips slightly in forward power stroke, lifts through bottom/back
+      const phaseAngle = cRot + (m > 0 ? 0 : PI);
+      heelUp = 0.14 + 0.18 * Math.cos(phaseAngle + 0.4) * (0.4 + 0.6 * ef);
+      footYaw = -m * 0.05;
+
+      vToe[0] = m * BIXI_CYCLE_GEOM.pedalX * k0;
+      vToe[1] = pedalY * k0 + J[i + 3][1];
+      vToe[2] = (pedalZ - 0.01) * k0;
+    }
 
     // Optional left-foot pavement touch-down at standstill (perched on saddle nose, left toe/ball planted)
     if (k === 0 && foot > 0.001) {
       const liftArc = Math.sin(foot * PI) * 0.045;
-      const groundToeX = -0.215 * k0;
+      const groundToeX = (isMoto ? -0.245 : -0.215) * k0;
       const groundToeY = (BIXI_CYCLE_GEOM.groundLocalY + liftArc) * k0 + J[i + 3][1];
-      const groundToeZ = 0.17 * k0;
+      const groundToeZ = (isMoto ? 0.18 : 0.17) * k0;
       vToe[0] = mix(vToe[0], groundToeX, foot);
       vToe[1] = mix(vToe[1], groundToeY, foot);
       vToe[2] = mix(vToe[2], groundToeZ, foot);
@@ -566,9 +593,9 @@ export function solveBixiCyclePose(
     vA3[1] = vToe[1] + q[3] * ax + q[4] * ay + q[5] * az;
     vA3[2] = vToe[2] + q[6] * ax + q[7] * ay + q[8] * az;
 
-    // Knee pole slightly outward and straight ahead (-Z)
-    vB3[0] = m * (0.14 + (k === 0 ? foot * 0.12 : 0));
-    vB3[1] = 0.1;
+    // Knee pole slightly outward (wider around fuel tank in motorcycle mode) and straight ahead (-Z)
+    vB3[0] = m * ((isMoto ? 0.24 : 0.14) + (k === 0 ? foot * 0.12 : 0));
+    vB3[1] = isMoto ? 0.14 : 0.1;
     vB3[2] = -1;
     reachIK(i, vA3, Lt, Ls, vB3);
     limbLeg(J, i, i + 1, vC3, R_MATS[i]);
@@ -1497,6 +1524,111 @@ function createEbikeConsoleTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
+function createMotoDashTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#0d1016';
+  ctx.fillRect(0, 0, 256, 128);
+
+  const drawDial = (cx: number, cy: number, r: number, label: string, accent: string, needleAngle: number) => {
+    ctx.fillStyle = '#141923';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Crisp radial ticks
+    for (let i = 0; i <= 8; i++) {
+      const a = Math.PI * 0.78 + (i / 8) * Math.PI * 1.44;
+      ctx.strokeStyle = i >= 7 ? '#ef4444' : '#cbd5e1';
+      ctx.lineWidth = i % 2 === 0 ? 3 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (r - 12), cy + Math.sin(a) * (r - 12));
+      ctx.lineTo(cx + Math.cos(a) * (r - 4), cy + Math.sin(a) * (r - 4));
+      ctx.stroke();
+    }
+
+    // Center accent glow arc
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 18, Math.PI * 0.78, Math.PI * 1.85);
+    ctx.stroke();
+
+    // Crisp crimson dial needle
+    ctx.strokeStyle = '#f43f5e';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(needleAngle) * (r - 13), cy + Math.sin(needleAngle) * (r - 13));
+    ctx.stroke();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '700 11px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, cx, cy + r * 0.56);
+  };
+
+  drawDial(66, 66, 52, 'KM/H', '#38bdf8', Math.PI * 1.32);
+  drawDial(190, 66, 52, 'RPM', '#f59e0b', Math.PI * 1.16);
+
+  // Center neutral / MTL pill badge
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(114, 46, 28, 36);
+  ctx.fillStyle = '#22c55e';
+  ctx.font = '800 13px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('MTL', 128, 69);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createMotoPlateTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 160, 96);
+  ctx.strokeStyle = '#1e3a8a';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, 152, 88);
+
+  ctx.fillStyle = '#1d4ed8';
+  ctx.font = '800 16px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('QUÉBEC', 80, 24);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '900 32px -apple-system, sans-serif';
+  ctx.fillText('MTL 80', 80, 62);
+
+  ctx.fillStyle = '#1d4ed8';
+  ctx.font = '700 11px -apple-system, sans-serif';
+  ctx.fillText('Je me souviens', 80, 82);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function createDiscRotorTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const size = 128;
@@ -2009,6 +2141,7 @@ function mergeStaticBikeParts(parts: StaticBikePartSpec[]): THREE.BufferGeometry
 const RIDER_MODEL_URL = './data/vendor/people/mtl_rider.json';
 const HERO_GRIP_BASE_URL = './data/boris/rider';
 const WHEEL_RADIUS_M = 0.335;
+const MOTO_WHEEL_ROLL_RADIUS = 0.371;
 /** Gear ratio ~2.06 wheel revs per crank rev (authentic 3-speed BIXI 2nd gear: ~75 RPM at 20 km/h). */
 const CRANK_METERS_PER_RAD = 0.69;
 
@@ -2057,6 +2190,19 @@ export class BixiBikeRig {
   readonly accentMat: THREE.MeshStandardMaterial;
   readonly bungeeMat: THREE.MeshStandardMaterial;
   readonly badgeMat: THREE.MeshStandardMaterial;
+
+  private readonly bixiBodyGroup = new THREE.Group();
+  private readonly bixiFrontGroup = new THREE.Group();
+  private readonly motoBodyGroup = new THREE.Group();
+  private readonly motoFrontGroup = new THREE.Group();
+  private readonly motoFrontWheel = new THREE.Group();
+  private readonly motoRearWheel = new THREE.Group();
+  private readonly motoLeftLever = new THREE.Group();
+  private readonly motoRightLever = new THREE.Group();
+  private readonly motoTaillightMat: THREE.MeshStandardMaterial;
+  private shadowPlane: THREE.Mesh | null = null;
+  private vehicleMode: VehicleMode = 'classic';
+  private motoWheelAngle = 0;
 
   private readonly leftPedalPivot = new THREE.Group();
   private readonly rightPedalPivot = new THREE.Group();
@@ -2140,9 +2286,15 @@ export class BixiBikeRig {
         );
         shadowPlane.rotation.x = -Math.PI / 2;
         shadowPlane.position.set(0, 0.045, 0.04);
+        this.shadowPlane = shadowPlane;
         this.root.add(shadowPlane);
       }
     }
+
+    this.bixiBodyGroup.name = 'bixi-body-group';
+    this.motoBodyGroup.name = 'moto-body-group';
+    this.motoBodyGroup.visible = false;
+    this.bodyLeanGroup.add(this.bixiBodyGroup, this.motoBodyGroup);
 
     // 2. Authentic Montréal BIXI PBR Materials
     this.frameMat = new THREE.MeshPhysicalMaterial({
@@ -2331,15 +2483,15 @@ export class BixiBikeRig {
     // Rear wheel
     this.rearWheel = makeWheel();
     this.rearWheel.position.set(0, WHEEL_RADIUS_M, 0.57);
-    this.bodyLeanGroup.add(this.rearWheel);
+    this.bixiBodyGroup.add(this.rearWheel);
 
     const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.072, 0.026), taillightMat);
     taillight.position.set(0, 0.5, 0.945);
     taillight.rotation.x = -0.25;
-    this.bodyLeanGroup.add(taillight);
+    this.bixiBodyGroup.add(taillight);
 
     // 4. Iconic Hydroformed Boomerang Step-Through BIXI Main Frame + Static Rear/Rack Assemblies
-    //    Merged by shared material inside `bodyLeanGroup` to minimize draw calls while keeping
+    //    Merged by shared material inside `bixiBodyGroup` to minimize draw calls while keeping
     //    cranks, pedals, wheels, steering, bell, brake levers, rider & guitar untouched.
     const mainBoomerang = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.79, -0.42),
@@ -2371,11 +2523,11 @@ export class BixiBikeRig {
     }
     const mergedBodyFrame = new THREE.Mesh(mergeStaticBikeParts(bodyFrameParts), this.frameMat);
     mergedBodyFrame.castShadow = true;
-    this.bodyLeanGroup.add(mergedBodyFrame);
+    this.bixiBodyGroup.add(mergedBodyFrame);
 
     // Spinning bottom-bracket crankset + counter-rotating level pedals!
     this.crankAssembly.position.set(0, 0.335, 0.14);
-    this.bodyLeanGroup.add(this.crankAssembly);
+    this.bixiBodyGroup.add(this.crankAssembly);
     const crankArmGeo = new THREE.BoxGeometry(0.018, 0.16, 0.026);
     const pedalPlatformGeo = new THREE.BoxGeometry(0.092, 0.022, 0.078);
     const pedalReflectorMat = new THREE.MeshStandardMaterial({
@@ -2563,7 +2715,7 @@ export class BixiBikeRig {
       this.badgeMat,
     );
 
-    this.bodyLeanGroup.add(
+    this.bixiBodyGroup.add(
       mergedBodyDark,
       mergedBodyAlloy,
       mergedSaddle,
@@ -2578,9 +2730,14 @@ export class BixiBikeRig {
     this.frontAssembly.position.set(0, 0, BIXI_CYCLE_GEOM.steerPivotZ);
     this.bodyLeanGroup.add(this.frontAssembly);
 
+    this.bixiFrontGroup.name = 'bixi-front-group';
+    this.motoFrontGroup.name = 'moto-front-group';
+    this.motoFrontGroup.visible = false;
+    this.frontAssembly.add(this.bixiFrontGroup, this.motoFrontGroup);
+
     this.frontWheel = makeWheel();
     this.frontWheel.position.set(0, WHEEL_RADIUS_M, -0.14);
-    this.frontAssembly.add(this.frontWheel);
+    this.bixiFrontGroup.add(this.frontWheel);
 
     const mergedFork = new THREE.Mesh(
       mergeStaticBikeParts([
@@ -2597,7 +2754,7 @@ export class BixiBikeRig {
       ]),
       this.frameMat,
     );
-    this.frontAssembly.add(mergedFork);
+    this.bixiFrontGroup.add(mergedFork);
 
     const frontDarkParts: StaticBikePartSpec[] = [
       {
@@ -2634,7 +2791,7 @@ export class BixiBikeRig {
         rot: [0, rotY, 0],
       });
     }
-    this.frontAssembly.add(new THREE.Mesh(mergeStaticBikeParts(frontDarkParts), darkAnodizedMat));
+    this.bixiFrontGroup.add(new THREE.Mesh(mergeStaticBikeParts(frontDarkParts), darkAnodizedMat));
 
     const stemClamp = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.064, 14), darkAnodizedMat);
     stemClamp.rotation.z = Math.PI / 2;
@@ -2655,7 +2812,7 @@ export class BixiBikeRig {
 
     const stemCap = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.008, 16), this.accentMat);
     stemCap.position.set(0, 1.148, 0.072);
-    this.frontAssembly.add(stemCap);
+    this.bixiFrontGroup.add(stemCap);
 
     const consoleTex = createEbikeConsoleTexture();
     if (consoleTex) this.ownedTextures.push(consoleTex);
@@ -2670,7 +2827,7 @@ export class BixiBikeRig {
     this.ebikeConsole.position.set(0, 1.158, 0.072);
     this.ebikeConsole.rotation.x = 0.32;
     this.ebikeConsole.visible = false;
-    this.frontAssembly.add(this.ebikeConsole);
+    this.bixiFrontGroup.add(this.ebikeConsole);
 
     const barCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.345, 1.092, 0.225),
@@ -2682,7 +2839,7 @@ export class BixiBikeRig {
       new THREE.Vector3(0.345, 1.092, 0.225),
     ]);
     const barMesh = new THREE.Mesh(new THREE.TubeGeometry(barCurve, 40, 0.013, 12, false), satinAlloyMat);
-    this.frontAssembly.add(barMesh);
+    this.bixiFrontGroup.add(barMesh);
 
     const leftGripCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.348, 1.091, 0.228),
@@ -2694,7 +2851,7 @@ export class BixiBikeRig {
       new THREE.Vector3(0.295, 1.104, 0.175),
       new THREE.Vector3(0.348, 1.091, 0.228),
     ]);
-    this.frontAssembly.add(
+    this.bixiFrontGroup.add(
       new THREE.Mesh(
         mergeStaticBikeParts([
           { geo: new THREE.TubeGeometry(leftGripCurve, 14, 0.0195, 12, false) },
@@ -2716,7 +2873,7 @@ export class BixiBikeRig {
     );
     this.bellRingMesh.position.set(-0.194, 1.12, 0.094);
     this.bellRingMesh.rotation.set(0.18, 0.55, Math.PI / 2);
-    this.frontAssembly.add(this.bellRingMesh);
+    this.bixiFrontGroup.add(this.bellRingMesh);
 
     // Authentic right-side Shimano 3-speed twist shifter gear window (`1 2 3`)
     const shifterTex = createShifterWindowTexture();
@@ -2727,9 +2884,9 @@ export class BixiBikeRig {
     );
     shifterWindow.position.set(0.192, 1.136, 0.092);
     shifterWindow.rotation.set(0.32, -0.35, 0);
-    this.frontAssembly.add(shifterWindow);
+    this.bixiFrontGroup.add(shifterWindow);
 
-    const makeBrakeLever = (side: -1 | 1, pivot: THREE.Group) => {
+    const makeBrakeLever = (side: -1 | 1, pivot: THREE.Group, targetParent: THREE.Group, bladeMat: THREE.Material) => {
       pivot.position.set(side * 0.21, 1.106, 0.096);
       pivot.rotation.y = side * -0.58;
       const perch = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.026, 0.036), darkAnodizedMat);
@@ -2739,12 +2896,12 @@ export class BixiBikeRig {
         new THREE.Vector3(side * 0.055, -0.008, -0.038),
         new THREE.Vector3(side * 0.115, -0.012, -0.024),
       ]);
-      const blade = new THREE.Mesh(new THREE.TubeGeometry(bladeCurve, 12, 0.0055, 8, false), satinAlloyMat);
+      const blade = new THREE.Mesh(new THREE.TubeGeometry(bladeCurve, 12, 0.0055, 8, false), bladeMat);
       pivot.add(blade);
-      this.frontAssembly.add(pivot);
+      targetParent.add(pivot);
     };
-    makeBrakeLever(-1, this.leftBrakeLever);
-    makeBrakeLever(1, this.rightBrakeLever);
+    makeBrakeLever(-1, this.leftBrakeLever, this.bixiFrontGroup, satinAlloyMat);
+    makeBrakeLever(1, this.rightBrakeLever, this.bixiFrontGroup, satinAlloyMat);
 
     const leftBrakeCableCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.186, 1.102, 0.082),
@@ -2764,7 +2921,7 @@ export class BixiBikeRig {
       new THREE.Vector3(0.084, 0.952, 0.028),
       new THREE.Vector3(0.032, 0.842, 0.018),
     ]);
-    this.frontAssembly.add(
+    this.bixiFrontGroup.add(
       new THREE.Mesh(
         mergeStaticBikeParts([
           { geo: new THREE.TubeGeometry(leftBrakeCableCurve, 18, 0.0036, 6, false) },
@@ -2774,6 +2931,637 @@ export class BixiBikeRig {
         cableMat,
       ),
     );
+
+    // 6b. Sleek Montréal Café-Naked Motorcycle Chassis (low-draw-call merged PBR assemblies)
+    const motoTankMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1e2530, // glossy deep midnight slate metallic
+      metalness: 0.42,
+      roughness: 0.22,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.1,
+    });
+    const motoCrimsonMat = new THREE.MeshPhysicalMaterial({
+      color: 0xb91c2b, // Montréal café-sport deep crimson metallic
+      metalness: 0.36,
+      roughness: 0.24,
+      clearcoat: 0.88,
+      clearcoatRoughness: 0.12,
+    });
+    const motoChassisDarkMat = new THREE.MeshStandardMaterial({
+      color: 0x1a1e26,
+      roughness: 0.46,
+      metalness: 0.62,
+    });
+    const motoChromeMat = new THREE.MeshStandardMaterial({
+      color: 0xd8dfe8,
+      roughness: 0.16,
+      metalness: 0.94,
+    });
+    const motoAlloyWheelMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4252,
+      roughness: 0.3,
+      metalness: 0.84,
+    });
+    const motoTireMat = new THREE.MeshStandardMaterial({
+      color: 0x15171c,
+      roughness: 0.84,
+      metalness: 0.05,
+    });
+    const motoSeatMat = new THREE.MeshStandardMaterial({
+      color: 0x191a1f,
+      roughness: 0.72,
+      metalness: 0.06,
+    });
+    const motoHeadlampLedMat = new THREE.MeshStandardMaterial({
+      color: 0xfff8e7,
+      emissive: 0xffe9b3,
+      emissiveIntensity: 2.3,
+      roughness: 0.15,
+      metalness: 0.05,
+    });
+    const motoFlyscreenMat = new THREE.MeshPhysicalMaterial({
+      color: 0x111827,
+      roughness: 0.08,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.52,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+    });
+    this.motoTaillightMat = new THREE.MeshStandardMaterial({
+      color: 0xff2233,
+      emissive: 0xff1e2d,
+      emissiveIntensity: 1.6,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+
+    const buildMotoWheel = (isRear: boolean): THREE.Group => {
+      const grp = new THREE.Group();
+      const tireScaleX = isRear ? 1.04 : 0.78;
+      const rimScaleX = isRear ? 1.48 : 1.14;
+      const stripeX = isRear ? 0.045 : 0.032;
+      const hubLen = isRear ? 0.19 : 0.155;
+
+      // Meatier street rubber tire (outer radius = 0.285 + 0.086 = 0.371m -> bottom = -0.036m)
+      const tire = new THREE.Mesh(new THREE.TorusGeometry(0.285, 0.086, 14, 34), motoTireMat);
+      tire.rotation.y = Math.PI / 2;
+      tire.scale.set(1, 1, tireScaleX);
+      tire.castShadow = true;
+      grp.add(tire);
+
+      // Merged 6-Y-spoke gunmetal alloy wheel + machined hub
+      const alloyParts: StaticBikePartSpec[] = [
+        {
+          geo: new THREE.TorusGeometry(0.228, 0.023, 10, 30),
+          rot: [0, Math.PI / 2, 0],
+          scale: [1, 1, rimScaleX],
+        },
+        {
+          geo: new THREE.CylinderGeometry(0.056, 0.056, hubLen, 16),
+          rot: [0, 0, Math.PI / 2],
+        },
+      ];
+      for (let i = 0; i < 6; i++) {
+        const baseA = (i / 6) * Math.PI * 2;
+        for (const sgn of [-1, 1]) {
+          const a = baseA + sgn * 0.14;
+          const rMid = 0.138;
+          alloyParts.push({
+            geo: new THREE.BoxGeometry(0.016, 0.175, 0.014),
+            pos: [sgn * 0.012, Math.cos(a) * rMid, Math.sin(a) * rMid],
+            rot: [a - sgn * 0.1, 0, 0],
+          });
+        }
+      }
+      const alloyMesh = new THREE.Mesh(mergeStaticBikeParts(alloyParts), motoAlloyWheelMat);
+      alloyMesh.castShadow = true;
+      grp.add(alloyMesh);
+
+      // Crimson rim accent stripe rings
+      const stripeMesh = new THREE.Mesh(
+        mergeStaticBikeParts([
+          {
+            geo: new THREE.TorusGeometry(0.244, 0.0055, 6, 30),
+            pos: [-stripeX, 0, 0],
+            rot: [0, Math.PI / 2, 0],
+          },
+          {
+            geo: new THREE.TorusGeometry(0.244, 0.0055, 6, 30),
+            pos: [stripeX, 0, 0],
+            rot: [0, Math.PI / 2, 0],
+          },
+        ]),
+        motoCrimsonMat,
+      );
+      grp.add(stripeMesh);
+
+      // Large drilled stainless brake disc rotor(s) (twin front discs, single rear disc + sprocket)
+      const discParts: StaticBikePartSpec[] = [];
+      if (isRear) {
+        const rearRotor = new THREE.CylinderGeometry(0.118, 0.118, 0.005, 24);
+        rearRotor.rotateZ(Math.PI / 2);
+        discParts.push({ geo: rearRotor, pos: [0.082, 0, 0] });
+        const sprocket = new THREE.CylinderGeometry(0.095, 0.095, 0.007, 18);
+        sprocket.rotateZ(Math.PI / 2);
+        discParts.push({ geo: sprocket, pos: [-0.082, 0, 0] });
+      } else {
+        for (const side of [-1, 1]) {
+          const frontRotor = new THREE.CylinderGeometry(0.142, 0.142, 0.005, 24);
+          frontRotor.rotateZ(Math.PI / 2);
+          discParts.push({ geo: frontRotor, pos: [side * 0.064, 0, 0] });
+        }
+      }
+      grp.add(new THREE.Mesh(mergeStaticBikeParts(discParts), discRotorMat));
+
+      return grp;
+    };
+
+    // Motorcycle rear wheel
+    this.motoRearWheel.add(buildMotoWheel(true));
+    this.motoRearWheel.position.set(0, WHEEL_RADIUS_M, 0.68);
+    this.motoBodyGroup.add(this.motoRearWheel);
+
+    // Motorcycle main dark chassis: engine crankcase, finned cylinders, radiator, swingarm, belly pan, hugger & tail tidy
+    const motoDarkBodyParts: StaticBikePartSpec[] = [
+      // Headstock steering neck
+      {
+        geo: new THREE.CylinderGeometry(0.036, 0.04, 0.24, 12),
+        pos: [0, 0.87, -0.41],
+        rot: [0.358, 0, 0],
+      },
+      // Main twin-cylinder engine crankcase & gearbox block
+      {
+        geo: new THREE.BoxGeometry(0.24, 0.25, 0.34),
+        pos: [0, 0.42, -0.02],
+      },
+      // Twin forward-tilted cylinder barrels
+      {
+        geo: new THREE.BoxGeometry(0.21, 0.23, 0.18),
+        pos: [0, 0.62, -0.14],
+        rot: [-0.28, 0, 0],
+      },
+      // Front liquid-cooled radiator core
+      {
+        geo: new THREE.BoxGeometry(0.26, 0.22, 0.055),
+        pos: [0, 0.56, -0.35],
+        rot: [0.22, 0, 0],
+      },
+      // Aerodynamic lower chin/belly fairing pan
+      {
+        geo: new THREE.BoxGeometry(0.22, 0.1, 0.34),
+        pos: [0, 0.245, -0.15],
+        rot: [0.14, 0, 0],
+      },
+      // Rear swingarm pivot block & central monoshock damper body
+      {
+        geo: new THREE.BoxGeometry(0.22, 0.1, 0.12),
+        pos: [0, 0.4, 0.2],
+      },
+      {
+        geo: new THREE.CylinderGeometry(0.022, 0.022, 0.28, 10),
+        pos: [0, 0.58, 0.33],
+        rot: [-0.52, 0, 0],
+      },
+      // Rear wheel hugger fender
+      {
+        geo: new THREE.TorusGeometry(0.386, 0.055, 8, 18, Math.PI * 0.52),
+        pos: [0, WHEEL_RADIUS_M, 0.68],
+        rot: [0, Math.PI / 2, 0.22],
+        scale: [1, 1, 1.55],
+      },
+      // Sleek rear tail-tidy license plate stalk
+      {
+        geo: new THREE.BoxGeometry(0.048, 0.19, 0.022),
+        pos: [0, 0.81, 0.89],
+        rot: [-0.46, 0, 0],
+      },
+      // Underseat battery/airbox housing
+      {
+        geo: new THREE.BoxGeometry(0.2, 0.16, 0.34),
+        pos: [0, 0.72, 0.24],
+      },
+      // Rear brake caliper
+      {
+        geo: new THREE.BoxGeometry(0.036, 0.055, 0.068),
+        pos: [0.095, 0.43, 0.63],
+      },
+      // Dark hollow exhaust bore end-caps on twin upswept mufflers
+      {
+        geo: new THREE.CylinderGeometry(0.041, 0.041, 0.012, 14),
+        pos: [-0.185, 0.533, 0.86],
+        rot: [1.14, -0.05, 0],
+      },
+      {
+        geo: new THREE.CylinderGeometry(0.041, 0.041, 0.012, 14),
+        pos: [0.185, 0.533, 0.86],
+        rot: [1.14, 0.05, 0],
+      },
+    ];
+    // Horizontal cylinder cooling fins & twin swingarm beams + subframe rails
+    for (let f = 0; f < 4; f++) {
+      motoDarkBodyParts.push({
+        geo: new THREE.BoxGeometry(0.235, 0.012, 0.205),
+        pos: [0, 0.55 + f * 0.042, -0.13 - f * 0.012],
+        rot: [-0.28, 0, 0],
+      });
+    }
+    for (const side of [-1, 1]) {
+      // Twin boxed rear swingarm arms
+      motoDarkBodyParts.push({
+        geo: new THREE.BoxGeometry(0.032, 0.062, 0.5),
+        pos: [side * 0.115, 0.365, 0.44],
+        rot: [0.13, 0, 0],
+      });
+      // Footpeg bracket hangers
+      motoDarkBodyParts.push({
+        geo: new THREE.BoxGeometry(0.022, 0.12, 0.09),
+        pos: [side * 0.135, 0.39, 0.16],
+        rot: [0.22, 0, 0],
+      });
+      // Rear subframe structural spars
+      motoDarkBodyParts.push({
+        geo: new THREE.CylinderGeometry(0.014, 0.016, 0.58, 8),
+        pos: [side * 0.095, 0.82, 0.5],
+        rot: [1.32, 0, 0],
+      });
+    }
+    const mergedMotoChassisDark = new THREE.Mesh(
+      mergeStaticBikeParts(motoDarkBodyParts),
+      motoChassisDarkMat,
+    );
+    mergedMotoChassisDark.castShadow = true;
+    mergedMotoChassisDark.receiveShadow = true;
+    this.motoBodyGroup.add(mergedMotoChassisDark);
+
+    // Sculpted glossy dark-slate fuel tank + side shrouds + aerodynamic tail cowl
+    const motoTankParts: StaticBikePartSpec[] = [
+      // Broad forward fuel tank shoulders (teardrop crest ahead of rider's knees)
+      {
+        geo: new THREE.SphereGeometry(0.185, 18, 14),
+        pos: [0, 0.855, -0.17],
+        scale: [0.88, 0.72, 1.38],
+      },
+      // Narrowed rear tank taper nestled neatly between rider's knees
+      {
+        geo: new THREE.SphereGeometry(0.145, 16, 12),
+        pos: [0, 0.84, 0.02],
+        scale: [0.76, 0.64, 1.15],
+      },
+      // Lower tank skirt bridging smoothly to frame
+      {
+        geo: new THREE.BoxGeometry(0.24, 0.11, 0.36),
+        pos: [0, 0.76, -0.12],
+        rot: [0.14, 0, 0],
+      },
+      // Sculpted aerodynamic rear tail cowl flanking passenger seat
+      {
+        geo: new THREE.SphereGeometry(0.145, 14, 10),
+        pos: [0, 0.905, 0.68],
+        scale: [0.86, 0.42, 1.48],
+      },
+    ];
+    for (const side of [-1, 1]) {
+      // Sculpted angled radiator side shrouds
+      motoTankParts.push({
+        geo: new THREE.BoxGeometry(0.032, 0.21, 0.19),
+        pos: [side * 0.148, 0.69, -0.25],
+        rot: [0.34, side * 0.16, side * -0.12],
+      });
+    }
+    const mergedMotoTank = new THREE.Mesh(mergeStaticBikeParts(motoTankParts), motoTankMat);
+    mergedMotoTank.castShadow = true;
+    mergedMotoTank.receiveShadow = true;
+    this.motoBodyGroup.add(mergedMotoTank);
+
+    // Montréal crimson metallic accents: tank racing crest, tubular steel trellis frame, tail trim & shock spring
+    const motoCrimsonParts: StaticBikePartSpec[] = [
+      // Sleek tank center racing spine stripe
+      {
+        geo: new THREE.SphereGeometry(0.188, 14, 10),
+        pos: [0, 0.864, -0.16],
+        scale: [0.24, 0.72, 1.34],
+      },
+      // Rear monoshock crimson coil spring
+      {
+        geo: new THREE.CylinderGeometry(0.036, 0.036, 0.16, 12),
+        pos: [0, 0.58, 0.33],
+        rot: [-0.52, 0, 0],
+      },
+      // Crimson tail-cowl accent ridge
+      {
+        geo: new THREE.BoxGeometry(0.075, 0.025, 0.24),
+        pos: [0, 0.958, 0.72],
+        rot: [-0.08, 0, 0],
+      },
+    ];
+    for (const side of [-1, 1]) {
+      // Iconic exposed tubular steel trellis frame rails
+      const trellisTop = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.075, 0.89, -0.37),
+        new THREE.Vector3(side * 0.125, 0.72, -0.06),
+        new THREE.Vector3(side * 0.105, 0.52, 0.2),
+      ]);
+      const trellisMid = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.08, 0.78, -0.36),
+        new THREE.Vector3(side * 0.122, 0.63, -0.04),
+        new THREE.Vector3(side * 0.105, 0.44, 0.19),
+      ]);
+      motoCrimsonParts.push(
+        { geo: new THREE.TubeGeometry(trellisTop, 16, 0.015, 8, false) },
+        { geo: new THREE.TubeGeometry(trellisMid, 16, 0.013, 8, false) },
+        // Tank side crimson emblem flare
+        {
+          geo: new THREE.BoxGeometry(0.018, 0.048, 0.22),
+          pos: [side * 0.155, 0.835, -0.17],
+          rot: [0.06, side * 0.12, side * 0.18],
+        },
+      );
+    }
+    const mergedMotoCrimson = new THREE.Mesh(
+      mergeStaticBikeParts(motoCrimsonParts),
+      motoCrimsonMat,
+    );
+    mergedMotoCrimson.castShadow = true;
+    this.motoBodyGroup.add(mergedMotoCrimson);
+
+    // Dual swept chrome/brushed-stainless exhaust headers + twin upswept mufflers + aluminum footpegs + filler cap
+    const motoChromeParts: StaticBikePartSpec[] = [
+      // Brushed alloy flush fuel cap on tank crest
+      {
+        geo: new THREE.CylinderGeometry(0.036, 0.038, 0.012, 16),
+        pos: [0, 0.992, -0.15],
+        rot: [0.1, 0, 0],
+      },
+      // Engine clutch side-cover brushed ring (right) & stator cover (left)
+      {
+        geo: new THREE.CylinderGeometry(0.078, 0.078, 0.028, 16),
+        pos: [0.125, 0.39, 0.01],
+        rot: [0, 0, Math.PI / 2],
+      },
+      {
+        geo: new THREE.CylinderGeometry(0.068, 0.068, 0.026, 16),
+        pos: [-0.125, 0.39, -0.03],
+        rot: [0, 0, Math.PI / 2],
+      },
+      // Swingarm axle bolts
+      {
+        geo: new THREE.CylinderGeometry(0.022, 0.022, 0.265, 12),
+        pos: [0, 0.335, 0.68],
+        rot: [0, 0, Math.PI / 2],
+      },
+    ];
+    for (const side of [-1, 1]) {
+      // Swept exhaust header curving from cylinder head under belly up into dual rear mufflers
+      const headerCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.088, 0.58, -0.24),
+        new THREE.Vector3(side * 0.105, 0.34, -0.25),
+        new THREE.Vector3(side * 0.125, 0.25, -0.06),
+        new THREE.Vector3(side * 0.152, 0.27, 0.24),
+        new THREE.Vector3(side * 0.172, 0.35, 0.48),
+      ]);
+      motoChromeParts.push(
+        { geo: new THREE.TubeGeometry(headerCurve, 22, 0.021, 10, false) },
+        // Twin upswept tapered sport muffler canisters flanking the rear wheel
+        {
+          geo: new THREE.CylinderGeometry(0.052, 0.036, 0.42, 14),
+          pos: [side * 0.184, 0.445, 0.67],
+          rot: [1.14, side * 0.05, 0],
+        },
+        // Machined aluminum rider footpegs (aligned cleanly with MakeHuman rider boots!)
+        {
+          geo: new THREE.CylinderGeometry(0.014, 0.014, 0.095, 10),
+          pos: [side * (BIXI_CYCLE_GEOM.motoPegX - 0.022), BIXI_CYCLE_GEOM.motoPegY - 0.015, BIXI_CYCLE_GEOM.motoPegZ],
+          rot: [0, 0, Math.PI / 2],
+        },
+        // Toe shifter (left) & rear brake pedal (right)
+        {
+          geo: new THREE.BoxGeometry(0.016, 0.014, 0.09),
+          pos: [side * 0.185, 0.355, 0.09],
+        },
+      );
+    }
+    const mergedMotoChrome = new THREE.Mesh(mergeStaticBikeParts(motoChromeParts), motoChromeMat);
+    mergedMotoChrome.castShadow = true;
+    this.motoBodyGroup.add(mergedMotoChrome);
+
+    // Sculpted stepped café-sport leather seat (rider seat dish top at y=0.90, z=0.14..0.46)
+    const mergedMotoSeat = new THREE.Mesh(
+      mergeStaticBikeParts([
+        {
+          geo: new THREE.BoxGeometry(0.25, 0.082, 0.36),
+          pos: [0, 0.858, 0.29],
+          rot: [-0.04, 0, 0],
+        },
+        {
+          geo: new THREE.CapsuleGeometry(0.042, 0.26, 6, 12),
+          pos: [0, 0.865, 0.29],
+          rot: [Math.PI / 2, 0, 0],
+          scale: [2.85, 1.0, 0.95],
+        },
+        // Raised sculpted passenger pillion pad
+        {
+          geo: new THREE.CapsuleGeometry(0.044, 0.18, 6, 10),
+          pos: [0, 0.945, 0.62],
+          rot: [Math.PI / 2 - 0.08, 0, 0],
+          scale: [2.15, 1.0, 0.85],
+        },
+      ]),
+      motoSeatMat,
+    );
+    mergedMotoSeat.castShadow = true;
+    this.motoBodyGroup.add(mergedMotoSeat);
+
+    // Sleek glowing red LED tail + brake light bar (flares brightly under braking!)
+    const motoTaillightMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.032, 0.026),
+      this.motoTaillightMat,
+    );
+    motoTaillightMesh.position.set(0, 0.915, 0.862);
+    motoTaillightMesh.rotation.x = -0.22;
+    this.motoBodyGroup.add(motoTaillightMesh);
+
+    // Crisp Québec mini motorcycle license plate
+    const motoPlateTex = createMotoPlateTexture();
+    if (motoPlateTex) this.ownedTextures.push(motoPlateTex);
+    const motoPlateMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.084, 0.008),
+      new THREE.MeshStandardMaterial({
+        ...(motoPlateTex ? { map: motoPlateTex } : {}),
+        color: motoPlateTex ? 0xffffff : 0xf8fafc,
+        roughness: 0.38,
+        metalness: 0.18,
+      }),
+    );
+    motoPlateMesh.position.set(0, 0.745, 0.935);
+    motoPlateMesh.rotation.x = -0.44;
+    this.motoBodyGroup.add(motoPlateMesh);
+
+    // Motorcycle front steering assembly (inside `motoFrontGroup`, child of `frontAssembly` at z = -0.44)
+    this.motoFrontWheel.add(buildMotoWheel(false));
+    this.motoFrontWheel.position.set(0, WHEEL_RADIUS_M, -0.22);
+    this.motoFrontGroup.add(this.motoFrontWheel);
+
+    const motoFrontDarkParts: StaticBikePartSpec[] = [
+      // Upper & lower triple-tree bridges
+      { geo: new THREE.BoxGeometry(0.24, 0.026, 0.074), pos: [0, 1.03, 0.036] },
+      { geo: new THREE.BoxGeometry(0.24, 0.028, 0.072), pos: [0, 0.83, -0.035] },
+      // Steering stem tube & handlebar risers
+      { geo: new THREE.CylinderGeometry(0.026, 0.028, 0.24, 12), pos: [0, 0.93, 0.0], rot: [0.358, 0, 0] },
+      { geo: new THREE.CylinderGeometry(0.018, 0.02, 0.095, 10), pos: [-0.044, 1.072, 0.056], rot: [0.32, 0, 0] },
+      { geo: new THREE.CylinderGeometry(0.018, 0.02, 0.095, 10), pos: [0.044, 1.072, 0.056], rot: [0.32, 0, 0] },
+      // Sculpted sport front fender hugging front tire
+      {
+        geo: new THREE.TorusGeometry(0.382, 0.044, 8, 18, Math.PI * 0.56),
+        pos: [0, WHEEL_RADIUS_M, -0.22],
+        rot: [0, Math.PI / 2, 0.28],
+        scale: [1, 1, 1.48],
+      },
+      // Round headlamp deep bullet housing bucket (wide 0.104m rim facing forward -Z)
+      {
+        geo: new THREE.CylinderGeometry(0.068, 0.104, 0.145, 22),
+        pos: [0, 0.905, -0.155],
+        rot: [Math.PI / 2, 0, 0],
+      },
+      // Instrument cluster housing pod
+      {
+        geo: new THREE.BoxGeometry(0.185, 0.088, 0.045),
+        pos: [0, 1.132, -0.018],
+        rot: [-0.62, 0, 0],
+      },
+      // Chunky knurled rubber motorcycle grips aligned to exact MakeHuman & FP hand coordinates!
+      { geo: new THREE.TubeGeometry(leftGripCurve, 14, 0.0215, 12, false) },
+      { geo: new THREE.TubeGeometry(rightGripCurve, 14, 0.0215, 12, false) },
+      // Left & right handlebar switch pods (lights/signals/engine kill)
+      { geo: new THREE.BoxGeometry(0.042, 0.046, 0.044), pos: [-0.222, 1.116, 0.104], rot: [0, 0.65, 0] },
+      { geo: new THREE.BoxGeometry(0.042, 0.046, 0.044), pos: [0.222, 1.116, 0.104], rot: [0, -0.65, 0] },
+      // Braided front brake & clutch lines
+      { geo: new THREE.TubeGeometry(leftBrakeCableCurve, 18, 0.0044, 6, false) },
+      { geo: new THREE.TubeGeometry(rightBrakeCableCurve, 18, 0.0044, 6, false) },
+    ];
+    for (const side of [-1, 1]) {
+      // Lower fork axle pinch blocks & radial twin front brake calipers
+      motoFrontDarkParts.push(
+        { geo: new THREE.BoxGeometry(0.044, 0.064, 0.056), pos: [side * 0.096, 0.34, -0.22] },
+        { geo: new THREE.BoxGeometry(0.036, 0.068, 0.054), pos: [side * 0.078, 0.365, -0.115], rot: [-0.35, 0, 0] },
+        // Sleek compact mirror stalks & oval housings (clean in cockpit view)
+        { geo: new THREE.CylinderGeometry(0.0055, 0.0055, 0.145, 8), pos: [side * 0.255, 1.175, 0.092], rot: [0.08, 0, side * -0.58] },
+        { geo: new THREE.SphereGeometry(0.042, 12, 8), pos: [side * 0.325, 1.225, 0.086], scale: [1.35, 0.72, 0.35] },
+      );
+    }
+    const mergedMotoFrontDark = new THREE.Mesh(
+      mergeStaticBikeParts(motoFrontDarkParts),
+      motoChassisDarkMat,
+    );
+    mergedMotoFrontDark.castShadow = true;
+    this.motoFrontGroup.add(mergedMotoFrontDark);
+
+    // Twin gleaming telescopic front fork tubes, fat tapered handlebars, headlamp bezel & bar-end weights
+    const motoFrontAlloyParts: StaticBikePartSpec[] = [
+      // Tapered brushed-alloy motorcycle handlebars matching exact grip curve
+      { geo: new THREE.TubeGeometry(barCurve, 40, 0.0155, 12, false) },
+      // Chrome round headlamp bezel ring
+      { geo: new THREE.TorusGeometry(0.104, 0.011, 10, 26), pos: [0, 0.905, -0.226] },
+      // Front wheel axle pin
+      { geo: new THREE.CylinderGeometry(0.018, 0.018, 0.225, 12), pos: [0, 0.335, -0.22], rot: [0, 0, Math.PI / 2] },
+    ];
+    for (const side of [-1, 1]) {
+      // Twin inverted telescopic front fork upper outer tubes & lower chrome stanchions
+      motoFrontAlloyParts.push(
+        {
+          geo: new THREE.CylinderGeometry(0.025, 0.024, 0.42, 12),
+          pos: [side * 0.096, 0.84, -0.032],
+          rot: [0.358, 0, 0],
+        },
+        {
+          geo: new THREE.CylinderGeometry(0.0185, 0.0185, 0.38, 12),
+          pos: [side * 0.096, 0.515, -0.154],
+          rot: [0.358, 0, 0],
+        },
+        // Brushed bar-end weights
+        {
+          geo: new THREE.CylinderGeometry(0.019, 0.017, 0.024, 12),
+          pos: [side * 0.356, 1.089, 0.236],
+          rot: [0.16, side * -0.78, Math.PI / 2],
+        },
+        // Mirror reflective silver lenses
+        {
+          geo: new THREE.CircleGeometry(0.036, 14),
+          pos: [side * 0.325, 1.225, 0.102],
+          scale: [1.3, 0.68, 1],
+        },
+      );
+    }
+    const mergedMotoFrontAlloy = new THREE.Mesh(
+      mergeStaticBikeParts(motoFrontAlloyParts),
+      motoChromeMat,
+    );
+    mergedMotoFrontAlloy.castShadow = true;
+    this.motoFrontGroup.add(mergedMotoFrontAlloy);
+
+    // Sculpted crimson headlamp brow cowl & front fender center flare
+    const mergedMotoFrontCrimson = new THREE.Mesh(
+      mergeStaticBikeParts([
+        {
+          geo: new THREE.TorusGeometry(0.114, 0.022, 10, 24, Math.PI * 1.15),
+          pos: [0, 0.915, -0.205],
+          rot: [0.15, 0, -0.24],
+        },
+        {
+          geo: new THREE.BoxGeometry(0.18, 0.068, 0.12),
+          pos: [0, 1.022, -0.145],
+          rot: [-0.42, 0, 0],
+        },
+        {
+          geo: new THREE.TorusGeometry(0.394, 0.016, 6, 16, Math.PI * 0.44),
+          pos: [0, WHEEL_RADIUS_M, -0.22],
+          rot: [0, Math.PI / 2, 0.35],
+        },
+      ]),
+      motoCrimsonMat,
+    );
+    mergedMotoFrontCrimson.castShadow = true;
+    this.motoFrontGroup.add(mergedMotoFrontCrimson);
+
+    // Glowing round LED headlamp DRL ring + twin projector lenses (proud of bucket front at -0.2275)
+    const motoHeadlampLed = new THREE.Mesh(
+      mergeStaticBikeParts([
+        { geo: new THREE.TorusGeometry(0.084, 0.0085, 8, 28), pos: [0, 0.905, -0.231] },
+        { geo: new THREE.CircleGeometry(0.032, 16), pos: [0, 0.922, -0.23], rot: [0, Math.PI, 0] },
+        { geo: new THREE.CircleGeometry(0.024, 16), pos: [0, 0.875, -0.23], rot: [0, Math.PI, 0] },
+      ]),
+      motoHeadlampLedMat,
+    );
+    this.motoFrontGroup.add(motoHeadlampLed);
+
+    // Convex headlamp clear glass dome + low smoked aero flyscreen (zero `transmission` pass!)
+    const motoHeadlampGlassGeo = new THREE.SphereGeometry(0.098, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    motoHeadlampGlassGeo.rotateX(-Math.PI / 2);
+    motoHeadlampGlassGeo.scale(1, 1, 0.42);
+    const motoHeadlampGlass = new THREE.Mesh(motoHeadlampGlassGeo, headlampGlassMat);
+    motoHeadlampGlass.position.set(0, 0.905, -0.228);
+    const motoFlyscreen = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.135, 0.012), motoFlyscreenMat);
+    motoFlyscreen.position.set(0, 1.088, -0.105);
+    motoFlyscreen.rotation.x = -0.62;
+    this.motoFrontGroup.add(motoHeadlampGlass, motoFlyscreen);
+
+    // Crisp backlit twin-dial motorcycle speedometer/tachometer cluster (proud of pod face along tilted normal)
+    const motoDashTex = createMotoDashTexture();
+    if (motoDashTex) this.ownedTextures.push(motoDashTex);
+    const motoDashMat = new THREE.MeshStandardMaterial({
+      ...(motoDashTex ? { map: motoDashTex, emissiveMap: motoDashTex } : {}),
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.72,
+      roughness: 0.22,
+    });
+    const motoDashMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.172, 0.078), motoDashMat);
+    motoDashMesh.position.set(0, 1.1465, 0.002);
+    motoDashMesh.rotation.x = -0.62;
+    this.motoFrontGroup.add(motoDashMesh);
+
+    // Anodized clutch & front brake levers on motorcycle handlebars
+    makeBrakeLever(-1, this.motoLeftLever, this.motoFrontGroup, motoChassisDarkMat);
+    makeBrakeLever(1, this.motoRightLever, this.motoFrontGroup, motoChassisDarkMat);
 
     // First-person sculpted hands (steer with bars) + shoulder-anchored ribbed sleeves (in bike space)
     this.firstPersonHandsGroup.name = 'bixi-fp-hands-group';
@@ -3008,20 +3796,22 @@ export class BixiBikeRig {
 
   private poseRider(steerAngle: number, speedMs: number): void {
     if (!this.riderAsset || !this.riderMesh) return;
+    const isMoto = this.vehicleMode === 'motorcycle';
     solveBixiCyclePose(
       this.riderAsset,
       {
         crankRot: this.crankAssembly.rotation.x,
         scale: this.riderAsset.bixiScale,
         steerAngle,
-        effort: this.effortSmoothed,
+        effort: isMoto ? 0 : this.effortSmoothed,
         timeSec: this.elapsedSec,
         seed: 24,
         lookYaw: steerAngle * 0.65,
-        nod: speedMs > 7 ? 0.06 : 0.02,
+        nod: isMoto ? (speedMs > 12 ? 0.09 : 0.03) : speedMs > 7 ? 0.06 : 0.02,
         footDown: this.footDownBlend,
-        bellBlend: this.bellJiggle,
-        swing: 1.0,
+        bellBlend: isMoto ? 0 : this.bellJiggle,
+        swing: isMoto ? 0 : 1.0,
+        motorcycle: isMoto,
       },
       this.riderBoneData,
       this._chestMatrix,
@@ -3038,14 +3828,43 @@ export class BixiBikeRig {
     this.syncVisibility();
   }
 
+  getVehicleMode(): VehicleMode {
+    return this.vehicleMode;
+  }
+
+  setVehicleMode(mode: VehicleMode): void {
+    this.vehicleMode = mode;
+    const isMoto = mode === 'motorcycle';
+    const isEbike = mode === 'ebike';
+
+    this.bixiBodyGroup.visible = !isMoto;
+    this.bixiFrontGroup.visible = !isMoto;
+    this.motoBodyGroup.visible = isMoto;
+    this.motoFrontGroup.visible = isMoto;
+
+    if (!isMoto) {
+      this.frameMat.color.setHex(isEbike ? 0x0077ed : 0x4b5563);
+      this.accentMat.color.setHex(isEbike ? 0x0ea5e9 : 0xd92d38);
+      this.bungeeMat.color.setHex(isEbike ? 0x0077ed : 0xd92d38);
+      this.badgeMat.map = isEbike ? this.ebikeBadgeTex : this.classicBadgeTex;
+      this.badgeMat.color.setHex(this.badgeMat.map ? 0xffffff : isEbike ? 0x0077ed : 0xd92d38);
+      this.badgeMat.needsUpdate = true;
+      this.ebikeConsole.visible = isEbike;
+    } else {
+      this.ebikeConsole.visible = false;
+    }
+
+    if (this.shadowPlane) {
+      this.shadowPlane.scale.set(isMoto ? 1.24 : 1.0, isMoto ? 1.14 : 1.0, 1.0);
+    }
+
+    if (this.riderReady) {
+      this.poseRider(this.lastSteerAngle, 0);
+    }
+  }
+
   setEbike(isEbike: boolean): void {
-    this.frameMat.color.setHex(isEbike ? 0x0077ed : 0x4b5563);
-    this.accentMat.color.setHex(isEbike ? 0x0ea5e9 : 0xd92d38);
-    this.bungeeMat.color.setHex(isEbike ? 0x0077ed : 0xd92d38);
-    this.badgeMat.map = isEbike ? this.ebikeBadgeTex : this.classicBadgeTex;
-    this.badgeMat.color.setHex(this.badgeMat.map ? 0xffffff : isEbike ? 0x0077ed : 0xd92d38);
-    this.badgeMat.needsUpdate = true;
-    this.ebikeConsole.visible = isEbike;
+    this.setVehicleMode(isEbike ? 'ebike' : 'classic');
   }
 
   triggerBellAnimation(): void {
@@ -3062,15 +3881,22 @@ export class BixiBikeRig {
   }): void {
     const { dt, speedMs, steerAngle, hopY, pedaling, braking = false } = params;
     const clampedDt = Math.min(0.05, Math.max(0, dt));
+    const isMoto = this.vehicleMode === 'motorcycle';
     this.elapsedSec += clampedDt;
 
     // Wheel spin locked exactly to travel distance
-    this.wheelAngle -= (speedMs * clampedDt) / WHEEL_RADIUS_M;
-    this.frontWheel.rotation.x = this.wheelAngle;
-    this.rearWheel.rotation.x = this.wheelAngle;
+    if (isMoto) {
+      this.motoWheelAngle -= (speedMs * clampedDt) / MOTO_WHEEL_ROLL_RADIUS;
+      this.motoFrontWheel.rotation.x = this.motoWheelAngle;
+      this.motoRearWheel.rotation.x = this.motoWheelAngle;
+    } else {
+      this.wheelAngle -= (speedMs * clampedDt) / WHEEL_RADIUS_M;
+      this.frontWheel.rotation.x = this.wheelAngle;
+      this.rearWheel.rotation.x = this.wheelAngle;
+    }
 
-    // Crank cadence strictly locked to wheel speed when pedaling (freewheels when coasting)
-    const isActivelyPedaling = pedaling && speedMs > 0.15;
+    // Crank cadence strictly locked to wheel speed when pedaling on BIXI (hidden & idle on motorcycle)
+    const isActivelyPedaling = !isMoto && pedaling && speedMs > 0.15;
     if (isActivelyPedaling) {
       this.crankAssembly.rotation.x -= (speedMs * clampedDt) / CRANK_METERS_PER_RAD;
     }
@@ -3085,11 +3911,16 @@ export class BixiBikeRig {
       this.updateFirstPersonSleeves(steerAngle);
     }
 
-    // Smooth squeeze animation on brake levers when braking
+    // Smooth squeeze animation on brake levers + bright motorcycle LED brake-light flare
     const targetBrake = braking ? 1 : 0;
     this.brakePull += (targetBrake - this.brakePull) * Math.min(1, clampedDt * 14);
     this.leftBrakeLever.rotation.y = 0.58 - this.brakePull * 0.24;
     this.rightBrakeLever.rotation.y = -0.58 + this.brakePull * 0.24;
+    if (isMoto) {
+      this.motoRightLever.rotation.y = -0.58 + this.brakePull * 0.22;
+      this.motoLeftLever.rotation.y = 0.58 - (speedMs < 0.6 ? 0.14 : 0);
+      this.motoTaillightMat.emissiveIntensity = 1.6 + this.brakePull * 2.2;
+    }
 
     // Smooth effort & standstill left-foot touch-down blend (like boris-bikes `feel.foot`)
     const targetEffort = isActivelyPedaling ? clamp(speedMs / 6.5, 0.3, 1.0) : 0;
@@ -3098,21 +3929,23 @@ export class BixiBikeRig {
     this.footDownBlend += (targetFootDown - this.footDownBlend) * Math.min(1, clampedDt * 5.5);
     if (this.footDownBlend < 0.002) this.footDownBlend = 0;
 
-    // Realistic corner turn lean + subtle cadence sway + slight standstill left tip
-    const speedLeanFactor = speedMs < 0.25 ? 0 : Math.min(1, (speedMs - 0.25) / 6.8);
-    const leanTarget = steerAngle * speedLeanFactor * 0.44 + this.footDownBlend * 0.055;
+    // Realistic corner turn lean (deeper sporty motorcycle bank, gentle bicycle cadence sway)
+    const speedLeanFactor = speedMs < 0.25 ? 0 : Math.min(1, (speedMs - 0.25) / (isMoto ? 9.5 : 6.8));
+    const leanTarget = isMoto
+      ? clamp(steerAngle * speedLeanFactor * 0.95, -0.34, 0.34) + this.footDownBlend * 0.055
+      : steerAngle * speedLeanFactor * 0.44 + this.footDownBlend * 0.055;
     const cadenceSway =
       isActivelyPedaling && speedMs > 0.6
         ? Math.sin(this.crankAssembly.rotation.x) * 0.018 * this.effortSmoothed
         : 0;
     this.bodyLeanGroup.rotation.z +=
-      (leanTarget + cadenceSway - this.bodyLeanGroup.rotation.z) * Math.min(1, clampedDt * 10);
+      (leanTarget + cadenceSway - this.bodyLeanGroup.rotation.z) * Math.min(1, clampedDt * (isMoto ? 8.5 : 10));
     if (leanTarget === 0 && cadenceSway === 0 && Math.abs(this.bodyLeanGroup.rotation.z) < 1e-4) {
       this.bodyLeanGroup.rotation.z = 0;
     }
     this.bodyLeanGroup.position.y = hopY;
 
-    // Crisp twist-bell vibration when ringing
+    // Crisp twist-bell vibration when ringing (BIXI modes)
     if (this.bellJiggle > 0.01) {
       this.bellJiggle = Math.max(0, this.bellJiggle - clampedDt * 3.8);
       this.bellRingMesh.rotation.y = 0.55 + Math.sin(this.bellJiggle * 38) * 0.35 * this.bellJiggle;
