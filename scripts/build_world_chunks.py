@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import struct
 import zlib
 from collections import defaultdict
@@ -29,8 +30,12 @@ MIN_X, MAX_X = -3600.0, 3600.0
 MIN_Z, MAX_Z = -3600.0, 2800.0
 CHUNK_SIZE = 600.0
 
+# Override with `MTL_RAW_DATA_DIR=/path/to/raw_data` to point at a local open-data cache.
 CACHE_DIR = Path(
-    "/Users/ninad/.gemini/antigravity/brain/ecc324db-1022-4834-a609-ac774c09aee6/scratch/raw_data"
+    os.environ.get(
+        "MTL_RAW_DATA_DIR",
+        str(Path(__file__).resolve().parent.parent / ".cache" / "raw_data"),
+    )
 )
 OSM_CACHE_DIR = CACHE_DIR / "osm_tiles"
 

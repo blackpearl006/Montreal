@@ -1,3 +1,15 @@
+/**
+ * Hand-crafted Montréal hero districts & civic plazas (Esplanade Tranquille, Place des Arts,
+ * Complexe Desjardins, The Ring / Esplanade PVM, McGill, Concordia, UQAM, Place Jacques-Cartier,
+ * and La Grande Roue).
+ *
+ * Contributor guide for fine-tuning a district or plaza (see `CONTRIBUTING.md`):
+ *   - Merge static parts into shared `VColorPool` / `GeoPool` batches to keep draw calls low.
+ *   - Register every solid building wall, pavilion, or rink barrier as an oriented
+ *     `BuildingCollider` (via `makeOrientedRectCollider`) returned by `getColliders()`.
+ *   - Never set `transmission > 0` on `MeshPhysicalMaterial`, and keep all textures/assets
+ *     strictly procedural or `CC0` / `Public Domain` / `CC BY 2.0–4.0`.
+ */
 import * as THREE from 'three';
 import type { BuildingCollider } from './collision';
 import {

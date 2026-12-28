@@ -848,8 +848,8 @@ def main() -> None:
     parser.add_argument(
         "--src",
         type=Path,
-        default=Path("/Users/ninad/Documents/Projects/Montreal/vendor-repos/100style/extracted"),
-        help="Directory containing extracted 100STYLE BVH files and Frame_Cuts.csv",
+        default=Path(__file__).resolve().parent.parent.parent / "vendor-repos" / "100style" / "extracted",
+        help="Directory containing extracted 100STYLE BVH files and Frame_Cuts.csv (override via --src)",
     )
     parser.add_argument(
         "--out",

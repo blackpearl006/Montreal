@@ -770,8 +770,8 @@ def main() -> None:
     parser.add_argument(
         "--cache-dir",
         type=Path,
-        default=Path("/Users/ninad/.gemini/antigravity/brain/ecc324db-1022-4834-a609-ac774c09aee6/scratch/raw_data"),
-        help="Directory to cache downloaded raw open-data files.",
+        default=Path(__file__).resolve().parent.parent / ".cache" / "raw_data",
+        help="Directory to cache downloaded raw open-data files (override via --cache-dir).",
     )
     args = parser.parse_args()
 

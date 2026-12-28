@@ -28,9 +28,19 @@ export interface MontrealLandmark30Entry {
 
 /**
  * Unified 30-landmark catalog populated with verified WGS84 coordinates & exact
- * world projection from `/Users/ninad/Documents/Projects/Montreal/landmark-refs/LANDMARKS_30.json`.
- * Projection: ORIGIN_LAT = 45.5050, ORIGIN_LON = -73.5680,
- *             METERS_PER_DEG_LAT = 111132.0, METERS_PER_DEG_LON = 78018.29013141559.
+ * local-meter world projection (`ORIGIN_LAT = 45.5050`, `ORIGIN_LON = -73.5680`,
+ * `METERS_PER_DEG_LAT = 111132.0`, `METERS_PER_DEG_LON = 78018.29013141559`).
+ *
+ * Open-source contributor guide (see `CONTRIBUTING.md` & `THIRD_PARTY_LICENSES.md`):
+ *   1. Verify exact WGS84 `(lat, lon)` via OpenStreetMap / Wikidata and compute `(x, z)`.
+ *   2. Add a Public Domain, CC0, or CC BY 2.0/3.0/4.0 photo (`800px` JPEG, `<= 85 KB`)
+ *      at `public/data/landmark-photos/<slug>.jpg` and credit it in both
+ *      `THIRD_PARTY_LICENSES.md` and `src/components/creditsData.ts`.
+ *   3. Add merged-geometry 3D builder (`<= 4` draw calls, `-2.5 m` foundation skirt,
+ *      `950 m` distance cull, solid `BuildingCollider` in `getColliders()`, never
+ *      `transmission > 0`).
+ *   4. Add the footprint exclusion AABB to `NEW_HERO_EXCLUSION_AABBS` below,
+ *      `src/world/workers/chunkBuffers.ts`, and `scripts/build_lod2_chunks.py`.
  */
 export const MONTREAL_30_LANDMARKS: readonly MontrealLandmark30Entry[] = [
   {

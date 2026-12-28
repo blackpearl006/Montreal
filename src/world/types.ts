@@ -560,6 +560,11 @@ export const MONTREAL_MOMENTS: readonly MontrealMomentDef[] = [
   },
 ];
 
+/**
+ * Quick-jump Montréal neighborhood spots shown in the TopBar & Map modal.
+ * Contributor tip: verify `(x, z)` lands on a rideable street or plaza outside all building
+ * colliders (`x = (lon - -73.5680) * 78018.29013141559`, `z = -(lat - 45.5050) * 111132.0`).
+ */
 export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
   {
     id: 'mount-royal',
