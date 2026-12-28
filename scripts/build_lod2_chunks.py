@@ -33,7 +33,10 @@ import numpy as np
 from lxml import etree
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ZIP_DIR = "/Users/ninad/Documents/Projects/Montreal/zipfiles"
+# Override with `MTL_LOD2_ZIP_DIR=/path/to/zipfiles` when running outside the default layout.
+# When adding a new hero landmark, append its footprint AABB to `EXCLUDE_AABBS` below
+# (and to `src/world/workers/chunkBuffers.ts`) so generic LOD2 geometry never clips it.
+ZIP_DIR = os.environ.get("MTL_LOD2_ZIP_DIR", os.path.join(os.path.dirname(PROJECT_ROOT), "zipfiles"))
 MANIFEST_PATH = os.path.join(PROJECT_ROOT, "public", "chunks", "manifest.json")
 OUT_DIR = os.path.join(PROJECT_ROOT, "public", "lod2")
 os.makedirs(OUT_DIR, exist_ok=True)

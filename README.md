@@ -107,6 +107,15 @@ Three companion documents explain the architecture, the commit history, and the 
 
 ---
 
+## Contributing and Licensing
+
+Pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a new Montreal landmark, fine-tune a neighborhood landscape or café, run local QA, and follow our strict **no-copyright** asset policy (`Public Domain`, `CC0`, or `CC BY 2.0–4.0` only).
+
+- **Code License:** [MIT License](LICENSE)
+- **Full Third-Party & Photo Attribution Ledger:** [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
+
+---
+
 ## References and Credits
 
 ### Open Data and 3D City Models
