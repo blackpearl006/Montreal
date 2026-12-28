@@ -812,7 +812,7 @@ for name in ("maple", "pine"):
         comp = Image.alpha_composite(bg, fg).convert("RGB")
         comp.save(os.path.join(preview_dir, f"{name}-leaf-preview.png"))
 
-    img_c_bled = bfs_bleed_tiles(img_c, tiles_per_side=2, alpha_thresh=108)
+    img_c_bled = bfs_bleed_tiles(img_c, tiles_per_side=2, alpha_thresh=136)
     tmp_c = os.path.join(out_dir, f".{name}-leaf-2k.tmp.png")
     img_c_bled.save(tmp_c, format="PNG")
     out_c = os.path.join(out_dir, f"{name}-leaf.webp")
