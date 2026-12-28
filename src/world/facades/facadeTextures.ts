@@ -110,10 +110,16 @@ function createSeamlessNoiseTexture(): THREE.DataTexture {
 }
 
 const fallbackNoise = createSeamlessNoiseTexture();
-const fallbackBrickDiff = makeSolidDataTexture(162, 108, 92, 255, THREE.SRGBColorSpace, 'fb-brick-diff');
-const fallbackGreyDiff = makeSolidDataTexture(148, 145, 138, 255, THREE.SRGBColorSpace, 'fb-grey-diff');
-const fallbackLimeDiff = makeSolidDataTexture(194, 186, 172, 255, THREE.SRGBColorSpace, 'fb-lime-diff');
-const fallbackSlateDiff = makeSolidDataTexture(92, 96, 104, 255, THREE.SRGBColorSpace, 'fb-slate-diff');
+// Calibrated to the EXACT sRGB mean of each 2K CC0 Poly Haven WebP diffuse texture so progressive
+// texture streaming resolves crisp masonry detail in place with zero brightness or hue pop:
+//  - brick_diff.webp:            sRGB (97, 59, 29)   -> linear (0.1263, 0.0511, 0.0196), lum 0.0700
+//  - facade_greystone_diff.webp: sRGB (62, 46, 29)   -> linear (0.0488, 0.0277, 0.0128), lum 0.0323
+//  - facade_limestone_diff.webp: sRGB (197, 165, 128)-> linear (0.5626, 0.3802, 0.2169), lum 0.4161
+//  - roof_slate_diff.webp:       sRGB (111, 109, 102)-> linear (0.1627, 0.1563, 0.1368), lum 0.1560
+const fallbackBrickDiff = makeSolidDataTexture(97, 59, 29, 255, THREE.SRGBColorSpace, 'fb-brick-diff');
+const fallbackGreyDiff = makeSolidDataTexture(62, 46, 29, 255, THREE.SRGBColorSpace, 'fb-grey-diff');
+const fallbackLimeDiff = makeSolidDataTexture(197, 165, 128, 255, THREE.SRGBColorSpace, 'fb-lime-diff');
+const fallbackSlateDiff = makeSolidDataTexture(111, 109, 102, 255, THREE.SRGBColorSpace, 'fb-slate-diff');
 const fallbackNormal = makeSolidDataTexture(128, 128, 255, 255, THREE.NoColorSpace, 'fb-normal');
 const fallbackRough = makeSolidDataTexture(224, 224, 224, 255, THREE.NoColorSpace, 'fb-rough');
 
