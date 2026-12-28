@@ -765,6 +765,19 @@ export class MontrealWorldEngine {
     this.emitHudSnapshot();
   }
 
+  private alignRiderStraightOnRouteStart(): void {
+    const initHeadingDeg = this.roadNav.getInitialHeadingDeg();
+    if (initHeadingDeg === null) return;
+    const st = this.physics.getState();
+    const curHeadingDeg = ((st.headingRad * 180) / Math.PI + 360) % 360;
+    let diff = Math.abs(initHeadingDeg - curHeadingDeg) % 360;
+    if (diff > 180) diff = 360 - diff;
+    // Always start straight along the planned route when stationary/slow or when a U-turn (>70 deg) would occur
+    if (st.speedMs < 1.2 || diff > 70) {
+      this.physics.jumpTo(st.x, st.z, initHeadingDeg);
+    }
+  }
+
   private handleRoutePlanResult(
     res: RoadRoutePlanResult,
     epoch: number,
@@ -773,6 +786,7 @@ export class MontrealWorldEngine {
     if (res.status === 'ready') {
       this.awaitingApproach = false;
       this.physics.setCruising(false);
+      this.alignRiderStraightOnRouteStart();
       return;
     }
 
@@ -821,6 +835,7 @@ export class MontrealWorldEngine {
       );
       if (follow.status === 'ready') {
         this.physics.setCruising(false);
+        this.alignRiderStraightOnRouteStart();
       }
       this.emitHudSnapshot();
     });

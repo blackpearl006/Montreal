@@ -672,7 +672,7 @@ export function sampleLachineBridgeDeckY(
       const tipDist = f.halfSpan + ARCH_RAMP_LEN_M;
       const tipX = f.centerX + f.nx * endSign * tipDist;
       const tipZ = f.centerZ + f.nz * endSign * tipDist;
-      const rampTipY = Math.max(waterY + 0.08, terrain.getHeight(tipX, tipZ) + 0.08);
+      const rampTipY = terrain.getHeight(tipX, tipZ) + 0.04;
 
       if (absU <= tipDist) {
         const rampT = (absU - f.halfSpan) / ARCH_RAMP_LEN_M;
