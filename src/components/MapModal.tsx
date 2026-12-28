@@ -225,9 +225,9 @@ const ICONIC_LANDMARKS: IconicLandmarkDef[] = [
     subtitleFr: "Vieux-Montréal · Place d'Armes face au 110, rue Notre-Dame Ouest",
     x: 919.9,
     z: 58.8,
-    spawnX: 855.0,
-    spawnZ: 30.0,
-    headingDeg: 113.9,
+    spawnX: 820.0,
+    spawnZ: 4.0,
+    headingDeg: 119.9,
   },
   {
     id: 'lm-mary-queen-of-the-world',

@@ -609,9 +609,9 @@ export const MONTREAL_SPOTS: NeighborhoodSpot[] = [
     shortFr: 'Notre-Dame',
     subtitleEn: "Place d'Armes facing 110 Rue Notre-Dame Ouest — twin 69 m Neo-Gothic towers",
     subtitleFr: "Place d'Armes face au 110, rue Notre-Dame Ouest — tours néogothiques de 69 m",
-    x: 855.0,
-    z: 30.0,
-    headingDeg: 113.9,
+    x: 820.0,
+    z: 4.0,
+    headingDeg: 119.9,
     moodHint: 'golden',
   },
   {
