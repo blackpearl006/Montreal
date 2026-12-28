@@ -154,6 +154,93 @@ export const HERO_DISTRICT_META: readonly HeroLandmarkMeta[] = [
     descriptionFr:
       'Cœur pavé du Vieux-Montréal illuminé de guirlandes de Noël dorées, drapeaux du Québec, boutiques de luxe, magasins de souvenirs et cafés européens.',
   },
+  {
+    id: 'lm-the-ring',
+    name: 'The Ring · Esplanade Place Ville Marie',
+    nameFr: 'L’Anneau · Esplanade Place Ville Marie',
+    category: 'landmark',
+    x: -163.3,
+    z: 393.6,
+    heightM: 39,
+    halfW: 18,
+    halfD: 18,
+    neighborhoodEn: 'Downtown · McGill College & Cathcart',
+    neighborhoodFr: 'Centre-ville · McGill College & Cathcart',
+    descriptionEn:
+      'Monumental 30 m diameter brushed stainless-steel public art installation by Claude Cormier (CCxA) suspended above the stepped stone ramp of Esplanade Place Ville Marie along the Avenue McGill College urban axis.',
+    descriptionFr:
+      'Monumental anneau en acier inoxydable brossé de 30 m de diamètre signé Claude Cormier (CCxA), suspendu au-dessus de l’escalier-rampe de l’Esplanade Place Ville Marie dans l’axe de l’avenue McGill College.',
+  },
+  {
+    id: 'lm-centre-eaton',
+    name: 'Centre Eaton de Montréal',
+    nameFr: 'Centre Eaton de Montréal',
+    category: 'landmark',
+    x: -185.3,
+    z: 334.6,
+    heightM: 48,
+    floors: 10,
+    halfW: 24,
+    halfD: 30,
+    neighborhoodEn: 'Downtown · 705 Ste-Catherine O.',
+    neighborhoodFr: 'Centre-ville · 705 Ste-Catherine O.',
+    descriptionEn:
+      'Flagship downtown shopping complex at 705 Rue Sainte-Catherine Ouest blending heritage Montréal limestone piers, dark-blue curtain-glass bays, recessed retail arcades, and the historic 9th-floor Le 9e crown.',
+    descriptionFr:
+      'Grand complexe commercial au 705, rue Sainte-Catherine Ouest alliant pierre calcaire montréalaise, murs-rideaux bleu nuit, arcades commerciales en retrait et le célèbre 9e étage Art déco.',
+  },
+  {
+    id: 'lm-place-des-arts',
+    name: 'Place des Arts',
+    nameFr: 'Place des Arts',
+    category: 'plaza',
+    x: 155.4,
+    z: -349.9,
+    heightM: 22,
+    halfW: 36,
+    halfD: 26,
+    neighborhoodEn: 'Quartier des Spectacles · Ste-Catherine',
+    neighborhoodFr: 'Quartier des Spectacles · Ste-Catherine',
+    descriptionEn:
+      'Montréal’s premier modernist performing arts complex featuring a stepped Saint-Marc granite Esplanade, black-granite reflecting pool, glazed skylight pyramid, and fluted travertine colonnade.',
+    descriptionFr:
+      'Haut lieu des arts de la scène à Montréal, doté d’une esplanade en granit de Saint-Marc, d’un bassin miroir en granit noir, d’un puits de lumière vitré et d’une colonnade moderniste.',
+  },
+  {
+    id: 'lm-esplanade-tranquille',
+    name: 'Esplanade Tranquille',
+    nameFr: 'Esplanade Tranquille',
+    category: 'plaza',
+    x: 83.5,
+    z: -246.5,
+    heightM: 12,
+    halfW: 18,
+    halfD: 42,
+    neighborhoodEn: 'Quartier des Spectacles · Ste-Catherine',
+    neighborhoodFr: 'Quartier des Spectacles · Ste-Catherine',
+    descriptionEn:
+      'Year-round Quartier des Spectacles public square featuring a 1,500 m² outdoor refrigerated skating rink and the linear white prefabricated concrete & mass-timber Café Tranquille pavilion by Les architectes FABG.',
+    descriptionFr:
+      'Place publique quatre saisons du Quartier des spectacles comprenant une patinoire réfrigérée de 1 500 m² et le pavillon linéaire en béton blanc et bois massif du Café Tranquille par Les architectes FABG.',
+  },
+  {
+    id: 'lm-uqam',
+    name: 'UQAM · Complexe des sciences',
+    nameFr: 'UQAM · Complexe des sciences',
+    category: 'university',
+    x: 129.4,
+    z: -545.5,
+    heightM: 24,
+    floors: 6,
+    halfW: 30,
+    halfD: 20,
+    neighborhoodEn: 'Quartier des Spectacles · Saint-Urbain',
+    neighborhoodFr: 'Quartier des Spectacles · Saint-Urbain',
+    descriptionEn:
+      'Université du Québec à Montréal campus architecture blending warm Montréal terracotta-brown brick, brutalist concrete slabs, and a glazed science atrium steps from Esplanade Tranquille.',
+    descriptionFr:
+      'Architecture universitaire de l’UQAM mêlant brique brun terre cuite montréalaise, bandeaux de béton brutaliste et atrium scientifique vitré à deux pas de l’Esplanade Tranquille.',
+  },
 ];
 
 // =========================================================================
@@ -226,6 +313,39 @@ function paintVertexColor(geo: THREE.BufferGeometry, hex: number): THREE.BufferG
     arr[i * 3 + 2] = c.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+/**
+ * Assign uniform local/world-scale box-projected UVs so merged multi-box facades
+ * and granite plazas tile at real architectural meters without stretching.
+ */
+function assignBoxUVs(geo: THREE.BufferGeometry, tileW: number, tileH = tileW): THREE.BufferGeometry {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const norm = geo.attributes.normal as THREE.BufferAttribute;
+  const uv = new Float32Array(pos.count * 2);
+  const invW = 1 / Math.max(0.1, tileW);
+  const invH = 1 / Math.max(0.1, tileH);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const ax = Math.abs(norm.getX(i));
+    const ay = Math.abs(norm.getY(i));
+    const az = Math.abs(norm.getZ(i));
+    if (ay >= ax && ay >= az) {
+      uv[i * 2] = x * invW;
+      uv[i * 2 + 1] = z * invH;
+    } else if (ax >= az) {
+      uv[i * 2] = z * invW;
+      uv[i * 2 + 1] = y * invH;
+    } else {
+      uv[i * 2] = x * invW;
+      uv[i * 2 + 1] = y * invH;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return geo;
 }
 
@@ -641,23 +761,350 @@ function createGreystoneWindowTex(): THREE.CanvasTexture | null {
   return tex;
 }
 
-function createStripedAwningTex(colorA = '#c81e2d', colorB = '#faf6f0'): THREE.CanvasTexture | null {
+function createBrushedSteelTex(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
   c.width = 256;
-  c.height = 64;
+  c.height = 256;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
-  const stripes = 8;
-  const sw = 256 / stripes;
-  for (let i = 0; i < stripes; i++) {
-    ctx.fillStyle = i % 2 === 0 ? colorA : colorB;
-    ctx.fillRect(i * sw, 0, sw, 64);
+  ctx.fillStyle = '#dde3ea';
+  ctx.fillRect(0, 0, 256, 256);
+  // Subtle circumferential brushed stainless-steel hairline streaks
+  for (let y = 0; y < 256; y++) {
+    const v = 216 + (((y * 19 + (y >> 2) * 11) % 17) - 8);
+    ctx.fillStyle = `rgb(${v}, ${v + 4}, ${v + 9})`;
+    ctx.fillRect(0, y, 256, 1);
+  }
+  // Fine vertical fabricated ring-segment panel weld lines
+  ctx.fillStyle = 'rgba(120, 132, 146, 0.34)';
+  for (let x = 0; x < 256; x += 32) {
+    ctx.fillRect(x, 0, 2, 256);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.fillRect(x + 2, 0, 1, 256);
+    ctx.fillStyle = 'rgba(120, 132, 146, 0.34)';
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(12, 2);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createGranitePlazaTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#8b9097';
+  ctx.fillRect(0, 0, 256, 256);
+  const cols = 4;
+  const rows = 4;
+  const cw = 256 / cols;
+  const rh = 256 / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      const tone = 192 + (((r * 17 + col * 29) % 13) - 6);
+      ctx.fillStyle = `rgb(${tone}, ${tone + 1}, ${tone + 3})`;
+      ctx.fillRect(col * cw + 2, r * rh + 2, cw - 4, rh - 4);
+      // Subtle Saint-Marc granite mineral fleck
+      ctx.fillStyle = 'rgba(110, 118, 128, 0.16)';
+      for (let f = 0; f < 10; f++) {
+        const fx = col * cw + 5 + ((r * 31 + col * 19 + f * 37) % (cw - 10));
+        const fy = r * rh + 5 + ((r * 23 + col * 41 + f * 13) % (rh - 10));
+        ctx.fillRect(fx, fy, 2, 2);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createEatonFacadeTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  // Refined modern light Montréal limestone base with fine horizontal ashlar coursing
+  ctx.fillStyle = '#e7e4dc';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 32) {
+    const shade = ((y / 32) % 2) * 3 - 1;
+    ctx.fillStyle = `rgb(${232 + shade}, ${229 + shade}, ${222 + shade})`;
+    ctx.fillRect(0, y + 1, 512, 30);
+  }
+  // 4 storeys × 4 wide crisp dark-blue curtain-glass bays framed by refined light limestone piers
+  const rows = 4;
+  const cols = 4;
+  const rh = 512 / rows;
+  const cw = 512 / cols;
+  for (let r = 0; r < rows; r++) {
+    // Crisp limestone spandrel shadow line
+    ctx.fillStyle = '#cbc7be';
+    ctx.fillRect(0, r * rh + rh - 8, 512, 2);
+    for (let col = 0; col < cols; col++) {
+      const gx = col * cw + 12;
+      const gy = r * rh + 10;
+      const gw = cw - 24;
+      const gh = rh - 22;
+      // Dark anodized charcoal-blue window recess surround
+      ctx.fillStyle = '#141f2d';
+      ctx.fillRect(gx - 3, gy - 3, gw + 6, gh + 6);
+      // Crisp dark-blue architectural curtain-glass gradient
+      const grad = ctx.createLinearGradient(gx, gy, gx + gw, gy + gh);
+      grad.addColorStop(0, '#1f456e');
+      grad.addColorStop(0.42, '#132e4f');
+      grad.addColorStop(1, '#0c2038');
+      ctx.fillStyle = grad;
+      ctx.fillRect(gx, gy, gw, gh);
+      // Subtle crisp sky reflection sheen & occasional warm illuminated interior depth
+      if ((r * 5 + col * 7) % 4 === 0) {
+        ctx.fillStyle = 'rgba(255, 232, 188, 0.16)';
+        ctx.fillRect(gx + 3, gy + gh * 0.48, gw - 6, gh * 0.48);
+      } else {
+        ctx.fillStyle = 'rgba(135, 194, 245, 0.24)';
+        ctx.fillRect(gx + 3, gy + 3, gw - 6, gh * 0.34);
+      }
+      // Slender dark-slate aluminum vertical & horizontal mullions
+      ctx.fillStyle = '#25384e';
+      ctx.fillRect(gx + gw * 0.33, gy, 2, gh);
+      ctx.fillRect(gx + gw * 0.66, gy, 2, gh);
+      ctx.fillRect(gx, gy + gh * 0.56, gw, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createRefrigeratedIceTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const bg = ctx.createLinearGradient(0, 0, 512, 512);
+  bg.addColorStop(0, '#dcf0fc');
+  bg.addColorStop(0.5, '#e8f6ff');
+  bg.addColorStop(1, '#d4eaf9');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 512);
+  // Subtle Zamboni lengthwise resurfacing passes
+  for (let x = 0; x < 512; x += 48) {
+    ctx.fillStyle = (x / 48) % 2 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(164,208,236,0.14)';
+    ctx.fillRect(x, 0, 48, 512);
+  }
+  // Delicate skate-blade arcs across the polished ice
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 36; i++) {
+    const cx = ((i * 83) % 440) + 36;
+    const cy = ((i * 137) % 440) + 36;
+    const rad = 26 + (i % 5) * 14;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, (i % 4) * 0.7, (i % 4) * 0.7 + 1.25);
+    ctx.stroke();
+  }
+  // Clean perimeter frosted skating oval boundary line
+  ctx.strokeStyle = 'rgba(59, 130, 196, 0.26)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(22, 22, 468, 468);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createCurtainGlassTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  // Crisp dark-blue architectural curtain wall glass with sky reflection & interior floor slabs
+  const bg = ctx.createLinearGradient(0, 0, 512, 512);
+  bg.addColorStop(0, '#1c4169');
+  bg.addColorStop(0.45, '#122c4a');
+  bg.addColorStop(1, '#0c1f36');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 512);
+
+  const rows = 4;
+  const cols = 6;
+  const rh = 512 / rows;
+  const cw = 512 / cols;
+  for (let r = 0; r < rows; r++) {
+    // Subtle dark structural floor slab spandrel band
+    ctx.fillStyle = '#0e1d2e';
+    ctx.fillRect(0, r * rh, 512, 22);
+    ctx.fillStyle = '#294868';
+    ctx.fillRect(0, r * rh + 22, 512, 2);
+    for (let col = 0; col < cols; col++) {
+      const gx = col * cw + 3;
+      const gy = r * rh + 25;
+      const gw = cw - 6;
+      const gh = rh - 28;
+      // Subtle diagonal sky sheen variation per pane
+      const glint = ((r * 7 + col * 11) % 5) * 0.04;
+      ctx.fillStyle = `rgba(145, 204, 255, ${(0.10 + glint).toFixed(2)})`;
+      ctx.fillRect(gx, gy, gw, gh * 0.42);
+      if ((r * 5 + col * 3) % 4 === 0) {
+        ctx.fillStyle = 'rgba(255, 228, 178, 0.14)';
+        ctx.fillRect(gx + 2, gy + gh * 0.46, gw - 4, gh * 0.46);
+      }
+      // Crisp slender dark anodized aluminum vertical mullion
+      ctx.fillStyle = '#141e29';
+      ctx.fillRect(col * cw, r * rh, 3, rh);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createRetailGlassTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  // Architectural ground-floor retail & Café Tranquille glazing:
+  // Deep blue-slate exterior glass revealing warm timber ceiling soffit & cozy interior lighting
+  const bg = ctx.createLinearGradient(0, 0, 0, 512);
+  bg.addColorStop(0, '#16283c');
+  bg.addColorStop(0.28, '#1e3244');
+  bg.addColorStop(0.68, '#2b2824');
+  bg.addColorStop(1, '#1a1e24');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Warm illuminated interior ceiling strip & boutique/café display glow behind glass
+  const warmTop = ctx.createLinearGradient(0, 48, 0, 260);
+  warmTop.addColorStop(0, 'rgba(218, 152, 82, 0.52)');
+  warmTop.addColorStop(0.55, 'rgba(244, 198, 126, 0.30)');
+  warmTop.addColorStop(1, 'rgba(30, 45, 62, 0.05)');
+  ctx.fillStyle = warmTop;
+  ctx.fillRect(0, 48, 512, 220);
+
+  // Subtle architectural glass bays & warm interior pendant lamps
+  const cols = 4;
+  const cw = 512 / cols;
+  for (let col = 0; col < cols; col++) {
+    const bx = col * cw;
+    // Cool upper sky reflection diagonal across the shopfront glass
+    ctx.fillStyle = 'rgba(135, 188, 236, 0.16)';
+    ctx.beginPath();
+    ctx.moveTo(bx + 8, 18);
+    ctx.lineTo(bx + cw * 0.72, 18);
+    ctx.lineTo(bx + cw * 0.38, 220);
+    ctx.lineTo(bx + 8, 220);
+    ctx.closePath();
+    ctx.fill();
+
+    // Warm silhouetted interior pendant fixture glow
+    const px = bx + cw * 0.5;
+    const rad = ctx.createRadialGradient(px, 140, 4, px, 140, 44);
+    rad.addColorStop(0, 'rgba(255, 234, 180, 0.72)');
+    rad.addColorStop(0.5, 'rgba(235, 175, 98, 0.24)');
+    rad.addColorStop(1, 'rgba(235, 175, 98, 0)');
+    ctx.fillStyle = rad;
+    ctx.fillRect(px - 44, 96, 88, 88);
+
+    // Interior lower counter / display silhouette
+    ctx.fillStyle = 'rgba(22, 26, 32, 0.55)';
+    ctx.fillRect(bx + 12, 340, cw - 24, 140);
+
+    // Crisp dark anodized storefront mullions & transom rail
+    ctx.fillStyle = '#131922';
+    ctx.fillRect(bx, 0, 5, 512);
+    ctx.fillRect(bx + cw * 0.5 - 1, 0, 3, 512);
+  }
+  ctx.fillStyle = '#131922';
+  ctx.fillRect(0, 0, 512, 12);
+  ctx.fillRect(0, 118, 512, 6);
+  ctx.fillRect(0, 488, 512, 24);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createUqamBrickTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  // Warm earthy Montréal UQAM terracotta-brown brick base
+  ctx.fillStyle = '#7e4330';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 10) {
+    const off = ((y / 10) % 2) * 16;
+    for (let x = -16; x < 512; x += 32) {
+      const n = ((y * 7 + x * 13) % 15) - 7;
+      ctx.fillStyle = `rgb(${140 + n}, ${75 + Math.round(n * 0.6)}, ${54 + Math.round(n * 0.5)})`;
+      ctx.fillRect(x + off + 1, y + 1, 30, 8);
+    }
+  }
+  // 4 modernist horizontal concrete slab bands & recessed dark ribbon windows
+  const rows = 4;
+  const rh = 512 / rows;
+  for (let r = 0; r < rows; r++) {
+    const y0 = r * rh;
+    // Exposed brutalist warm-grey concrete floor band
+    ctx.fillStyle = '#c4bfb5';
+    ctx.fillRect(0, y0, 512, 16);
+    ctx.fillStyle = '#9c978d';
+    ctx.fillRect(0, y0 + 16, 512, 3);
+    // Recessed horizontal dark-bronze university ribbon windows (4 bays)
+    for (let col = 0; col < 4; col++) {
+      const wx = col * 128 + 14;
+      const wy = y0 + 36;
+      const ww = 100;
+      const wh = rh - 58;
+      ctx.fillStyle = '#1b2735';
+      ctx.fillRect(wx, wy, ww, wh);
+      if ((r * 3 + col * 5) % 4 === 0) {
+        ctx.fillStyle = 'rgba(255, 228, 176, 0.24)';
+        ctx.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
+      } else {
+        ctx.fillStyle = 'rgba(130, 172, 208, 0.14)';
+        ctx.fillRect(wx + 3, wy + 3, ww - 6, wh * 0.42);
+      }
+      ctx.fillStyle = '#313c47';
+      ctx.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -742,7 +1189,9 @@ interface SkaterSpec {
  * - La Grande Roue de Montréal (crisp white steel daylight wheel, twilight-gated LEDs, 2-level dark-slate/glass pavilion,
  *   open steel island railings, 3D sign boxes, winter-gated Christmas tree vs deciduous island trees!)
  * - Complexe Desjardins (shopping mall podium + 3 taupe towers + subtle emerald Desjardins logo)
- * - Rue Sainte-Catherine Showcase (Esplanade Tranquille ice rink + 8 instanced skaters + Place des Arts + Eaton Centre)
+ * - The Montréal Ring (L’Anneau, 30 m brushed stainless-steel ring & stepped Esplanade Place Ville Marie)
+ * - Rue Sainte-Catherine Showcase (Esplanade Tranquille 1,500 m² rink + 10 instanced skaters + FABG pavilion,
+ *   modernist Place des Arts & Place des Festivals, refined Centre Eaton de Montréal, and UQAM brick architecture)
  * - McGill University (curved limestone Roddick Gates colonnades, hot dog cart, Arts Building w/ copper cupola)
  * - Concordia University (white precast concrete waffle-grid Hall Building + EV + JMSB + Pavillon GM)
  * - Old Montreal Rue Saint-Paul & Place Jacques-Cartier (merged overhead garlands, lights, Québec flags, cobbles)
@@ -770,6 +1219,10 @@ export class MontrealHeroDistricts {
   private grandeRoueDeciduousGroup: THREE.Group | null = null;
   private pavGlassMat: THREE.MeshStandardMaterial | null = null;
 
+  // The Montréal Ring (L'Anneau) subtle bottom dusk accent glow
+  private ringGlowMesh: THREE.Mesh | null = null;
+  private ringGlowMat: THREE.MeshBasicMaterial | null = null;
+
   // Shared emissive & seasonal animation handles
   private xmasGoldMat: THREE.MeshBasicMaterial | null = null;
   private xmasRedMat: THREE.MeshBasicMaterial | null = null;
@@ -779,7 +1232,7 @@ export class MontrealHeroDistricts {
   private mcgillMicroGroup: THREE.Group | null = null;
   private frisbeeBaseY = 42.0;
 
-  // Instanced Esplanade Tranquille skaters (40 dc -> 2 dc!)
+  // Instanced Esplanade Tranquille skaters (40+ dc -> 2 dc!)
   private skaterBodyInst: THREE.InstancedMesh | null = null;
   private skaterLegInst: THREE.InstancedMesh | null = null;
   private esplanadeMicroGroup: THREE.Group | null = null;
@@ -796,6 +1249,7 @@ export class MontrealHeroDistricts {
     this.realisticTrees = createRealisticTreeAssets();
     this.buildLaGrandeRoue(sampleGroundY);
     this.buildComplexeDesjardins(sampleGroundY);
+    this.buildMontrealRingAndEsplanadePVM(sampleGroundY);
     this.buildSainteCatherineShowcase(sampleGroundY);
     this.buildMcGillCampus(sampleGroundY);
     this.buildConcordiaCampus(sampleGroundY);
@@ -1729,9 +2183,280 @@ export class MontrealHeroDistricts {
   }
 
   // =========================================================================
-  // 2b. RUE SAINTE-CATHERINE SHOWCASE (181 dc -> <= 13 dc!)
-  //     - Esplanade Tranquille ice rink + 8 instanced skaters (2 dc!) + Pavillon + Marché
-  //     - Place des Arts & Montreal Eaton Centre
+  // 2a. THE MONTRÉAL RING (L'ANNEAU) & ESPLANADE PLACE VILLE MARIE (3-4 dc!)
+  //     - ONE monumental 30 m diameter brushed stainless-steel Ring suspended
+  //       directly on the Avenue McGill College axis at Cathcart St so it is
+  //       framed dead-ahead looking south from McGill Roddick Gates!
+  //     - Grand walkable stepped stone ramp & elevated Esplanade PVM podium.
+  // =========================================================================
+  private buildMontrealRingAndEsplanadePVM(sampleGroundY: (x: number, z: number) => number): void {
+    const root = new THREE.Group();
+    root.name = 'montreal-ring-esplanade-pvm';
+
+    // Exact Avenue McGill College & Rue Cathcart intersection & urban axis (rotY = 0.9667 rad):
+    // Local +Z points SE straight onto Esplanade PVM; local -Z faces NW dead-center up McGill College Ave!
+    const pvmOx = -172.7;
+    const pvmOz = 386.9;
+    const pvmRotY = 0.9667;
+    const gy = sampleGroundY(-162.1, 394.15);
+    const pvmM = composeTransform(pvmOx, gy, pvmOz, 0, pvmRotY, 0);
+
+    const brushedTex = createBrushedSteelTex();
+    if (brushedTex) this.track(brushedTex);
+    const brushedSteelMat = this.track(
+      new THREE.MeshStandardMaterial({
+        ...(brushedTex ? { map: brushedTex } : {}),
+        color: 0xeef3f8,
+        metalness: 0.92,
+        roughness: 0.19,
+        envMapIntensity: 1.7,
+      }),
+    );
+
+    const graniteTex = createGranitePlazaTex();
+    if (graniteTex) this.track(graniteTex);
+    const graniteDeckMat = this.track(
+      new THREE.MeshStandardMaterial({
+        ...(graniteTex ? { map: graniteTex } : {}),
+        color: graniteTex ? 0xf2f3f5 : 0xc2c5ca,
+        roughness: 0.80,
+        metalness: 0.06,
+      }),
+    );
+    const vPvmMat = this.track(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.12 }),
+    );
+    const glassRailMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xaad2ea,
+        roughness: 0.12,
+        metalness: 0.25,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+      }),
+    );
+
+    const steelPool = new GeoPool();
+    const granitePool = new GeoPool();
+    const glassRailPool = new GeoPool();
+    const vPool = new VColorPool();
+
+    // --- A. ONE Gigantic 30 m Diameter Brushed Stainless-Steel Ring (L'Anneau) ---
+    // Center at lx = -0.2, lz = +11.6 (8.1 m clear of Rue Cathcart asphalt, 1.65 m proud of flanking
+    // 35 m PVM tower fronts at lz = +13.25..13.48). Bottom edge at gy + 6.85 m (+3.25 m headroom above
+    // the 3.60 m elevated Esplanade deck), rising to gy + 38.75 m directly framing McGill College Ave!
+    const ringCx = -0.2;
+    const ringCy = 22.8;
+    const ringCz = 11.6;
+    const ringM = composeTransform(ringCx, ringCy, ringCz).premultiply(pvmM);
+
+    const ringGeo = new THREE.TorusGeometry(15.0, 0.95, 24, 96);
+    steelPool.addOwned(brushedSteelMat, ringGeo, ringM);
+
+    // 4 structural brushed-steel suspension anchor struts & collars (Claude Cormier + Franz Knoll
+    // 4-point lateral suspension into the flanking 2 PVM & 3 PVM modernist tower facades!)
+    const collarTpl = new THREE.TorusGeometry(1.04, 0.11, 8, 20);
+    const strutTpl = new THREE.CylinderGeometry(0.18, 0.22, 2.75, 10);
+    strutTpl.rotateX(Math.PI * 0.5);
+    for (const side of [-1, 1] as const) {
+      for (const vSign of [-1, 1] as const) {
+        const theta = vSign * 0.20;
+        const ax = ringCx + side * Math.cos(theta) * 15.0;
+        const ay = ringCy + Math.sin(theta) * 15.0;
+        // Strut projecting back (+lz) cleanly into the flanking PVM tower front wall (lz = +13.4)
+        steelPool.addGeo(brushedSteelMat, strutTpl, composeTransform(ax, ay, ringCz + 1.35).premultiply(pvmM));
+        // Anchor mounting flange plate on the PVM facade
+        steelPool.addBox(brushedSteelMat, 0.95, 0.95, 0.32, ax, ay, ringCz + 2.55, 0, 0, 0, pvmM);
+        // Slim structural collar around the torus tube at the suspension pin
+        steelPool.addGeo(
+          brushedSteelMat,
+          collarTpl,
+          composeTransform(ax, ay, ringCz, Math.PI * 0.5, 0, side * theta).premultiply(pvmM),
+        );
+      }
+    }
+    collarTpl.dispose();
+    strutTpl.dispose();
+
+    // Subtle twilight-gated bottom dusk accent glow (hidden in bright daylight, softly luminous at dusk!)
+    this.ringGlowMat = this.track(
+      new THREE.MeshBasicMaterial({
+        color: 0xffe9b8,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      }),
+    );
+    const innerRimGlow = new THREE.TorusGeometry(13.98, 0.16, 8, 96);
+    const bottomArcGlow = new THREE.TorusGeometry(15.0, 1.04, 12, 48, Math.PI * 0.56);
+    bottomArcGlow.rotateZ(Math.PI * 1.22); // Centered cleanly at 6 o'clock (bottom arc of the Ring!)
+    const mergedRingGlow = this.track(mergeGeometries([innerRimGlow, bottomArcGlow], false, false));
+    mergedRingGlow.applyMatrix4(ringM);
+    this.ringGlowMesh = new THREE.Mesh(mergedRingGlow, this.ringGlowMat);
+    this.ringGlowMesh.name = 'montreal-ring-dusk-glow';
+    this.ringGlowMesh.visible = false;
+    root.add(this.ringGlowMesh);
+
+    // --- B. Grand Walkable Stepped Stone Ramp & Elevated Esplanade Place Ville Marie Podium ---
+    // Starts cleanly at lz = +6.5 m (+3.0 m clear of Rue Cathcart asphalt!) and fits cleanly
+    // between the two flanking PVM wings (lx = -12.0 .. +11.6 -> 23.6 m wide, zero clipping!).
+    const addGraniteSlab = (w: number, h: number, d: number, x: number, y: number, z: number) => {
+      const box = new THREE.BoxGeometry(w, h, d);
+      assignBoxUVs(box, 4.0, 4.0);
+      granitePool.addOwned(graniteDeckMat, box, composeTransform(x, y, z).premultiply(pvmM));
+    };
+
+    const GRANITE_DARK = 0x5c626b;
+    const LIMESTONE_WALL = 0xd6d1c6;
+    const CEDAR_BENCH = 0xa9703e;
+    const PLANTER_LEAF = 0x3b6e3c;
+
+    // Lower arrival threshold terrace (lz = 6.5 .. 10.0, top y = 0.18 m, deep -2.6 m skirt)
+    addGraniteSlab(23.6, 0.24, 3.5, ringCx, 0.06, 8.25);
+    vPool.addBox(GRANITE_DARK, 23.8, 2.6, 3.6, ringCx, -1.30, 8.25, 0, 0, 0, pvmM);
+
+    // Grand Monumental Stepped Stone Ramp ("Stramps" & amphitheater seating steps):
+    // 15 wide Saint-Marc granite steps ascending smoothly from lz = 10.0 (y = 0.18 m) to lz = 26.0 (y = 3.60 m)
+    const stepCount = 15;
+    const rampStartZ = 10.0;
+    const rampEndZ = 26.0;
+    const rampStartY = 0.18;
+    const podiumY = 3.60;
+    const stepD = (rampEndZ - rampStartZ) / stepCount;
+    const stepH = (podiumY - rampStartY) / stepCount;
+    for (let i = 0; i < stepCount; i++) {
+      const topY = rampStartY + (i + 1) * stepH;
+      const sz = rampStartZ + (i + 0.5) * stepD;
+      const solidH = topY + 2.4;
+      // Honed light-granite tread cap
+      addGraniteSlab(23.4, 0.18, stepD + 0.06, ringCx, topY - 0.09, sz);
+      // Solid riser mass below tread so zero gaps appear from side angles
+      vPool.addBox(0x9ca2aa, 23.3, solidH - 0.18, stepD, ringCx, topY - 0.18 - (solidH - 0.18) * 0.5, sz, 0, 0, 0, pvmM);
+      // Alternating warm cedar amphitheater bench seats along the outer 3.5 m flanks (every 2nd step)
+      if (i % 2 === 1 && i < stepCount - 1) {
+        for (const side of [-1, 1] as const) {
+          vPool.addBox(
+            CEDAR_BENCH,
+            3.5,
+            0.14,
+            stepD * 1.65,
+            ringCx + side * 9.5,
+            topY + 0.34,
+            sz + stepD * 0.35,
+            0,
+            0,
+            0,
+            pvmM,
+          );
+          vPool.addBox(
+            GRANITE_DARK,
+            3.4,
+            0.30,
+            stepD * 1.45,
+            ringCx + side * 9.5,
+            topY + 0.15,
+            sz + stepD * 0.35,
+            0,
+            0,
+            0,
+            pvmM,
+          );
+        }
+      }
+    }
+
+    // Flanking architectural limestone cheek walls & brushed-stainless handrails ascending the ramp
+    const rampSlope = Math.atan2(podiumY - rampStartY, rampEndZ - rampStartZ);
+    const rampHyp = Math.hypot(rampEndZ - rampStartZ, podiumY - rampStartY);
+    for (const side of [-1, 1] as const) {
+      vPool.addBox(
+        LIMESTONE_WALL,
+        0.72,
+        4.4,
+        rampEndZ - rampStartZ + 1.0,
+        ringCx + side * 11.7,
+        1.75,
+        (rampStartZ + rampEndZ) * 0.5,
+        0,
+        0,
+        0,
+        pvmM,
+      );
+    }
+    for (const rx of [ringCx - 7.2, ringCx, ringCx + 7.2]) {
+      // Sloped stainless handrail bar
+      steelPool.addBox(
+        brushedSteelMat,
+        0.07,
+        0.07,
+        rampHyp,
+        rx,
+        (rampStartY + podiumY) * 0.5 + 0.96,
+        (rampStartZ + rampEndZ) * 0.5,
+        -rampSlope,
+        0,
+        0,
+        pvmM,
+      );
+      // Handrail stanchion posts
+      for (let p = 0; p <= 4; p++) {
+        const t = p / 4;
+        const pz = rampStartZ + t * (rampEndZ - rampStartZ);
+        const py = rampStartY + t * (podiumY - rampStartY);
+        steelPool.addBox(brushedSteelMat, 0.06, 0.96, 0.06, rx, py + 0.48, pz, 0, 0, 0, pvmM);
+      }
+    }
+
+    // Elevated Esplanade Place Ville Marie Granite Plaza Podium (y = 3.60 m, solid -4.8 m base skirt):
+    // Front bay between flanking towers (lz = 26.0 .. 38.0, w = 23.6 m)
+    addGraniteSlab(23.6, 0.30, 12.2, ringCx, podiumY - 0.15, 32.0);
+    vPool.addBox(GRANITE_DARK, 23.8, 7.6, 12.2, ringCx, podiumY - 4.1, 32.0, 0, 0, 0, pvmM);
+    // Main open Esplanade courtyard behind flanking wings (lz = 38.0 .. 62.0, lx = -20.5 .. +18.5 -> 39.0 m wide!)
+    addGraniteSlab(39.0, 0.30, 24.2, -1.0, podiumY - 0.15, 50.0);
+    vPool.addBox(GRANITE_DARK, 39.2, 7.6, 24.2, -1.0, podiumY - 4.1, 50.0, 0, 0, 0, pvmM);
+
+    // Dark-granite architectural trim channels, frameless glass balustrades, planters & cedar benches
+    vPool.addBox(GRANITE_DARK, 39.4, 0.24, 0.55, -1.0, podiumY + 0.04, 61.9, 0, 0, 0, pvmM);
+    glassRailPool.addBox(glassRailMat, 8.2, 1.08, 0.08, -16.2, podiumY + 0.56, 38.1, 0, 0, 0, pvmM);
+    glassRailPool.addBox(glassRailMat, 7.0, 1.08, 0.08, 15.0, podiumY + 0.56, 38.1, 0, 0, 0, pvmM);
+    glassRailPool.addBox(glassRailMat, 0.08, 1.08, 24.0, -20.4, podiumY + 0.56, 50.0, 0, 0, 0, pvmM);
+    glassRailPool.addBox(glassRailMat, 0.08, 1.08, 24.0, 18.4, podiumY + 0.56, 50.0, 0, 0, 0, pvmM);
+
+    // 4 sculptural limestone Esplanade planters + warm cedar benches + sleek lighting bollards
+    const planterSpots: ReadonlyArray<[number, number]> = [
+      [-14.5, 44.0],
+      [12.5, 44.0],
+      [-14.5, 56.0],
+      [12.5, 56.0],
+    ];
+    for (const [px, pz] of planterSpots) {
+      vPool.addBox(LIMESTONE_WALL, 4.4, 0.72, 2.4, px, podiumY + 0.36, pz, 0, 0, 0, pvmM);
+      vPool.addBox(0x3a2e25, 3.9, 0.16, 1.9, px, podiumY + 0.68, pz, 0, 0, 0, pvmM);
+      vPool.addBox(PLANTER_LEAF, 3.5, 0.52, 1.5, px, podiumY + 0.96, pz, 0, 0, 0, pvmM);
+      vPool.addBox(CEDAR_BENCH, 3.8, 0.12, 0.55, px, podiumY + 0.46, pz - 1.55, 0, 0, 0, pvmM);
+    }
+    for (const [bx, bz] of [[-9.5, 32.0], [9.1, 32.0], [-11.0, 50.0], [9.0, 50.0]] as const) {
+      vPool.addBox(0x262c34, 0.22, 1.05, 0.22, bx, podiumY + 0.52, bz, 0, 0, 0, pvmM);
+      vPool.addBox(0xfff1cc, 0.24, 0.18, 0.24, bx, podiumY + 0.96, bz, 0, 0, 0, pvmM);
+    }
+
+    // Flush Ring + Esplanade PVM into only 4 lean draw calls (3 in daylight, 4 at dusk!)
+    steelPool.flush(root, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+    granitePool.flush(root, (o) => this.track(o), { receiveShadow: true });
+    vPool.flush(root, vPvmMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+    glassRailPool.flush(root, (o) => this.track(o));
+
+    this.group.add(root);
+  }
+
+  // =========================================================================
+  // 2b. RUE SAINTE-CATHERINE SHOWCASE (merged to ~11 dc total!)
+  //     - Refined Centre Eaton de Montréal (705 Rue Sainte-Catherine Ouest)
+  //     - Clean modernist Place des Arts Esplanade & Place des Festivals
+  //     - Authentic Esplanade Tranquille (1442 Rue Clark: 1,500 m² ice rink +
+  //       10 instanced skaters + Les architectes FABG linear pavilion & Café Tranquille)
+  //     - UQAM Complexe des sciences & Pavillon Judith-Jasmin brick architecture
   // =========================================================================
   private buildSainteCatherineShowcase(sampleGroundY: (x: number, z: number) => number): void {
     const showcase = new THREE.Group();
@@ -1740,247 +2465,581 @@ export class MontrealHeroDistricts {
     const vMatteMat = this.track(
       new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.08 }),
     );
-    const awningTex = createStripedAwningTex('#c81e2d', '#f9f5ee');
-    if (awningTex) this.track(awningTex);
-    const awningMat = this.track(
+    const graniteTex = createGranitePlazaTex();
+    if (graniteTex) this.track(graniteTex);
+    const granitePlazaMat = this.track(
       new THREE.MeshStandardMaterial({
-        ...(awningTex ? { map: awningTex } : {}),
-        color: awningTex ? 0xffffff : 0xc81e2d,
-        roughness: 0.76,
+        ...(graniteTex ? { map: graniteTex } : {}),
+        color: graniteTex ? 0xf2f4f6 : 0xc4c8cd,
+        roughness: 0.80,
+        metalness: 0.05,
       }),
     );
+    const eatonTex = createEatonFacadeTex();
+    if (eatonTex) this.track(eatonTex);
+    const eatonFacadeMat = this.track(
+      new THREE.MeshStandardMaterial({
+        ...(eatonTex ? { map: eatonTex } : {}),
+        color: eatonTex ? 0xffffff : 0xd9d3c7,
+        roughness: 0.36,
+        metalness: 0.24,
+        envMapIntensity: 1.25,
+      }),
+    );
+    const uqamBrickTex = createUqamBrickTex();
+    if (uqamBrickTex) this.track(uqamBrickTex);
+    const uqamBrickMat = this.track(
+      new THREE.MeshStandardMaterial({
+        ...(uqamBrickTex ? { map: uqamBrickTex } : {}),
+        color: uqamBrickTex ? 0xffffff : 0x8b4a36,
+        roughness: 0.76,
+        metalness: 0.08,
+      }),
+    );
+    const curtainGlassTex = createCurtainGlassTex();
+    if (curtainGlassTex) this.track(curtainGlassTex);
+    const modernGlassMat = this.track(
+      new THREE.MeshStandardMaterial({
+        ...(curtainGlassTex ? { map: curtainGlassTex } : {}),
+        color: curtainGlassTex ? 0xffffff : 0x163554,
+        emissive: 0x0d1f36,
+        emissiveIntensity: 0.08,
+        roughness: 0.14,
+        metalness: 0.52,
+        envMapIntensity: 1.65,
+      }),
+    );
+    // Warm architectural storefront & Café Tranquille interior glazing (twilight-gated glow!)
+    const retailGlassTex = createRetailGlassTex();
+    if (retailGlassTex) this.track(retailGlassTex);
     this.marketGlowMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xfff0cc,
-        emissive: 0xffb858,
-        emissiveIntensity: 0.75,
-        roughness: 0.28,
+        ...(retailGlassTex ? { map: retailGlassTex } : {}),
+        color: retailGlassTex ? 0xffffff : 0x1f364d,
+        emissive: 0xffc675,
+        emissiveIntensity: 0.06,
+        roughness: 0.16,
+        metalness: 0.36,
+        envMapIntensity: 1.45,
       }),
     );
-    this.rinkStringMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffe4a8 }));
+    const waterMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x162430,
+        roughness: 0.06,
+        metalness: 0.35,
+        envMapIntensity: 1.75,
+      }),
+    );
+    const iceTex = createRefrigeratedIceTex();
+    if (iceTex) this.track(iceTex);
     const iceMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xcbe8fa,
-        emissive: 0x6cb8e8,
-        emissiveIntensity: 0.14,
+        ...(iceTex ? { map: iceTex } : {}),
+        color: iceTex ? 0xffffff : 0xdaf0fc,
+        emissive: 0x5aaae0,
+        emissiveIntensity: 0.10,
         roughness: 0.08,
-        metalness: 0.18,
+        metalness: 0.16,
         envMapIntensity: 1.5,
       }),
     );
+    this.rinkStringMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffe8b8 }));
 
-    // Packed 3-sign atlas for Esplanade Tranquille + Place des Arts + Eaton Centre -> 1 dc!
+    // Packed 6-sign high-contrast architectural atlas -> 1 single draw call across ALL 5 landmarks!
     const signAtlas = createPackedSignAtlasTex([
-      { text: 'ESPLANADE TRANQUILLE', bg: '#2e1d12', fg: '#fff8eb', accent: '#38bdf8' },
-      { text: 'PLACE DES ARTS', bg: '#111827', fg: '#ffffff', accent: '#ff3ea5' },
-      { text: 'CENTRE EATON DE MONTRÉAL', bg: '#0f172a', fg: '#ffffff', accent: '#f59e0b' },
+      { text: 'CENTRE EATON DE MONTRÉAL', bg: '#101b29', fg: '#f8fafc', accent: '#c9a66b' },
+      { text: 'PLACE DES ARTS', bg: '#141820', fg: '#ffffff', accent: '#d6d0c4' },
+      { text: 'ESPLANADE TRANQUILLE', bg: '#1b2028', fg: '#f8fafc', accent: '#38bdf8' },
+      { text: 'CAFÉ TRANQUILLE', bg: '#2c1e14', fg: '#fef3dc', accent: '#c48a4f' },
+      { text: 'UQÀM · COMPLEXE DES SCIENCES', bg: '#005b96', fg: '#ffffff', accent: '#009ee0' },
+      { text: 'UQÀM · PAVILLON JUDITH-JASMIN', bg: '#005b96', fg: '#ffffff', accent: '#009ee0' },
     ]);
     if (signAtlas) this.track(signAtlas);
     const signAtlasMat = this.track(
       new THREE.MeshBasicMaterial(signAtlas ? { map: signAtlas } : { color: 0x111827 }),
     );
 
-    const ex = 115.0;
-    const ez = -295.0;
-    const egy = sampleGroundY(ex, ez);
-    const espM = composeTransform(ex, egy, ez, 0, 0.98, 0);
-
-    const pdx = 160.0;
-    const pdz = -370.0;
-    const pdgy = sampleGroundY(pdx, pdz);
-    const pdaM = composeTransform(pdx, pdgy, pdz, 0, 0.98, 0);
-
-    const ecx = -235.0;
-    const ecz = 315.0;
-    const ecgy = sampleGroundY(ecx, ecz);
-    const eatonM = composeTransform(ecx, ecgy, ecz, 0, 0.98, 0);
-
-    // --- A. Always-visible architectural volumes (Place des Arts, Eaton Centre, aprons) ---
-    const bldgVPool = new VColorPool();
-    // Esplanade & QDS plaza aprons
-    bldgVPool.addBox(0x626973, 58, 4.0, 48, 0, -1.91, 0, 0, 0, 0, espM);
-    const qdsX = 162.0;
-    const qdsZ = -278.0;
-    const qdsM = composeTransform(qdsX, sampleGroundY(qdsX, qdsZ), qdsZ, 0, 0.98, 0);
-    bldgVPool.addBox(0x585f69, 72, 4.0, 68, 0, -1.94, 0, 0, 0, 0, qdsM);
-
-    // Place des Arts limestone plinth, canopy, soffit, roof box, columns
-    bldgVPool.addBox(0xcfc9bc, 58, 10, 32, 0, -3.6, 0, 0, 0, 0, pdaM);
-    bldgVPool.addBox(0xcfc9bc, 58, 1.8, 34, 0, 15.2, 0, 0, 0, 0, pdaM);
-    bldgVPool.addBox(0x8b5a34, 56, 0.5, 32, 0, 14.2, 0, 0, 0, 0, pdaM);
-    bldgVPool.addBox(0xcfc9bc, 38, 6.2, 18, 0, 19.2, -2, 0, 0, 0, pdaM);
-    for (let cxCol = -24; cxCol <= 24; cxCol += 8) {
-      bldgVPool.addBox(0xcfc9bc, 0.95, 13.6, 0.95, cxCol, 7.6, 15.4, 0, 0, 0, pdaM);
-    }
-
-    // Eaton Centre base, dark corner atrium, steel cornice & canopy
-    bldgVPool.addBox(0xcfc9bc, 44, 10, 28, 0, -3.8, 0, 0, 0, 0, eatonM);
-    bldgVPool.addBox(0x1d3247, 14.5, 22.0, 14.5, -13.2, 11.4, 5.0, 0, 0, 0, eatonM);
-    bldgVPool.addBox(0x222831, 43.2, 1.4, 27.2, 0, 24.8, 0, 0, 0, 0, eatonM);
-    bldgVPool.addBox(0x222831, 22, 1.1, 6.5, -6, 6.2, 15.6, 0, 0, 0, eatonM);
-
-    // Flush main building silhouette (3 dc: bldgVPool, PDA glass, Eaton textured wall)
-    bldgVPool.flush(showcase, vMatteMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
-
-    const pdaGlassGeo = new THREE.BoxGeometry(52, 13.5, 26);
-    pdaGlassGeo.applyMatrix4(composeTransform(0, 7.8, 0).premultiply(pdaM));
-    showcase.add(new THREE.Mesh(this.track(pdaGlassGeo), this.atriumGlowMat!));
-
-    const eatonTex = createWindowRibbonTex('#b8b0a4', '#1d3247', '#e6ebf0', 8, 12, 0.72, 0.64);
-    if (eatonTex) this.track(eatonTex);
-    const eatonWallMat = this.track(
-      new THREE.MeshStandardMaterial({
-        ...(eatonTex ? { map: eatonTex } : {}),
-        color: eatonTex ? 0xffffff : 0xb8b0a4,
-        roughness: 0.34,
-        metalness: 0.32,
-      }),
-    );
-    const eatonBodyGeo = new THREE.BoxGeometry(42, 24, 26);
-    eatonBodyGeo.applyMatrix4(composeTransform(0, 12.2, 0).premultiply(eatonM));
-    const eatonMesh = new THREE.Mesh(this.track(eatonBodyGeo), eatonWallMat);
-    eatonMesh.castShadow = true;
-    eatonMesh.receiveShadow = true;
-    showcase.add(eatonMesh);
-
-    // --- B. Distance-culled Esplanade Rink, Skaters, Chalets & Signs (9 dc, culled > 600 m!) ---
-    const espMicro = new THREE.Group();
-    espMicro.name = 'esplanade-tranquille-micro';
-    espMicro.position.set(ex, egy, ez);
-    espMicro.rotation.y = 0.98;
-    this.esplanadeMicroGroup = espMicro;
-
-    const invEspM = espM.clone().invert();
-    const microVPool = new VColorPool();
-    const glowPool = new GeoPool();
-    const awningPool = new GeoPool();
-    const bulbParts: THREE.BufferGeometry[] = [];
-    const goldParts: THREE.BufferGeometry[] = [];
-    const redParts: THREE.BufferGeometry[] = [];
+    const archVPool = new VColorPool();
+    const archGeoPool = new GeoPool();
     const signParts: THREE.BufferGeometry[] = [];
 
-    // Ice rink surface (1 dc)
-    const ice = new THREE.Mesh(this.track(new THREE.BoxGeometry(28, 0.24, 18)), iceMat);
-    ice.position.set(-6, 0.42, -2);
-    ice.receiveShadow = true;
-    espMicro.add(ice);
+    const addBoxTiled = (
+      mat: THREE.Material,
+      w: number,
+      h: number,
+      d: number,
+      tileW: number,
+      tileH: number,
+      x: number,
+      y: number,
+      z: number,
+      parentM: THREE.Matrix4,
+      rotX = 0,
+      rotY = 0,
+      rotZ = 0,
+    ) => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      assignBoxUVs(geo, tileW, tileH);
+      archGeoPool.addOwned(mat, geo, composeTransform(x, y, z, rotX, rotY, rotZ).premultiply(parentM));
+    };
 
-    // White dasher boards, red rail, blue kickplate
-    const rinkSides: ReadonlyArray<{ w: number; d: number; x: number; z: number }> = [
-      { w: 28.6, d: 0.35, x: -6, z: -11.1 },
-      { w: 28.6, d: 0.35, x: -6, z: 7.1 },
-      { w: 0.35, d: 18.2, x: -20.1, z: -2 },
-      { w: 0.35, d: 18.2, x: 8.1, z: -2 },
-    ];
-    for (const s of rinkSides) {
-      microVPool.addBox(0xf4f6f8, s.w, 1.05, s.d, s.x, 0.90, s.z);
-      microVPool.addBox(0xd92d38, s.w + 0.08, 0.14, s.d + 0.08, s.x, 1.46, s.z);
-      microVPool.addBox(0x1d4ed8, s.w + 0.06, 0.20, s.d + 0.06, s.x, 0.46, s.z);
+    const addPackedSign = (w: number, h: number, rowIdx: number, worldM: THREE.Matrix4, housingHex = 0x161d26) => {
+      archVPool.addBox(housingHex, w, h, 0.38, 0, 0, 0, 0, 0, 0, worldM);
+      const face = makeSignFacePairGeo(w, h, 0.38);
+      remapUvRow(face, rowIdx, 6);
+      face.applyMatrix4(worldM);
+      signParts.push(face);
+    };
+
+    // -----------------------------------------------------------------------
+    // 1. CENTRE EATON DE MONTRÉAL (705 Rue Sainte-Catherine Ouest)
+    //    Verified against chunk roads & LOD2: SE corner of McGill College & Ste-Catherine
+    //    lx = [16.45..56.55], lz = [6.95..67.15] -> +7.05 m off McGill College, +2.85 m off Ste-Catherine,
+    //    +6.35 m off Cathcart; recessed storefront glazing at lx = 17.15 / lz = 7.65 cleanly clears
+    //    the underlying LOD2 shell (lx = 17.68 / lz = 8.16) with ZERO z-fighting & ZERO bleed-through!
+    // -----------------------------------------------------------------------
+    const eatonOx = -236.8;
+    const eatonOz = 343.6;
+    const eatonRotY = 0.9667;
+    const eatonGy = sampleGroundY(-185.3, 334.6);
+    const eatonM = composeTransform(eatonOx, eatonGy, eatonOz, 0, eatonRotY, 0);
+
+    const EATON_LIME = 0xe8e5de;
+    const EATON_TRIM = 0xd6d1c6;
+    const EATON_STEEL = 0x18212d;
+    const EATON_GRANITE = 0x464c54;
+
+    // Ground granite foundation plinth (-3.6 to +0.4 m)
+    archVPool.addBox(EATON_GRANITE, 40.2, 4.0, 60.2, 36.5, -1.6, 37.05, 0, 0, 0, eatonM);
+
+    // Recessed double-height ground-floor retail arcade vitrines (y = 0.4 .. 6.8 m):
+    // Proud of the LOD2 core by +0.50 m yet recessed 0.70 m behind the outer limestone arcade piers!
+    addBoxTiled(this.marketGlowMat, 39.2, 6.4, 59.0, 12.8, 6.4, 36.75, 3.6, 37.15, eatonM);
+    // Dark granite stallboard kickplate & recessed dark retail header beam
+    archVPool.addBox(EATON_GRANITE, 39.3, 0.55, 59.1, 36.75, 0.55, 37.15, 0, 0, 0, eatonM);
+    archVPool.addBox(EATON_STEEL, 39.3, 0.45, 59.1, 36.75, 6.55, 37.15, 0, 0, 0, eatonM);
+
+    // Rhythmic pale Montréal limestone arcade piers along Sainte-Catherine (lz = 7.15) & McGill College (lx = 16.65)
+    for (let px = 17.15; px <= 56.0; px += 6.45) {
+      archVPool.addBox(EATON_LIME, 1.35, 6.8, 1.35, px, 3.6, 7.15, 0, 0, 0, eatonM);
+      archVPool.addBox(EATON_LIME, 1.35, 6.8, 1.35, px, 3.6, 66.95, 0, 0, 0, eatonM);
+      // Slim dark-bronze retail mullion frame recessed cleanly in front of vitrine glass
+      if (px < 54) {
+        archVPool.addBox(EATON_STEEL, 0.14, 6.1, 0.22, px + 3.22, 3.55, 7.62, 0, 0, 0, eatonM);
+      }
+    }
+    for (let pz = 14.0; pz <= 61.0; pz += 6.6) {
+      archVPool.addBox(EATON_LIME, 1.35, 6.8, 1.35, 16.65, 3.6, pz, 0, 0, 0, eatonM);
+      archVPool.addBox(EATON_LIME, 1.35, 6.8, 1.35, 56.35, 3.6, pz, 0, 0, 0, eatonM);
+      archVPool.addBox(EATON_STEEL, 0.22, 6.1, 0.14, 17.12, 3.55, pz + 3.3, 0, 0, 0, eatonM);
     }
 
-    // Corner light masts & overhead catenary string lights
-    const mastGeo = new THREE.CylinderGeometry(0.11, 0.15, 7.6, 8);
-    const bulbGeo = new THREE.SphereGeometry(0.15, 6, 6);
-    for (const [mx, mz] of [[-19.6, -10.6], [7.6, -10.6], [7.6, 6.6], [-19.6, 6.6]] as const) {
-      microVPool.add(mastGeo, 0x222831, composeTransform(mx, 3.8, mz));
+    // Sleek cantilevered charcoal-steel entrance canopies (strictly inside wide sidewalks, clear of asphalt!)
+    // Sainte-Catherine canopy: lz = 5.45..7.25 (+1.35 m clear of Ste-Catherine asphalt!)
+    archVPool.addBox(EATON_STEEL, 38.2, 0.52, 1.85, 36.5, 5.95, 6.35, 0, 0, 0, eatonM);
+    archVPool.addBox(0xc9a66b, 38.3, 0.09, 0.14, 36.5, 5.68, 5.44, 0, 0, 0, eatonM);
+    // McGill College canopy: lx = 14.70..16.75 (+5.3 m clear of McGill College asphalt!)
+    archVPool.addBox(EATON_STEEL, 2.05, 0.52, 50.0, 15.72, 5.95, 33.0, 0, 0, 0, eatonM);
+    archVPool.addBox(0xc9a66b, 0.14, 0.09, 50.1, 14.70, 5.68, 33.0, 0, 0, 0, eatonM);
+
+    // Main upper Centre Eaton volume (y = 6.8 .. 47.4 m): refined light limestone + crisp dark-blue curtain glass
+    addBoxTiled(eatonFacadeMat, 40.1, 40.6, 60.2, 12.5, 14.0, 36.5, 27.1, 37.05, eatonM);
+
+    // Prominent 3-storey crisp dark-blue modern curtain-glass gallery wrapping Ste-Catherine & McGill College
+    addBoxTiled(modernGlassMat, 25.0, 12.2, 41.0, 12.0, 12.2, 28.8, 13.0, 27.3, eatonM);
+    // Crisp dark anodized vertical & horizontal curtain-wall mullions wrapping the glass gallery
+    for (let mx = 16.3; mx <= 41.2; mx += 3.1) {
+      archVPool.addBox(EATON_STEEL, 0.16, 12.3, 0.22, mx, 13.0, 6.75, 0, 0, 0, eatonM);
+    }
+    for (let mz = 7.0; mz <= 47.5; mz += 3.35) {
+      archVPool.addBox(EATON_STEEL, 0.22, 12.3, 0.16, 16.25, 13.0, mz, 0, 0, 0, eatonM);
+    }
+    for (const sy of [10.8, 14.9, 19.0]) {
+      archVPool.addBox(0xd4dce4, 25.4, 0.30, 41.4, 28.8, sy, 27.3, 0, 0, 0, eatonM);
+    }
+
+    // 3D vertical light-limestone pilasters, horizontal heritage belt courses & Art Deco Le 9e crown parapet
+    for (const px of [16.7, 41.4, 56.3]) {
+      archVPool.addBox(EATON_LIME, 1.45, 41.0, 1.45, px, 27.2, 7.15, 0, 0, 0, eatonM);
+      archVPool.addBox(EATON_LIME, 1.45, 41.0, 1.45, px, 27.2, 66.95, 0, 0, 0, eatonM);
+    }
+    for (const pz of [48.0, 58.0]) {
+      archVPool.addBox(EATON_LIME, 1.35, 41.0, 1.35, 16.65, 27.2, pz, 0, 0, 0, eatonM);
+    }
+    // Horizontal limestone stringcourses (6.8 m podium, 19.2 m retail gallery, 38.6 m Le 9e frieze, 47.4 m crown)
+    for (const by of [6.92, 19.3, 38.8, 47.5]) {
+      archVPool.addBox(EATON_TRIM, 40.9, 0.92, 61.0, 36.5, by, 37.05, 0, 0, 0, eatonM);
+    }
+    // Stepped heritage crown & skylight oculus lantern atop 705 Ste-Catherine
+    archVPool.addBox(EATON_LIME, 36.0, 1.6, 54.0, 36.5, 48.2, 37.05, 0, 0, 0, eatonM);
+    archGeoPool.addBox(modernGlassMat, 14.5, 2.4, 18.5, 36.5, 49.4, 34.0, 0, 0, 0, eatonM);
+    archVPool.addBox(EATON_STEEL, 15.0, 0.35, 19.0, 36.5, 50.65, 34.0, 0, 0, 0, eatonM);
+
+    // Clean architectural CENTRE EATON DE MONTRÉAL fascia signs (Ste-Catherine + McGill College facades!)
+    addPackedSign(17.6, 1.48, 0, composeTransform(36.5, 6.95, 5.55).premultiply(eatonM));
+    addPackedSign(14.4, 1.32, 0, composeTransform(14.70, 6.88, 22.8, 0, Math.PI * 0.5, 0).premultiply(eatonM));
+
+    // -----------------------------------------------------------------------
+    // SHARED QUARTIER DES SPECTACLES LOCAL FRAME (origin = desjardins spawn, rotY = 1.020 rad):
+    // Local +X runs NE along pedestrian Rue Sainte-Catherine Ouest; local -Z runs NW into the plazas!
+    // -----------------------------------------------------------------------
+    const qdsOx = 116.6;
+    const qdsOz = -198.9;
+    const qdsRotY = 1.020;
+    const qdsCos = Math.cos(qdsRotY);
+    const qdsSin = Math.sin(qdsRotY);
+    const qdsToWorldXZ = (lx: number, lz: number): [number, number] => [
+      qdsOx + lx * qdsCos + lz * qdsSin,
+      qdsOz - lx * qdsSin + lz * qdsCos,
+    ];
+    const sampleQdsMaxY = (x0: number, x1: number, z0: number, z1: number): number => {
+      let maxY = -Infinity;
+      for (const lx of [x0, (x0 + x1) * 0.5, x1]) {
+        for (const lz of [z0, (z0 + z1) * 0.5, z1]) {
+          const [wx, wz] = qdsToWorldXZ(lx, lz);
+          const h = sampleGroundY(wx, wz);
+          if (h > maxY) maxY = h;
+        }
+      }
+      return maxY;
+    };
+
+    // -----------------------------------------------------------------------
+    // 2. AUTHENTIC ESPLANADE TRANQUILLE (1,500 m² Outdoor Refrigerated Ice Rink +
+    //    Les architectes FABG Linear White Concrete & Aluminum Multi-Story Pavilion +
+    //    Warm Mass-Timber Café Tranquille!)
+    //    Positioned cleanly on the open Quartier des Spectacles civic square directly framed by
+    //    BOTH `Ste-Catherine` (`desjardins`) AND Guidebook `Esplanade Tranquille` (`72.3, -227.6`):
+    //    lx = [10.6..40.4], lz = [-98.0..-9.5] -> 0 LOD2 buildings, >= +2.4 m clear of ALL car roads!
+    // -----------------------------------------------------------------------
+    const espBaseY = sampleQdsMaxY(11.0, 40.0, -70.0, -14.0) + 0.16;
+    const espQdsM = composeTransform(qdsOx, espBaseY, qdsOz, 0, qdsRotY, 0);
+
+    // Level Saint-Marc grey granite plaza terrace supporting the 1,500 m² rink & FABG pavilion
+    addBoxTiled(granitePlazaMat, 29.8, 0.28, 88.5, 4.0, 4.0, 25.5, -0.14, -53.75, espQdsM);
+    archVPool.addBox(0x5c636c, 30.0, 4.4, 88.7, 25.5, -2.46, -53.75, 0, 0, 0, espQdsM);
+    // Welcoming stepped granite amphitheater stairs descending gracefully to Sainte-Catherine grade
+    const espFrontSteps = 5;
+    for (let si = 0; si < espFrontSteps; si++) {
+      const sy = -0.34 * (si + 1);
+      addBoxTiled(granitePlazaMat, 29.8, 0.28, 0.95, 4.0, 4.0, 25.5, sy, -9.3 + si * 0.48, espQdsM);
+    }
+
+    // 1,500 m² Outdoor Refrigerated Ice Skating Rink surface (26.0 m × 56.0 m = 1,456 m²!)
+    // Fronts Sainte-Catherine Ouest & Rue Balmoral directly in view of Ste-Catherine & Guidebook spawns!
+    const rinkCx = 25.5;
+    const rinkCz = -41.5;
+    const rinkW = 26.0;
+    const rinkL = 56.0;
+    const rinkGeo = new THREE.BoxGeometry(rinkW, 0.20, rinkL);
+    archGeoPool.addOwned(iceMat, rinkGeo, composeTransform(rinkCx, 0.12, rinkCz).premultiply(espQdsM));
+
+    // Les architectes FABG Pavillon Esplanade Tranquille & Café Tranquille
+    // Linear multi-story white prefabricated concrete + white aluminum pavilion spanning the north
+    // rim of the rink (lx = 11.2..39.8, lz = -95.0..-73.0 -> 28.6 m wide × 12.2 m deep pavilion +
+    // cantilevered 2nd/3rd story glass & warm CLT timber Café Tranquille overlooking the entire rink!)
+    const FABG_CONCRETE = 0xf0efe9;
+    const FABG_ALUM = 0xf6f7f9;
+    const FABG_MULLION = 0x1a2029;
+    const CLT_TIMBER = 0xc48a4f;
+    const CLT_WARM = 0xa76e38;
+    const GREEN_ROOF = 0x3e6d43;
+
+    const pavZ = -81.5;
+    // Ground floor (y = 0 .. 4.3 m): recessed skate-rental & lobby glazing behind white precast concrete piers
+    addBoxTiled(modernGlassMat, 27.6, 4.1, 10.6, 10.0, 4.1, 25.5, 2.15, pavZ, espQdsM);
+    archVPool.addBox(FABG_CONCRETE, 28.6, 11.4, 0.95, 25.5, 5.7, pavZ - 5.6, 0, 0, 0, espQdsM);
+    archVPool.addBox(FABG_CONCRETE, 1.15, 11.4, 12.0, 11.4, 5.7, pavZ, 0, 0, 0, espQdsM);
+    archVPool.addBox(FABG_CONCRETE, 1.15, 11.4, 12.0, 39.6, 5.7, pavZ, 0, 0, 0, espQdsM);
+    for (let px = 14.5; px <= 36.5; px += 5.5) {
+      archVPool.addBox(FABG_CONCRETE, 0.78, 4.3, 0.85, px, 2.15, pavZ + 5.65, 0, 0, 0, espQdsM);
+    }
+
+    // Cantilevered upper linear 2nd & 3rd story white precast concrete + white aluminum volume (y = 4.3 .. 11.8 m)
+    archVPool.addBox(FABG_CONCRETE, 29.4, 0.65, 13.6, 25.5, 4.52, pavZ + 0.5, 0, 0, 0, espQdsM);
+    // Warm exposed CLT mass-timber ceiling soffit & Café Tranquille interior wood wall visible behind glazing
+    archVPool.addBox(CLT_TIMBER, 28.8, 0.28, 12.8, 25.5, 4.08, pavZ + 0.4, 0, 0, 0, espQdsM);
+    archVPool.addBox(CLT_WARM, 26.8, 5.2, 2.0, 25.5, 7.45, pavZ - 3.6, 0, 0, 0, espQdsM);
+    archVPool.addBox(CLT_TIMBER, 28.2, 0.36, 12.4, 25.5, 10.18, pavZ + 0.4, 0, 0, 0, espQdsM);
+    // Panoramic rink-facing Café Tranquille curtain glass (crisp dark glass w/ warm timber interior & dusk glow!)
+    addBoxTiled(this.marketGlowMat, 27.8, 5.3, 12.0, 10.5, 5.3, 25.5, 7.45, pavZ + 0.5, espQdsM);
+    // Crisp slender dark aluminum vertical curtain-wall mullions overlooking the skaters
+    for (let mx = 12.2; mx <= 38.8; mx += 2.66) {
+      archVPool.addBox(FABG_MULLION, 0.14, 5.4, 0.18, mx, 7.45, pavZ + 6.56, 0, 0, 0, espQdsM);
+    }
+    // Crisp white anodized aluminum linear upper fascia & sedum green-roof parapet coping (y = 10.3 .. 12.1 m)
+    archVPool.addBox(FABG_ALUM, 29.6, 1.55, 13.8, 25.5, 11.12, pavZ + 0.5, 0, 0, 0, espQdsM);
+    archVPool.addBox(GREEN_ROOF, 27.6, 0.36, 11.4, 25.5, 11.92, pavZ + 0.4, 0, 0, 0, espQdsM);
+    // Warm cedar skate-lacing promenade deck between the FABG pavilion and the ice rink
+    archVPool.addBox(CLT_TIMBER, 28.4, 0.14, 3.6, 25.5, 0.08, -72.8, 0, 0, 0, espQdsM);
+
+    // Clean architectural ESPLANADE TRANQUILLE & CAFÉ TRANQUILLE fascia signage facing the rink & Ste-Catherine!
+    addPackedSign(16.5, 1.32, 2, composeTransform(25.5, 11.15, pavZ + 7.52).premultiply(espQdsM));
+    addPackedSign(11.5, 1.05, 3, composeTransform(25.5, 4.55, pavZ + 7.42).premultiply(espQdsM), 0x2c1e14);
+    // Sleek white-concrete Sainte-Catherine corner welcome monolith at the south-east plaza entrance
+    archVPool.addBox(FABG_CONCRETE, 8.8, 2.5, 0.65, 25.5, 1.25, -10.8, 0, 0, 0, espQdsM);
+    addPackedSign(8.2, 1.15, 2, composeTransform(25.5, 1.85, -10.42).premultiply(espQdsM));
+
+    // -----------------------------------------------------------------------
+    // 3. CLEAN MODERNIST PLACE DES ARTS PLAZA & COLONNADE
+    //    lx = [104..182], lz = [-56..-8.5] -> +51.8 m clear of car roads, 0 LOD2 overlap on front Esplanade!
+    // -----------------------------------------------------------------------
+    const pdaLowerY = sampleQdsMaxY(105, 181, -18.5, -8.5) + 0.12;
+    const pdaUpperY = Math.max(pdaLowerY + 1.15, sampleQdsMaxY(105, 181, -37.5, -18.5) + 0.25);
+    const pdaLowerM = composeTransform(qdsOx, pdaLowerY, qdsOz, 0, qdsRotY, 0);
+    const pdaUpperM = composeTransform(qdsOx, pdaUpperY, qdsOz, 0, qdsRotY, 0);
+
+    // Lower granite Esplanade promenade bordering Sainte-Catherine (lx = 104..182, lz = -18.5..-8.5)
+    addBoxTiled(granitePlazaMat, 78.0, 0.26, 10.2, 4.0, 4.0, 143.0, -0.13, -13.5, pdaLowerM);
+    archVPool.addBox(0x5c636c, 78.2, 3.0, 10.4, 143.0, -1.72, -13.5, 0, 0, 0, pdaLowerM);
+
+    // Wide minimalist Saint-Marc granite steps rising from lower promenade to upper Place des Arts Esplanade
+    const pdaSteps = 5;
+    for (let si = 0; si < pdaSteps; si++) {
+      const t = (si + 1) / pdaSteps;
+      const sy = pdaLowerY + t * (pdaUpperY - pdaLowerY);
+      const sm = composeTransform(qdsOx, sy, qdsOz, 0, qdsRotY, 0);
+      addBoxTiled(granitePlazaMat, 74.0, 0.22, 0.85, 4.0, 4.0, 143.0, -0.11, -18.2 - si * 0.72, sm);
+    }
+
+    // Upper elevated Esplanade de la Place des Arts granite deck (lx = 104..182, lz = -37.5..-20.8)
+    addBoxTiled(granitePlazaMat, 78.0, 0.30, 17.5, 4.0, 4.0, 143.0, -0.15, -29.2, pdaUpperM);
+    archVPool.addBox(0x5c636c, 78.2, 4.2, 17.7, 143.0, -2.35, -29.2, 0, 0, 0, pdaUpperM);
+
+    // Iconic Black-Granite Reflecting Pool & Flush Triangular Glass Skylight Prism (matches real PDA photo!)
+    archVPool.addBox(0x1b2026, 36.0, 0.28, 12.6, 146.0, 0.08, -28.0, 0, 0, 0, pdaUpperM);
+    archGeoPool.addBox(waterMat, 34.4, 0.08, 11.2, 146.0, 0.21, -28.0, 0, 0, 0, pdaUpperM);
+    // Flush low-profile extruded glass skylight prism rising cleanly from the black-granite basin (zero gap!)
+    const skyTri = new THREE.Shape();
+    skyTri.moveTo(-3.2, 0);
+    skyTri.lineTo(3.2, 0);
+    skyTri.lineTo(0, 1.75);
+    skyTri.closePath();
+    const skyGlassGeo = new THREE.ExtrudeGeometry(skyTri, { depth: 11.2, bevelEnabled: false });
+    skyGlassGeo.rotateY(Math.PI * 0.5);
+    skyGlassGeo.translate(-5.6, 0.16, 0);
+    archGeoPool.addOwned(modernGlassMat, skyGlassGeo, composeTransform(150.0, 0, -28.0).premultiply(pdaUpperM));
+    archVPool.addBox(0x1b2129, 11.4, 0.14, 0.18, 150.0, 1.92, -28.0, 0, 0, 0, pdaUpperM);
+    archVPool.addBox(0x1b2129, 11.4, 0.20, 6.6, 150.0, 0.22, -28.0, 0, 0, 0, pdaUpperM);
+    // Architectural planters along Esplanade border
+    for (const px of [112.0, 124.0, 168.0, 177.0]) {
+      archVPool.addBox(0x3a4048, 2.6, 0.85, 2.6, px, 0.42, -23.5, 0, 0, 0, pdaUpperM);
+      archVPool.addBox(0x3b6e3c, 2.2, 0.48, 2.2, px, 0.96, -23.5, 0, 0, 0, pdaUpperM);
+    }
+
+    // Modernist Place des Arts Cultural Pavilion & Travertine Colonnade (lx = 118..176, lz = -56..-36)
+    const PDA_TRAV = 0xd9d3c6;
+    const PDA_CEDAR = 0x9c6538;
+    archVPool.addBox(0x525861, 58.0, 4.5, 20.5, 147.0, -2.2, -46.2, 0, 0, 0, pdaUpperM);
+    // Warm glazed modernist concert foyer core (cleanly masks underlying LOD2 terrace stubs)
+    archGeoPool.addBox(this.atriumGlowMat!, 54.0, 13.6, 17.8, 147.0, 6.9, -46.4, 0, 0, 0, pdaUpperM);
+    // 9 slender modernist fluted travertine columns framing the Esplanade colonnade
+    for (let cxCol = 121.0; cxCol <= 173.0; cxCol += 6.5) {
+      archVPool.addBox(PDA_TRAV, 0.82, 13.8, 0.88, cxCol, 6.9, -37.1, 0, 0, 0, pdaUpperM);
+    }
+    // Crisp horizontal cantilevered travertine roof canopy + rich warm cedar ceiling soffit + upper clerestory
+    archVPool.addBox(PDA_TRAV, 59.0, 1.75, 22.0, 147.0, 14.65, -45.8, 0, 0, 0, pdaUpperM);
+    archVPool.addBox(PDA_CEDAR, 57.6, 0.36, 20.8, 147.0, 13.62, -45.8, 0, 0, 0, pdaUpperM);
+    archVPool.addBox(0xcfc9bc, 38.0, 5.4, 14.0, 147.0, 18.2, -48.5, 0, 0, 0, pdaUpperM);
+    addPackedSign(22.0, 2.05, 1, composeTransform(147.0, 14.85, -34.55).premultiply(pdaUpperM));
+
+    // -----------------------------------------------------------------------
+    // 4. QUARTIER DES SPECTACLES · CLARK TERRACE (1442 Rue Clark civic granite terrace
+    //    connecting Rue Sainte-Catherine Ouest directly toward UQAM Complexe des sciences!)
+    //    lx = [302.5..342.5], lz = [-130.0..-9.0] -> 0 LOD2 buildings, >= +2.2 m clear of ALL car roads!
+    // -----------------------------------------------------------------------
+    const clarkY = sampleQdsMaxY(303.0, 342.0, -129.0, -10.0) + 0.16;
+    const clarkM = composeTransform(qdsOx, clarkY, qdsOz, 0, qdsRotY, 0);
+    addBoxTiled(granitePlazaMat, 40.0, 0.28, 121.0, 4.0, 4.0, 322.5, -0.14, -69.5, clarkM);
+    archVPool.addBox(0x5c636c, 40.2, 3.4, 121.2, 322.5, -1.96, -69.5, 0, 0, 0, clarkM);
+    // Modernist linear architectural granite planters, cedar bench decks & dark reflecting water channel
+    archVPool.addBox(0x262c35, 14.0, 0.22, 46.0, 324.0, 0.08, -46.0, 0, 0, 0, clarkM);
+    archGeoPool.addBox(waterMat, 12.8, 0.08, 44.6, 324.0, 0.18, -46.0, 0, 0, 0, clarkM);
+    for (const tz of [-102.0, -82.0, -20.0]) {
+      archVPool.addBox(CLT_TIMBER, 18.0, 0.46, 3.4, 322.5, 0.23, tz, 0, 0, 0, clarkM);
+      archVPool.addBox(0x3a4048, 3.2, 0.78, 3.2, 308.0, 0.39, tz, 0, 0, 0, clarkM);
+      archVPool.addBox(GREEN_ROOF, 2.7, 0.48, 2.7, 308.0, 0.90, tz, 0, 0, 0, clarkM);
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. UQAM ARCHITECTURAL PRESENCE (Complexe des sciences & Pavillon Judith-Jasmin)
+    //    Strictly OFF all car roadways!
+    // -----------------------------------------------------------------------
+    // 5a. UQAM · Complexe des sciences Pierre-Dansereau (directly north of Clark Terrace across De Montigny!)
+    //     lx = [272..336], lz = [-188..-152] -> 0 LOD2 buildings, +5.5 m clear of Saint-Urbain, Clark & De Montigny!
+    const uqamSciY = sampleQdsMaxY(273, 335, -187, -153) + 0.16;
+    const uqamSciM = composeTransform(qdsOx, uqamSciY, qdsOz, 0, qdsRotY, 0);
+
+    const UQAM_CONC = 0xcac5bc;
+    const UQAM_BRICK_TRIM = 0x7c3f2d;
+
+    // University brick & granite forecourt terrace
+    addBoxTiled(granitePlazaMat, 64.0, 0.28, 36.0, 4.0, 4.0, 304.0, -0.14, -170.0, uqamSciM);
+    archVPool.addBox(0x5c626a, 64.2, 3.2, 36.2, 304.0, -1.85, -170.0, 0, 0, 0, uqamSciM);
+
+    // 5-storey warm earthy Montréal terracotta-brown brick & brutalist concrete academic wing (h = 21.5 m)
+    addBoxTiled(modernGlassMat, 52.0, 4.6, 24.0, 12.0, 4.6, 304.0, 2.3, -171.5, uqamSciM);
+    for (let ux = 278.0; ux <= 330.0; ux += 6.5) {
+      archVPool.addBox(UQAM_BRICK_TRIM, 1.15, 4.8, 1.25, ux, 2.4, -159.0, 0, 0, 0, uqamSciM);
+    }
+    addBoxTiled(uqamBrickMat, 56.0, 16.8, 26.5, 13.0, 13.0, 304.0, 13.2, -172.0, uqamSciM);
+    // Bold brutalist exposed architectural concrete slab bands & mechanical crown
+    archVPool.addBox(UQAM_CONC, 57.2, 1.15, 27.5, 304.0, 5.1, -172.0, 0, 0, 0, uqamSciM);
+    archVPool.addBox(UQAM_CONC, 57.2, 1.25, 27.5, 304.0, 21.7, -172.0, 0, 0, 0, uqamSciM);
+    archVPool.addBox(UQAM_BRICK_TRIM, 34.0, 3.2, 16.0, 304.0, 23.8, -173.0, 0, 0, 0, uqamSciM);
+
+    // Cantilevered glass-prow science entrance atrium facing QDS & Esplanade (echoing Pavillon PK!)
+    addBoxTiled(modernGlassMat, 18.0, 18.5, 7.5, 10.0, 14.0, 318.0, 10.6, -158.0, uqamSciM);
+    archVPool.addBox(0x1f2731, 18.4, 0.5, 7.9, 318.0, 20.0, -158.0, 0, 0, 0, uqamSciM);
+    for (let mx = 310.0; mx <= 326.0; mx += 4.0) {
+      archVPool.addBox(0x1f2731, 0.22, 19.6, 0.26, mx, 10.0, -154.2, 0, 0, 0, uqamSciM);
+    }
+    addPackedSign(20.0, 1.85, 4, composeTransform(296.0, 5.25, -158.1).premultiply(uqamSciM), 0x004a7c);
+
+    // 5b. UQAM · Pavillon Judith-Jasmin / Place Pasteur (405 Rue Sainte-Catherine Est)
+    //     origin = (587.5, -971.6), rotY = 1.014, lx = [50..88], lz = [-30.5..-11.0] -> +6.35 m clear of Ste-Cath Est!
+    const jjOx = 587.5;
+    const jjOz = -971.6;
+    const jjRotY = 1.014;
+    const jjGy = sampleGroundY(606.1, -1041.3) + 0.16;
+    const jjM = composeTransform(jjOx, jjGy, jjOz, 0, jjRotY, 0);
+
+    addBoxTiled(granitePlazaMat, 38.0, 0.26, 19.5, 4.0, 4.0, 69.0, -0.13, -20.75, jjM);
+    archVPool.addBox(0x5c626a, 38.2, 2.8, 19.7, 69.0, -1.65, -20.75, 0, 0, 0, jjM);
+    // Warm earthy brown-terracotta brick brutalist Agora entrance portal & stepped campus plaza
+    addBoxTiled(uqamBrickMat, 28.0, 10.6, 12.2, 12.0, 10.6, 69.0, 5.4, -24.2, jjM);
+    addBoxTiled(this.marketGlowMat, 15.0, 5.8, 1.2, 10.0, 5.8, 69.0, 3.0, -18.0, jjM);
+    archVPool.addBox(UQAM_CONC, 29.0, 0.95, 13.0, 69.0, 10.9, -24.2, 0, 0, 0, jjM);
+    archVPool.addBox(UQAM_BRICK_TRIM, 5.4, 0.85, 2.2, 56.0, 0.42, -13.2, 0, 0, 0, jjM);
+    archVPool.addBox(UQAM_BRICK_TRIM, 5.4, 0.85, 2.2, 82.0, 0.42, -13.2, 0, 0, 0, jjM);
+    addPackedSign(18.5, 1.75, 5, composeTransform(69.0, 10.95, -17.55).premultiply(jjM), 0x004a7c);
+
+    // Flush ALL always-visible downtown showcase volumes (7 lean draw calls total!)
+    archVPool.flush(showcase, vMatteMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+    archGeoPool.flush(showcase, (o) => this.track(o), { castShadow: true, receiveShadow: true });
+    showcase.add(new THREE.Mesh(this.track(mergeGeometries(signParts, true, false)), signAtlasMat));
+
+    // -----------------------------------------------------------------------
+    // 6. DISTANCE-CULLED ESPLANADE TRANQUILLE RINK DETAILS & 10 SKATERS (5 dc, culled > 600 m!)
+    //    Local origin = exact center of the 1,500 m² ice skating rink (lx = 25.5, lz = -41.5)
+    // -----------------------------------------------------------------------
+    const [rinkWx, rinkWz] = qdsToWorldXZ(rinkCx, rinkCz);
+    const espMicro = new THREE.Group();
+    espMicro.name = 'esplanade-tranquille-micro';
+    espMicro.position.set(rinkWx, espBaseY, rinkWz);
+    espMicro.rotation.y = qdsRotY;
+    this.esplanadeMicroGroup = espMicro;
+
+    const microVPool = new VColorPool();
+    const shieldPool = new GeoPool();
+    const bulbParts: THREE.BufferGeometry[] = [];
+    const shieldMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xd8effc,
+        roughness: 0.12,
+        metalness: 0.18,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      }),
+    );
+
+    // Crisp architectural white dasher boards around the 26 m × 56 m skating rink
+    // (Clean brushed-aluminum rail, slate-blue kickplate, skater entry gap on north/pavilion side!)
+    const halfW = rinkW * 0.5;
+    const halfL = rinkL * 0.5;
+    const dasherSegs: ReadonlyArray<{ w: number; d: number; x: number; z: number }> = [
+      // North end (FABG Pavilion side) with 3.6 m skate-entry gate centered at x = 0
+      { w: 11.4, d: 0.28, x: -7.5, z: -halfL - 0.14 },
+      { w: 11.4, d: 0.28, x: 7.5, z: -halfL - 0.14 },
+      { w: rinkW + 0.5, d: 0.28, x: 0, z: halfL + 0.14 },  // South end (Ste-Catherine side)
+      { w: 0.28, d: rinkL + 0.3, x: halfW + 0.14, z: 0 },  // East side (Jeanne-Mance side)
+      { w: 0.28, d: rinkL + 0.3, x: -halfW - 0.14, z: 0 }, // West side (Balmoral side)
+    ];
+    for (const s of dasherSegs) {
+      microVPool.addBox(0xf3f5f8, s.w, 1.04, s.d, s.x, 0.62, s.z);
+      microVPool.addBox(0xcbd5e1, s.w + 0.06, 0.10, s.d + 0.06, s.x, 1.18, s.z);
+      microVPool.addBox(0x224878, s.w + 0.04, 0.18, s.d + 0.04, s.x, 0.16, s.z);
+    }
+    // Clear tempered-glass protective shields along north & south end boards
+    shieldPool.addBox(shieldMat, rinkW, 1.05, 0.06, 0, 1.72, halfL + 0.14);
+    shieldPool.addBox(shieldMat, 11.2, 1.05, 0.06, -7.5, 1.72, -halfL - 0.14);
+    shieldPool.addBox(shieldMat, 11.2, 1.05, 0.06, 7.5, 1.72, -halfL - 0.14);
+
+    // 6 minimalist dark-graphite architectural lighting masts & clean overhead catenary lights
+    const mastGeo = new THREE.CylinderGeometry(0.10, 0.15, 8.6, 8);
+    const bulbGeo = new THREE.SphereGeometry(0.14, 6, 6);
+    const mastCoords: ReadonlyArray<[number, number]> = [
+      [-halfW - 0.55, -halfL + 1.0],
+      [halfW + 0.55, -halfL + 1.0],
+      [-halfW - 0.55, 0.0],
+      [halfW + 0.55, 0.0],
+      [-halfW - 0.55, halfL - 1.0],
+      [halfW + 0.55, halfL - 1.0],
+    ];
+    for (const [mx, mz] of mastCoords) {
+      microVPool.add(mastGeo, 0x20262e, composeTransform(mx, 4.3, mz));
     }
     mastGeo.dispose();
 
     const wireSpans: ReadonlyArray<[number, number, number, number]> = [
-      [-19.6, -10.6, 7.6, 6.6],
-      [-19.6, 6.6, 7.6, -10.6],
-      [-19.6, -2.0, 7.6, -2.0],
+      [-halfW - 0.55, -halfL + 1.0, halfW + 0.55, -halfL + 1.0],
+      [-halfW - 0.55, 0.0, halfW + 0.55, 0.0],
+      [-halfW - 0.55, halfL - 1.0, halfW + 0.55, halfL - 1.0],
+      [-halfW - 0.55, -halfL + 1.0, halfW + 0.55, 0.0],
+      [-halfW - 0.55, 0.0, halfW + 0.55, halfL - 1.0],
     ];
     for (const [ax, az, bx, bz] of wireSpans) {
       const len = Math.hypot(bx - ax, bz - az);
-      microVPool.addBox(0x222831, len, 0.05, 0.05, (ax + bx) * 0.5, 6.9, (az + bz) * 0.5, 0, -Math.atan2(bz - az, bx - ax), 0);
-      for (let i = 1; i <= 9; i++) {
-        const t = i / 10;
-        const sag = Math.sin(t * Math.PI) * 0.72;
+      microVPool.addBox(
+        0x222831,
+        len,
+        0.045,
+        0.045,
+        (ax + bx) * 0.5,
+        7.9,
+        (az + bz) * 0.5,
+        0,
+        -Math.atan2(bz - az, bx - ax),
+        0,
+      );
+      for (let i = 1; i <= 8; i++) {
+        const t = i / 9;
+        const sag = Math.sin(t * Math.PI) * 0.65;
         const b = bulbGeo.clone();
-        b.translate(ax + (bx - ax) * t, 6.82 - sag, az + (bz - az) * t);
+        b.translate(ax + (bx - ax) * t, 7.82 - sag, az + (bz - az) * t);
         bulbParts.push(b);
       }
     }
     bulbGeo.dispose();
 
-    // Pavillon Esplanade Tranquille timber & glass chalet
-    const pavM = composeTransform(17.5, 0.2, -3.5);
-    glowPool.addBox(this.marketGlowMat, 10.5, 6.2, 16.5, 0, 3.1, 0, 0, 0, 0, pavM);
-    microVPool.addBox(0x8b5a34, 11.4, 0.9, 17.6, 0, 6.5, 0, 0, 0, 0, pavM);
-    microVPool.addBox(0x5c3a21, 13.2, 0.85, 19.6, 0, 7.2, 0, 0, 0, 0, pavM);
-    for (let fz = -7.5; fz <= 7.5; fz += 2.5) {
-      microVPool.addBox(0x8b5a34, 0.35, 6.4, 0.45, -5.45, 3.2, fz, 0, 0, 0, pavM);
+    // Iconic Montréal Quartier des Spectacles bright-red outdoor café chairs & cedar skate benches
+    // along the sunny Sainte-Catherine front terrace & pavilion skate deck (zero Christmas clutter!)
+    const QDS_RED = 0xd62839;
+    const QDS_CEDAR = 0xb87e46;
+    for (const cx of [-9.0, -3.5, 3.5, 9.0]) {
+      // Pavilion skate-lacing benches facing the rink (z = -30.4)
+      microVPool.addBox(QDS_CEDAR, 2.6, 0.44, 0.72, cx, 0.22, -30.5);
+      // South Sainte-Catherine promenade bright-red QDS lounge chairs (z = +29.6)
+      microVPool.addBox(QDS_RED, 0.58, 0.08, 0.56, cx, 0.44, 29.6);
+      microVPool.addBox(QDS_RED, 0.58, 0.48, 0.08, cx, 0.68, 29.86);
     }
 
-    // 8 Grand Marché de Noël timber chalets
-    const roofTpl = new THREE.ConeGeometry(2.85, 2.15, 4);
-    roofTpl.rotateY(Math.PI / 4);
-    for (let i = 0; i < 8; i++) {
-      const row = i < 4 ? 0 : 1;
-      const col = i % 4;
-      const cm = composeTransform(-18 + col * 7.2, 0.2, 12.2 + row * 6.4);
-      microVPool.addBox(0x8b5a34, 3.4, 2.3, 2.8, 0, 1.15, 0, 0, 0, 0, cm);
-      glowPool.addBox(this.marketGlowMat, 2.3, 1.25, 0.2, 0, 1.32, -1.42, 0, 0, 0, cm);
-      microVPool.add(roofTpl, 0x5c3a21, composeTransform(0, 3.25, 0).premultiply(cm));
-      awningPool.addBox(awningMat, 3.1, 0.14, 1.25, 0, 2.15, -1.85, 0.42, 0, 0, cm);
-      microVPool.addBox(0x1e5631, 3.55, 0.24, 0.26, 0, 2.35, -1.48, 0, 0, 0, cm);
-    }
-    roofTpl.dispose();
-
-    // Esplanade Christmas tree (merged into microVPool + gold/red bulbs!)
-    const treeX = 12.0;
-    const treeZ = 14.5;
-    const tTrunk = new THREE.CylinderGeometry(0.32, 0.44, 2.0, 8);
-    tTrunk.translate(treeX, 1.2, treeZ);
-    microVPool.addOwned(tTrunk, 0x5c3a21);
-    for (const [rad, th, ty] of [[3.2, 3.8, 3.2], [2.5, 3.4, 5.4], [1.8, 3.0, 7.4], [1.05, 2.4, 9.2]] as const) {
-      const cone = new THREE.ConeGeometry(rad, th, 10);
-      cone.translate(treeX, ty, treeZ);
-      microVPool.addOwned(cone, 0x1e5631);
-    }
-    const orbTpl = new THREE.SphereGeometry(0.18, 6, 6);
-    for (let k = 0; k < 16; k++) {
-      const a = (k / 16) * Math.PI * 2;
-      const h = 2.6 + (k % 4) * 1.9;
-      const r = 2.8 - (k % 4) * 0.62;
-      const o = orbTpl.clone();
-      o.translate(treeX + Math.cos(a) * r, h, treeZ + Math.sin(a) * r);
-      if (k % 2 === 0) goldParts.push(o);
-      else redParts.push(o);
-    }
-    orbTpl.dispose();
-    const star = new THREE.OctahedronGeometry(0.68, 0);
-    star.translate(treeX, 10.85, treeZ);
-    goldParts.push(star);
-
-    // 3 solid 3D signs (Esplanade, PDA, Eaton) baked into espMicro frame (1 atlas dc!)
-    const addPackedSign = (w: number, h: number, rowIdx: number, localInEspM: THREE.Matrix4) => {
-      microVPool.addBox(0x192028, w, h, 0.44, 0, 0, 0, 0, 0, 0, localInEspM);
-      const face = makeSignFacePairGeo(w, h, 0.44);
-      remapUvRow(face, rowIdx, 3);
-      face.applyMatrix4(localInEspM);
-      signParts.push(face);
-    };
-    addPackedSign(11.2, 1.45, 0, composeTransform(-5.8, 6.9, 0, 0, -Math.PI / 2, 0).premultiply(pavM));
-    addPackedSign(24, 3.2, 1, composeTransform(0, 15.6, 17.3).premultiply(pdaM).premultiply(invEspM));
-    addPackedSign(16.5, 2.5, 2, composeTransform(-10.5, 7.6, 18.9).premultiply(eatonM).premultiply(invEspM));
-
-    // Flush merged static rink/chalet/sign geometry (7 dc: microVPool, marketGlow, awning, rinkString, gold, red, signAtlas)
     microVPool.flush(espMicro, vMatteMat, (o) => this.track(o), { castShadow: true, receiveShadow: true });
-    glowPool.flush(espMicro, (o) => this.track(o));
-    awningPool.flush(espMicro, (o) => this.track(o));
+    shieldPool.flush(espMicro, (o) => this.track(o));
     espMicro.add(new THREE.Mesh(this.track(mergeGeometries(bulbParts, false, false)), this.rinkStringMat));
-    espMicro.add(new THREE.Mesh(this.track(mergeGeometries(goldParts, false, false)), this.xmasGoldMat!));
-    espMicro.add(new THREE.Mesh(this.track(mergeGeometries(redParts, false, false)), this.xmasRedMat!));
-    espMicro.add(new THREE.Mesh(this.track(mergeGeometries(signParts, true, false)), signAtlasMat));
 
-    // 8 animated skaters -> 2 InstancedMeshes (body+head+toque & 16 animated legs)! (40 dc -> 2 dc!)
-    const coatColors = [0xdc2626, 0x0284c7, 0x16a34a, 0x7c3aed, 0xf59e0b, 0xec4899, 0x0f766e, 0xea580c];
+    // 10 realistic animated skaters -> 2 InstancedMeshes (body+head+toque & 20 animated legs)!
+    const skaterCount = 10;
+    const coatColors = [
+      0xc82333, 0x0284c7, 0x15803d, 0x6d28d9, 0xd97706,
+      0xbe185d, 0x0f766e, 0xea580c, 0x1d4ed8, 0x334155,
+    ];
     const bodyParts: THREE.BufferGeometry[] = [];
     const torsoP = new THREE.CapsuleGeometry(0.24, 0.52, 4, 8);
     torsoP.translate(0, 1.02, 0);
-    paintVertexColor(torsoP, 0xffffff); // tinted per instance by coat color!
+    paintVertexColor(torsoP, 0xffffff);
     bodyParts.push(torsoP);
     const headP = new THREE.SphereGeometry(0.18, 8, 8);
     headP.translate(0, 1.56, 0);
@@ -1998,17 +3057,17 @@ export class MontrealHeroDistricts {
     const skaterLegGeo = this.track(new THREE.BoxGeometry(0.14, 0.62, 0.16));
     const skaterLegMat = this.track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 }));
 
-    this.skaterBodyInst = new THREE.InstancedMesh(skaterBodyGeo, skaterBodyMat, 8);
+    this.skaterBodyInst = new THREE.InstancedMesh(skaterBodyGeo, skaterBodyMat, skaterCount);
     this.skaterBodyInst.castShadow = true;
-    this.skaterLegInst = new THREE.InstancedMesh(skaterLegGeo, skaterLegMat, 16);
+    this.skaterLegInst = new THREE.InstancedMesh(skaterLegGeo, skaterLegMat, skaterCount * 2);
     const tmpCol = new THREE.Color();
-    for (let i = 0; i < 8; i++) {
-      this.skaterBodyInst.setColorAt(i, tmpCol.setHex(coatColors[i]));
+    for (let i = 0; i < skaterCount; i++) {
+      this.skaterBodyInst.setColorAt(i, tmpCol.setHex(coatColors[i % coatColors.length]));
       this.skaterSpecs.push({
-        phase: (i / 8) * Math.PI * 2,
-        speed: 0.34 + (i % 3) * 0.06,
-        ampX: 8.6 + (i % 2) * 2.2,
-        ampZ: 4.8 + ((i + 1) % 2) * 1.4,
+        phase: (i / skaterCount) * Math.PI * 2,
+        speed: 0.26 + (i % 4) * 0.045,
+        ampX: 6.4 + (i % 3) * 2.0,   // fits cleanly inside 26 m width (halfW = 13.0 m)
+        ampZ: 17.0 + (i % 3) * 3.2,  // glides gracefully along 56 m length (halfL = 28.0 m)
       });
     }
     if (this.skaterBodyInst.instanceColor) this.skaterBodyInst.instanceColor.needsUpdate = true;
@@ -2016,7 +3075,7 @@ export class MontrealHeroDistricts {
     this.updateSkaters(0);
 
     showcase.add(espMicro);
-    this.microCullZones.push({ obj: espMicro, x: ex, z: ez });
+    this.microCullZones.push({ obj: espMicro, x: rinkWx, z: rinkWz });
     this.group.add(showcase);
   }
 
@@ -2026,28 +3085,32 @@ export class MontrealHeroDistricts {
     for (let i = 0; i < this.skaterSpecs.length; i++) {
       const sk = this.skaterSpecs[i];
       const t = timeSec * sk.speed + sk.phase;
-      const x = -6 + Math.sin(t) * sk.ampX;
-      const z = -2 + Math.sin(t * 2) * sk.ampZ * 0.6;
+      // Graceful mix of full-rink oval laps & sweeping figure-8 carving across the 25 m × 60 m rink
+      const isOval = i % 2 === 0;
+      const x = Math.sin(t) * sk.ampX;
+      const z = isOval ? Math.cos(t) * sk.ampZ : Math.sin(t * 2) * sk.ampZ * 0.85;
       const dx = Math.cos(t) * sk.ampX * sk.speed;
-      const dz = Math.cos(t * 2) * 2 * sk.ampZ * 0.6 * sk.speed;
+      const dz = isOval
+        ? -Math.sin(t) * sk.ampZ * sk.speed
+        : Math.cos(t * 2) * 2 * sk.ampZ * 0.85 * sk.speed;
       const yaw = Math.atan2(dx, dz);
 
-      d.position.set(x, 0.52, z);
+      d.position.set(x, 0.24, z);
       d.rotation.set(0, yaw, 0);
       d.scale.set(1, 1, 1);
       d.updateMatrix();
       this.skaterBodyInst.setMatrixAt(i, d.matrix);
 
-      const stride = Math.sin(t * 5.2 + i) * 0.42;
+      const stride = Math.sin(t * 5.6 + i) * 0.42;
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
       // Left leg
-      d.position.set(x - 0.11 * cosY, 0.94, z + 0.11 * sinY);
+      d.position.set(x - 0.11 * cosY, 0.66, z + 0.11 * sinY);
       d.rotation.set(stride, yaw, 0, 'YXZ');
       d.updateMatrix();
       this.skaterLegInst.setMatrixAt(i * 2, d.matrix);
       // Right leg
-      d.position.set(x + 0.11 * cosY, 0.94, z - 0.11 * sinY);
+      d.position.set(x + 0.11 * cosY, 0.66, z - 0.11 * sinY);
       d.rotation.set(-stride, yaw, 0, 'YXZ');
       d.updateMatrix();
       this.skaterLegInst.setMatrixAt(i * 2 + 1, d.matrix);
@@ -2808,7 +3871,7 @@ export class MontrealHeroDistricts {
   }
 
   // =========================================================================
-  // 6. RUE SAINTE-CATHERINE COMMERCIAL CORRIDOR BANNERS & LES ANNEAUX (15 -> 3 dc!)
+  // 6. RUE SAINTE-CATHERINE COMMERCIAL CORRIDOR BANNERS (2 dc, strictly off asphalt!)
   // =========================================================================
   private buildSainteCatherineBanners(sampleGroundY: (x: number, z: number) => number): void {
     const bannersGroup = new THREE.Group();
@@ -2823,7 +3886,7 @@ export class MontrealHeroDistricts {
     );
     const poleMat = this.track(new THREE.MeshStandardMaterial({ color: 0x222730, roughness: 0.5, metalness: 0.6 }));
     const poleTpl = new THREE.CylinderGeometry(0.14, 0.16, 7.6, 8);
-    const bannerTpl = new THREE.PlaneGeometry(7.2, 1.25);
+    const bannerTpl = new THREE.PlaneGeometry(8.4, 1.25);
 
     const poleParts: THREE.BufferGeometry[] = [];
     const bannerParts: THREE.BufferGeometry[] = [];
@@ -2837,9 +3900,9 @@ export class MontrealHeroDistricts {
     for (const [x, z, rotY] of spots) {
       const am = composeTransform(x, sampleGroundY(x, z), z, 0, rotY + Math.PI * 0.5, 0);
       const pL = poleTpl.clone();
-      pL.applyMatrix4(composeTransform(-4.2, 3.8, 0).premultiply(am));
+      pL.applyMatrix4(composeTransform(-4.9, 3.8, 0).premultiply(am));
       const pR = poleTpl.clone();
-      pR.applyMatrix4(composeTransform(4.2, 3.8, 0).premultiply(am));
+      pR.applyMatrix4(composeTransform(4.9, 3.8, 0).premultiply(am));
       const b = bannerTpl.clone();
       b.applyMatrix4(composeTransform(0, 6.7, 0).premultiply(am));
       poleParts.push(pL, pR);
@@ -2848,34 +3911,8 @@ export class MontrealHeroDistricts {
     poleTpl.dispose();
     bannerTpl.dispose();
 
-    const ringMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0xe2e8f0,
-        metalness: 0.90,
-        roughness: 0.16,
-        emissive: 0x94a3b8,
-        emissiveIntensity: 0.25,
-      }),
-    );
-    const ringTpl = new THREE.TorusGeometry(4.6, 0.19, 10, 40);
-    const ringParts: THREE.BufferGeometry[] = [];
-    const ringSpots: ReadonlyArray<[number, number, number]> = [
-      [-196.0, 286.0, -0.62],
-      [-262.0, 380.0, -0.62],
-      [-340.0, 492.0, -0.62],
-    ];
-    for (const [rx, rz, rrot] of ringSpots) {
-      const r = ringTpl.clone();
-      r.applyMatrix4(composeTransform(rx, sampleGroundY(rx, rz) + 4.8, rz, 0, rrot, 0));
-      ringParts.push(r);
-    }
-    ringTpl.dispose();
-
     bannersGroup.add(new THREE.Mesh(this.track(mergeGeometries(poleParts, false, false)), poleMat));
     bannersGroup.add(new THREE.Mesh(this.track(mergeGeometries(bannerParts, true, false)), mat));
-    const ringsMesh = new THREE.Mesh(this.track(mergeGeometries(ringParts, false, false)), ringMat);
-    ringsMesh.castShadow = true;
-    bannersGroup.add(ringsMesh);
 
     this.group.add(bannersGroup);
     this.microCullZones.push({ obj: bannersGroup, x: -240, z: 340 });
@@ -2920,7 +3957,14 @@ export class MontrealHeroDistricts {
       this.pavGlassMat.emissiveIntensity = 0.08 + ledFactor * 0.78;
     }
 
-    // Twinkling Christmas tree lights (when visible in winter or Esplanade)
+    // The Montréal Ring (L'Anneau) subtle twilight-gated bottom dusk accent glow
+    const ringGlow = smoothstep(twilightFactor, 0.25, 0.85);
+    if (this.ringGlowMesh && this.ringGlowMat) {
+      this.ringGlowMesh.visible = ringGlow > 0.005;
+      this.ringGlowMat.opacity = ringGlow * 0.85;
+    }
+
+    // Twinkling Christmas tree lights (when visible in winter on La Grande Roue island)
     if (this.xmasGoldMat && this.xmasRedMat) {
       const twinkleG = 0.85 + Math.sin(this.elapsed * 3.8) * 0.25 + twilightFactor * 0.5;
       const twinkleR = 0.85 + Math.cos(this.elapsed * 3.2) * 0.25 + twilightFactor * 0.5;
@@ -2938,7 +3982,7 @@ export class MontrealHeroDistricts {
       this.rinkStringMat.color.setHex(0xffe4a8).multiplyScalar(sGain);
     }
     if (this.marketGlowMat) {
-      this.marketGlowMat.emissiveIntensity = 0.55 + twilightFactor * 1.1;
+      this.marketGlowMat.emissiveIntensity = 0.06 + smoothstep(twilightFactor, 0.22, 0.85) * 0.62;
     }
 
     // Animated frisbee arcing gracefully between students playing on McGill Lower Field (skip when culled!)
