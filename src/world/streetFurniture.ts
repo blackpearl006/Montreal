@@ -3,6 +3,14 @@ import type { TerrainSampler } from './terrain';
 import { pointInPolygonXZ, type BuildingCollider } from './collision';
 import { isOldMontrealCobbles } from './neighborhoods';
 import { isInOldPortWater } from './oldPort';
+import {
+  ARRET_SIGN_CENTER_Y,
+  ARRET_SIGN_FACE_Z,
+  ARRET_SIGN_RADIUS,
+  createArretFaceGeometry,
+  createArretHardwareGeometry,
+  createArretSignTexture,
+} from './traffic/TrafficSignals';
 
 export interface StreetFurnitureRoadInput {
   x1: number;
@@ -460,6 +468,8 @@ export class StreetFurnitureManager {
   // Shared geometries, materials, and textures across all active chunks
   private readonly poleGeo: THREE.BufferGeometry;
   private readonly poleMat: THREE.MeshStandardMaterial;
+  private readonly arretHardwareGeo: THREE.BufferGeometry;
+  private readonly arretHardwareMat: THREE.MeshStandardMaterial;
   private readonly arretGeo: THREE.BufferGeometry;
   private readonly arretTex: THREE.CanvasTexture | null;
   private readonly arretMat: THREE.MeshStandardMaterial;
@@ -503,13 +513,24 @@ export class StreetFurnitureManager {
       metalness: 0.62,
     });
 
-    this.arretTex = this.createArretTexture();
-    this.arretGeo = this.createArretGeometry();
+    this.arretHardwareGeo = createArretHardwareGeometry(ARRET_SIGN_RADIUS);
+    this.arretHardwareMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.42,
+      metalness: 0.54,
+    });
+
+    this.arretTex = createArretSignTexture();
+    this.arretGeo = createArretFaceGeometry(
+      ARRET_SIGN_RADIUS,
+      ARRET_SIGN_CENTER_Y,
+      ARRET_SIGN_FACE_Z,
+    );
     this.arretMat = new THREE.MeshStandardMaterial({
-      color: this.arretTex ? 0xffffff : 0xd62828,
+      color: this.arretTex ? 0xffffff : 0xc81422,
       map: this.arretTex,
-      roughness: 0.36,
-      metalness: 0.18,
+      roughness: 0.28,
+      metalness: 0.08,
     });
 
     this.hydrantGeo = this.createHydrantGeometry();
@@ -661,91 +682,6 @@ export class StreetFurnitureManager {
     parts.push({ geo: finial, color: COLLAR });
 
     return mergeColoredParts(parts, 0.4, 0.38);
-  }
-
-  private createArretTexture(): THREE.CanvasTexture | null {
-    if (typeof document === 'undefined') return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-
-    ctx.fillStyle = '#5f6872';
-    ctx.fillRect(0, 0, 256, 256);
-
-    const drawOct = (cx: number, cy: number, r: number) => {
-      ctx.beginPath();
-      for (let i = 0; i < 8; i++) {
-        const a = (i * Math.PI) / 4 + Math.PI / 8;
-        const x = cx + Math.cos(a) * r;
-        const y = cy + Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.closePath();
-    };
-
-    ctx.fillStyle = '#d62828';
-    drawOct(128, 128, 124);
-    ctx.fill();
-
-    ctx.strokeStyle = '#f8fafc';
-    ctx.lineWidth = 10;
-    drawOct(128, 128, 108);
-    ctx.stroke();
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 58px "Helvetica Neue", Arial, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('ARRÊT', 128, 132);
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
-    return tex;
-  }
-
-  private createArretGeometry(): THREE.BufferGeometry {
-    const r = 0.35;
-    const halfT = 0.016;
-    const verts: number[] = [];
-    const norms: number[] = [];
-    const uvs: number[] = [];
-
-    const ringX: number[] = [];
-    const ringY: number[] = [];
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI) / 4 + Math.PI / 8;
-      ringX.push(Math.cos(a) * r);
-      ringY.push(Math.sin(a) * r);
-    }
-
-    for (let i = 0; i < 8; i++) {
-      const j = (i + 1) % 8;
-      verts.push(0, 0, halfT, ringX[i], ringY[i], halfT, ringX[j], ringY[j], halfT);
-      norms.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
-      uvs.push(
-        0.5, 0.5,
-        0.5 + (ringX[i] / r) * 0.48, 0.5 + (ringY[i] / r) * 0.48,
-        0.5 + (ringX[j] / r) * 0.48, 0.5 + (ringY[j] / r) * 0.48,
-      );
-    }
-
-    for (let i = 0; i < 8; i++) {
-      const j = (i + 1) % 8;
-      verts.push(0, 0, -halfT, ringX[j], ringY[j], -halfT, ringX[i], ringY[i], -halfT);
-      norms.push(0, 0, -1, 0, 0, -1, 0, 0, -1);
-      uvs.push(0.03, 0.97, 0.03, 0.97, 0.03, 0.97);
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(norms, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geo.computeBoundingSphere();
-    return geo;
   }
 
   /**
@@ -1899,18 +1835,41 @@ export class StreetFurnitureManager {
         addBlade(c.a, 3.28);
         addBlade(c.b, 3.54);
 
-        // Iconic red octagonal ARRÊT sign on unsignalized residential intersections ONLY
+        // Iconic red octagonal Québec ARRÊT stop sign on its own strictly plumb galvanized post
+        // (unsignalized residential intersections ONLY, offset cleanly on the sidewalk corner clear of asphalt)
         if (c.hasMinor && !c.hasSignalized) {
           const approach = c.a.kind === 2 ? c.a : c.b;
-          dummy.position.set(
-            c.poleX + approach.ux * 0.075,
-            py + 2.45,
-            c.poleZ + approach.uz * 0.075,
-          );
-          dummy.rotation.set(0, Math.atan2(approach.ux, approach.uz), 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          arretMatrices.push(dummy.matrix.clone());
+          const cross = approach === c.a ? c.b : c.a;
+          const outSign = (c.poleX - c.x) * approach.ux + (c.poleZ - c.z) * approach.uz >= 0 ? 1 : -1;
+          const faceX = approach.ux * outSign;
+          const faceZ = approach.uz * outSign;
+          const crossSign = (c.poleX - c.x) * cross.ux + (c.poleZ - c.z) * cross.uz >= 0 ? 1 : -1;
+
+          const postOffsets: ReadonlyArray<readonly [number, number]> = [
+            [c.poleX + faceX * 1.15, c.poleZ + faceZ * 1.15],
+            [c.poleX + faceX * 0.80, c.poleZ + faceZ * 0.80],
+            [c.poleX + cross.ux * crossSign * 1.15, c.poleZ + cross.uz * crossSign * 1.15],
+            [c.poleX + cross.ux * crossSign * 0.80, c.poleZ + cross.uz * crossSign * 0.80],
+          ];
+
+          for (let k = 0; k < postOffsets.length; k++) {
+            const [sx, sz] = postOffsets[k];
+            const syGround = this.terrain.getHeight(sx, sz);
+            if (
+              !isInOldPortWater(sx, sz, syGround) &&
+              !isInsideCollider(sx, sz, colliders, 0.45) &&
+              !isInsideAnyRoadCorridor(sx, sz, roadGrid, 1.10) &&
+              !isOnRoadMedian(sx, sz, roadGrid)
+            ) {
+              dummy.position.set(sx, syGround + SIDEWALK_Y_OFFSET, sz);
+              // Strictly plumb (rotation.x = 0, rotation.z = 0; pure yaw facing oncoming traffic)
+              dummy.rotation.set(0, Math.atan2(faceX, faceZ), 0);
+              dummy.scale.set(1, 1, 1);
+              dummy.updateMatrix();
+              arretMatrices.push(dummy.matrix.clone());
+              break;
+            }
+          }
         }
       }
 
@@ -1940,13 +1899,25 @@ export class StreetFurnitureManager {
       }
 
       if (arretMatrices.length > 0) {
-        const arretInst = new THREE.InstancedMesh(this.arretGeo, this.arretMat, arretMatrices.length);
+        const arretHwInst = new THREE.InstancedMesh(
+          this.arretHardwareGeo,
+          this.arretHardwareMat,
+          arretMatrices.length,
+        );
+        const arretFaceInst = new THREE.InstancedMesh(
+          this.arretGeo,
+          this.arretMat,
+          arretMatrices.length,
+        );
         for (let i = 0; i < arretMatrices.length; i++) {
-          arretInst.setMatrixAt(i, arretMatrices[i]);
+          arretHwInst.setMatrixAt(i, arretMatrices[i]);
+          arretFaceInst.setMatrixAt(i, arretMatrices[i]);
         }
-        arretInst.instanceMatrix.needsUpdate = true;
-        group.add(arretInst);
-        disposables.push(arretInst);
+        arretHwInst.instanceMatrix.needsUpdate = true;
+        arretFaceInst.instanceMatrix.needsUpdate = true;
+        group.add(arretHwInst);
+        group.add(arretFaceInst);
+        disposables.push(arretHwInst, arretFaceInst);
       }
     }
 
@@ -2346,6 +2317,8 @@ export class StreetFurnitureManager {
     this.busStopsDirty = false;
     this.poleGeo.dispose();
     this.poleMat.dispose();
+    this.arretHardwareGeo.dispose();
+    this.arretHardwareMat.dispose();
     this.arretGeo.dispose();
     this.arretTex?.dispose();
     this.arretMat.dispose();
