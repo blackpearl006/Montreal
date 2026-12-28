@@ -1,8 +1,8 @@
 import { memo, useEffect, useRef, type PointerEvent } from 'react';
 import {
   ArrowDown,
-  ArrowUp,
   Bell,
+  Bike,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -14,8 +14,14 @@ import {
   Route,
   Zap,
 } from 'lucide-react';
-import type { CameraMode, Locale } from '../../world/types';
-import { glassSurfaceClass, type HudViewportProfile, type RideActions } from './types';
+import type { CameraMode, Locale, VehicleMode } from '../../world/types';
+import {
+  getVehicleModeLabel,
+  getVehicleModeShortLabel,
+  glassSurfaceClass,
+  type HudViewportProfile,
+  type RideActions,
+} from './types';
 
 export interface TouchControlsProps {
   locale: Locale;
@@ -23,21 +29,44 @@ export interface TouchControlsProps {
   viewport: HudViewportProfile;
   speedKmh: number;
   cameraAltitudeM?: number;
-  isEbike: boolean;
+  vehicleMode: VehicleMode;
   isCruising: boolean;
   isAutoTourActive?: boolean;
   onToggleAutoTour?: () => void;
-  realMontreal?: boolean;
   viewMode: CameraMode;
   actions: Pick<
     RideActions,
     | 'setTouchInput'
     | 'cycleViewMode'
     | 'ringBell'
-    | 'triggerHop'
     | 'toggleCruise'
-    | 'toggleEbike'
+    | 'cycleVehicleMode'
   >;
+}
+
+function TouchVehicleGlyph({ mode }: { mode: VehicleMode }) {
+  if (mode === 'ebike') return <Zap className="h-4 w-4 shrink-0" aria-hidden="true" />;
+  if (mode === 'motorcycle') {
+    return (
+      <svg
+        className="h-4 w-4 shrink-0"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="5.5" cy="17.5" r="3" />
+        <circle cx="18.5" cy="17.5" r="3" />
+        <path d="M5.5 17.5h6l3-6.5h3.5" />
+        <path d="M9 11h4.5l1.5-3h3" />
+        <path d="M16 11l2.5 6.5" />
+      </svg>
+    );
+  }
+  return <Bike className="h-4 w-4 shrink-0" aria-hidden="true" />;
 }
 
 function ViewModeGlyph({ mode }: { mode: CameraMode }) {
@@ -64,11 +93,10 @@ export const TouchControls = memo(function TouchControls({
   viewport,
   speedKmh,
   cameraAltitudeM,
-  isEbike,
+  vehicleMode,
   isCruising,
   isAutoTourActive = false,
   onToggleAutoTour,
-  realMontreal = false,
   viewMode,
   actions,
 }: TouchControlsProps) {
@@ -148,27 +176,6 @@ export const TouchControls = memo(function TouchControls({
       ? `${Math.round(cameraAltitudeM)}m`
       : `${speedKmh}`;
 
-  const hopButton = (
-    <button
-      type="button"
-      onPointerDown={(e) => {
-        e.preventDefault();
-        actions.triggerHop();
-      }}
-      onClick={(e) => {
-        // Keyboard / assistive activation fallback
-        if (e.detail === 0) actions.triggerHop();
-      }}
-      aria-label={locale === 'fr' ? 'Sauter un nid-de-poule' : 'Hop over pothole'}
-      title={locale === 'fr' ? 'Saut (Espace)' : 'Hop (Space)'}
-      className={`apple-btn touch-none flex cursor-pointer items-center justify-center rounded-full ${btnHeight} min-w-[44px] px-2.5 ${focusCls} ${
-        inlineRightCluster ? subBtnBg : `${glassClass} font-semibold`
-      }`}
-    >
-      <ArrowUp className="h-4 w-4" aria-hidden="true" />
-    </button>
-  );
-
   const cruiseButton = (
     <button
       type="button"
@@ -209,32 +216,35 @@ export const TouchControls = memo(function TouchControls({
     </button>
   ) : null;
 
-  const ebikeButton = (
+  const vehicleModeLabel = getVehicleModeLabel(vehicleMode, locale);
+  const vehicleShortLabel = getVehicleModeShortLabel(vehicleMode, locale);
+  const isPoweredVehicle = vehicleMode !== 'classic';
+
+  const vehicleButton = (
     <button
       type="button"
-      onClick={actions.toggleEbike}
-      aria-pressed={isEbike}
+      onClick={actions.cycleVehicleMode}
       aria-label={
-        isEbike
-          ? locale === 'fr'
-            ? 'Passer au BIXI classique'
-            : 'Switch to Classic BIXI'
-          : locale === 'fr'
-            ? 'Activer le BIXI électrique'
-            : 'Switch to E-Bike BIXI'
+        locale === 'fr'
+          ? `Véhicule : ${vehicleModeLabel}. Appuyer pour changer (BIXI, E-BIXI, Moto)`
+          : `Vehicle: ${vehicleModeLabel}. Tap to switch (BIXI, E-BIXI, Moto)`
       }
+      title={`${vehicleModeLabel} (E)`}
       style={{ touchAction: 'manipulation' }}
-      className={`apple-btn flex cursor-pointer items-center justify-center rounded-full ${btnHeight} min-w-[44px] w-11 ${focusCls} ${
-        isEbike
-          ? isDark
-            ? 'bg-[#60a5fa]/25 text-[#93c5fd]'
-            : 'bg-[#0051a8]/15 text-[#0051a8]'
-          : inlineRightCluster
-            ? subBtnBg
-            : glassClass
+      className={`apple-btn flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full ${btnHeight} min-w-[44px] px-3 text-[11px] font-semibold ${focusCls} ${
+        vehicleMode === 'motorcycle'
+          ? 'bg-[#0071e3] text-white'
+          : isPoweredVehicle
+            ? isDark
+              ? 'bg-[#60a5fa]/25 text-[#93c5fd]'
+              : 'bg-[#0051a8]/15 text-[#0051a8]'
+            : inlineRightCluster
+              ? subBtnBg
+              : glassClass
       }`}
     >
-      <Zap className="h-4 w-4" aria-hidden="true" />
+      <TouchVehicleGlyph mode={vehicleMode} />
+      <span>{vehicleShortLabel}</span>
     </button>
   );
 
@@ -293,22 +303,21 @@ export const TouchControls = memo(function TouchControls({
 
       {/* Right Thumb: Preserves wide open center gap over BIXI handlebars! */}
       <div className={`flex flex-col items-end ${isLandscape ? 'gap-1.5' : 'gap-2'}`}>
-        {/* Portrait Phone: Stack Cruise + Auto-Ride + E-Bike (+ Hop only in Real Montreal) */}
+        {/* Portrait Phone: Stack Cruise + Auto-Ride + 3-Mode Vehicle Pill */}
         {!inlineRightCluster && (
           <div className="pointer-events-auto flex items-center gap-1.5">
             {cruiseButton}
             {autoRideButton}
-            {ebikeButton}
-            {realMontreal && hopButton}
+            {vehicleButton}
           </div>
         )}
 
-        {/* Phone Landscape: Compact Cruise + Auto-Ride + E-Bike pill stacked above right thumb pill */}
+        {/* Phone Landscape: Compact Cruise + Auto-Ride + 3-Mode Vehicle pill stacked above right thumb pill */}
         {isLandscape && (
           <div className={`pointer-events-auto flex items-center gap-1 rounded-full p-1 ${glassClass}`}>
             {cruiseButton}
             {autoRideButton}
-            {ebikeButton}
+            {vehicleButton}
           </div>
         )}
 
@@ -317,7 +326,7 @@ export const TouchControls = memo(function TouchControls({
             <>
               {cruiseButton}
               {autoRideButton}
-              {ebikeButton}
+              {vehicleButton}
             </>
           )}
 
@@ -335,27 +344,47 @@ export const TouchControls = memo(function TouchControls({
           <button
             type="button"
             onClick={actions.ringBell}
-            aria-label={locale === 'fr' ? 'Sonner la cloche BIXI' : 'Ring BIXI bell'}
+            aria-label={
+              vehicleMode === 'motorcycle'
+                ? locale === 'fr'
+                  ? 'Klaxonner'
+                  : 'Sound horn'
+                : locale === 'fr'
+                  ? 'Sonner la cloche BIXI'
+                  : 'Ring BIXI bell'
+            }
             style={{ touchAction: 'manipulation' }}
             className={`apple-btn flex ${btnHeight} min-w-[44px] w-11 cursor-pointer items-center justify-center rounded-full ${subBtnBg} ${focusCls}`}
           >
             <Bell className="h-4 w-4" aria-hidden="true" />
           </button>
 
-          {inlineRightCluster && realMontreal && hopButton}
-
           {brakeButton}
 
           <button
             type="button"
-            aria-label={locale === 'fr' ? 'Maintenir pour pédaler' : 'Hold to pedal'}
+            aria-label={
+              vehicleMode === 'motorcycle'
+                ? locale === 'fr'
+                  ? 'Maintenir pour accélérer'
+                  : 'Hold for throttle'
+                : locale === 'fr'
+                  ? 'Maintenir pour pédaler'
+                  : 'Hold to pedal'
+            }
             onPointerDown={handlePointerRoleDown('pedal')}
             onPointerUp={handlePointerRoleEnd}
             onPointerCancel={handlePointerRoleEnd}
             onLostPointerCapture={handlePointerRoleEnd}
             className={`apple-btn touch-none flex ${btnHeight} min-w-[58px] cursor-pointer items-center justify-center rounded-full bg-[#1d1d1f] px-3.5 text-xs font-semibold text-white ${focusCls}`}
           >
-            {locale === 'fr' ? 'Pédaler' : 'Pedal'}
+            {vehicleMode === 'motorcycle'
+              ? locale === 'fr'
+                ? 'Gaz'
+                : 'Gas'
+              : locale === 'fr'
+                ? 'Pédaler'
+                : 'Pedal'}
           </button>
         </div>
       </div>

@@ -19,12 +19,16 @@ import { TopBar } from './components/hud/TopBar';
 import { TouchControls } from './components/hud/TouchControls';
 import { buildHudViewport, useMontrealWorld } from './hooks/useMontrealWorld';
 import { useViewportProfile } from './hooks/useViewportProfile';
-import { MONTREAL_SPOTS, type TourMomentId } from './world/types';
+import { MONTREAL_SPOTS, type GuidebookEntry, type TourMomentId } from './world/types';
 
 const prefetchMapModal = () => import('./components/MapModal');
+const prefetchGuidebookModal = () => import('./components/GuidebookModal');
 const prefetchHelpModal = () => import('./components/KeyboardHelpModal');
 
 const LazyMapModal = lazy(() => prefetchMapModal().then((m) => ({ default: m.MapModal })));
+const LazyGuidebookModal = lazy(() =>
+  prefetchGuidebookModal().then((m) => ({ default: m.GuidebookModal })),
+);
 const LazyKeyboardHelpModal = lazy(() =>
   prefetchHelpModal().then((m) => ({ default: m.KeyboardHelpModal })),
 );
@@ -43,6 +47,7 @@ export default function App() {
   const viewport = useViewportProfile();
   const [touchOverride, setTouchOverride] = useState(false);
   const [mapMounted, setMapMounted] = useState(false);
+  const [guideMounted, setGuideMounted] = useState(false);
   const [helpMounted, setHelpMounted] = useState(false);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
   const prevAnyModalOpenRef = useRef(false);
@@ -51,13 +56,16 @@ export default function App() {
   const world = useMontrealWorld();
   const {
     mountRef, manifestStatus, manifest, retryManifest, weather, liveDocks,
-    activeSpotId, mood, season, isDark, locale, muted, realMontreal, hasMoved, hud, wayfinder,
+    activeSpotId, mood, season, isDark, locale, muted, vehicleMode, hasMoved, hud, wayfinder,
     hoveredPlace, selectedPlace, landmarkLabels, clearSelectedPlace, selectPlaceById, peekInsideShop,
     postcardFlash, postcardToast, activeOverlay, activeWaypoint,
     actions, getLoadedRoads, getLoadedCafes, setInputPaused,
   } = world;
 
-  const anyModalOpen = (activeOverlay === 'map' && manifest !== null) || activeOverlay === 'help';
+  const anyModalOpen =
+    (activeOverlay === 'map' && manifest !== null) ||
+    activeOverlay === 'guide' ||
+    activeOverlay === 'help';
   const showTouchControls = viewport.showTouchControls || touchOverride;
 
   const hudActions = useMemo(
@@ -65,7 +73,7 @@ export default function App() {
       ...actions,
       openOverlay: (overlay: Parameters<typeof actions.openOverlay>[0]) => {
         if (overlay === 'map' && !manifest) return;
-        if ((overlay === 'map' || overlay === 'help') && !anyModalOpen) {
+        if ((overlay === 'map' || overlay === 'guide' || overlay === 'help') && !anyModalOpen) {
           lastTriggerRef.current =
             document.activeElement instanceof HTMLElement ? document.activeElement : null;
         }
@@ -107,6 +115,7 @@ export default function App() {
   }, [anyModalOpen]);
   useEffect(() => {
     if (activeOverlay === 'map' && manifest) setMapMounted(true);
+    else if (activeOverlay === 'guide') setGuideMounted(true);
     else if (activeOverlay === 'help') setHelpMounted(true);
   }, [activeOverlay, manifest]);
   useEffect(() => {
@@ -129,7 +138,7 @@ export default function App() {
     return () => window.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
   }, [activeOverlay, actions]);
 
-  // Global keyboard shortcuts (M map, ? help, E e-bike, P postcard, R Real Montreal, Esc close overlay)
+  // Global keyboard shortcuts (G guidebook, M map, ? help, E vehicle mode, P postcard, Esc close overlay)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -148,6 +157,11 @@ export default function App() {
         }
         return;
       }
+      if (k === 'g') {
+        if (activeOverlay === 'guide') hudActions.closeOverlay();
+        else hudActions.openOverlay('guide');
+        return;
+      }
       if (e.key === '?' || (e.key === '/' && e.shiftKey)) {
         e.preventDefault();
         if (activeOverlay === 'help') hudActions.closeOverlay();
@@ -156,9 +170,8 @@ export default function App() {
       }
       if (anyModalOpen) return;
 
-      if (k === 'e') hudActions.toggleEbike();
+      if (k === 'e') hudActions.cycleVehicleMode();
       else if (k === 'p') hudActions.savePostcard();
-      else if (k === 'r') hudActions.toggleRealMontreal();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -167,6 +180,7 @@ export default function App() {
   const handlePrefetchTrigger = useCallback((e: SyntheticEvent) => {
     const label = (e.target as HTMLElement | null)?.closest('button')?.getAttribute('aria-label')?.toLowerCase() ?? '';
     if (label.includes('map') || label.includes('carte')) void prefetchMapModal();
+    else if (label.includes('guide')) void prefetchGuidebookModal();
     else if (label.includes('shortcut') || label.includes('raccourci')) void prefetchHelpModal();
   }, []);
 
@@ -193,6 +207,33 @@ export default function App() {
       dispatchRoadNav({ action: 'tour' });
     }
   }, [activeRoute?.isTour, dispatchRoadNav]);
+
+  const handleVisitGuideEntry = useCallback(
+    (entry: GuidebookEntry) => {
+      if (entry.spotId) {
+        const spot = MONTREAL_SPOTS.find((s) => s.id === entry.spotId);
+        if (spot) {
+          actions.jumpSpot(spot);
+          return;
+        }
+      }
+      actions.jumpXZ(entry.x, entry.z, entry.headingDeg);
+    },
+    [actions],
+  );
+
+  const handleAutoRideGuideEntry = useCallback(
+    (entry: GuidebookEntry) => {
+      dispatchRoadNav({
+        action: 'ride',
+        x: entry.x,
+        z: entry.z,
+        label: locale === 'fr' ? entry.titleFr : entry.titleEn,
+      });
+      actions.setViewMode('handlebars');
+    },
+    [actions, dispatchRoadNav, locale],
+  );
 
   const handleSelectTourMoment = useCallback(
     (
@@ -290,7 +331,7 @@ export default function App() {
           >
             <TopBar
               locale={locale} isDark={isDark} viewport={hudViewport} mood={mood} season={season} weather={weather}
-              muted={muted} realMontreal={realMontreal}
+              muted={muted}
               effectiveWeatherEn={hud.effectiveWeatherEn} effectiveWeatherFr={hud.effectiveWeatherFr}
               driftPhaseEn={hud.driftPhaseEn} driftPhaseFr={hud.driftPhaseFr}
               activeSpotId={activeSpotId} streetName={hud.streetName}
@@ -330,29 +371,27 @@ export default function App() {
               bubble={hud.speechBubble} locale={locale} isDark={isDark}
               compact={hudViewport.screenClass === 'phone-landscape'}
               hidden={Boolean(selectedPlace) || anyModalOpen}
-              realMontreal={realMontreal}
               unlockedMoments={hud.unlockedMoments} postcardToast={postcardToast}
-              isEbike={hud.isEbike} isCruising={hud.isCruising} viewMode={hud.viewMode}
+              vehicleMode={vehicleMode} isCruising={hud.isCruising} viewMode={hud.viewMode}
               nearbyBixiName={hud.nearbyBixi?.name ?? null}
               nearbyBixiCount={hud.nearbyBixi?.bikesAvailable}
               nearbyMetroName={hud.nearbyMetro?.name ?? null}
             />
             <ContextToast
-              locale={locale} isDark={isDark} isEbike={hud.isEbike}
+              locale={locale} isDark={isDark} vehicleMode={vehicleMode}
               useTouchTargets={hudViewport.useTouchTargets}
               nearbyBixi={hud.nearbyBixi} nearbyMetro={hud.nearbyMetro}
               postcardToast={postcardToast}
-              onToggleEbike={hudActions.toggleEbike}
+              onCycleVehicleMode={hudActions.cycleVehicleMode}
               onOpenMap={() => hudActions.openOverlay('map')}
             />
             {showTouchControls ? (
               <TouchControls
                 locale={locale} isDark={isDark} viewport={hudViewport}
                 speedKmh={hud.speedKmh} cameraAltitudeM={hud.cameraAltitudeM}
-                isEbike={hud.isEbike} isCruising={hud.isCruising}
+                vehicleMode={vehicleMode} isCruising={hud.isCruising}
                 isAutoTourActive={Boolean(activeRoute?.isTour)}
                 onToggleAutoTour={handleToggleAutoTour}
-                realMontreal={realMontreal}
                 viewMode={hud.viewMode} actions={hudActions}
               />
             ) : (
@@ -360,7 +399,7 @@ export default function App() {
                 locale={locale} isDark={isDark} viewport={hudViewport}
                 activeSpotId={activeSpotId} hasMoved={hasMoved}
                 speedKmh={hud.speedKmh} cameraAltitudeM={hud.cameraAltitudeM}
-                isEbike={hud.isEbike} isCruising={hud.isCruising}
+                vehicleMode={vehicleMode} isCruising={hud.isCruising}
                 isAutoTourActive={Boolean(activeRoute?.isTour)}
                 onToggleAutoTour={handleToggleAutoTour}
                 viewMode={hud.viewMode} activeOverlay={activeOverlay} actions={hudActions}
@@ -377,11 +416,25 @@ export default function App() {
             riderX={hud.x} riderZ={hud.z} riderHeadingRad={hud.headingRad} roads={roads}
             bixiDocks={liveDocks} loadedCafes={getLoadedCafes()}
             activeWaypoint={activeTarget} onPinWaypoint={actions.setWaypoint}
-            realMontreal={realMontreal} unlockedMoments={hud.unlockedMoments}
+            unlockedMoments={hud.unlockedMoments}
             onSelectMoment={actions.applyMoment}
             onSelectTourMoment={handleSelectTourMoment}
             onClose={actions.closeOverlay} onJumpSpot={actions.jumpSpot}
             onJumpXZ={(x, z, headingDeg) => actions.jumpXZ(x, z, headingDeg)}
+          />
+        )}
+        {(activeOverlay === 'guide' || guideMounted) && (
+          <LazyGuidebookModal
+            open={activeOverlay === 'guide'}
+            locale={locale}
+            isDark={isDark}
+            riderX={hud.x}
+            riderZ={hud.z}
+            isAutoTourActive={Boolean(activeRoute?.isTour)}
+            onVisitEntry={handleVisitGuideEntry}
+            onAutoRideEntry={handleAutoRideGuideEntry}
+            onToggleAutoTour={handleToggleAutoTour}
+            onClose={actions.closeOverlay}
           />
         )}
         {(activeOverlay === 'help' || helpMounted) && (

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { LiveBixiDock, Locale, MetroEntrance, WaypointTarget } from '../world/types';
 import type { RoadSegmentIndex } from '../world/chunkBuilder';
 import { normalizeAngleRad } from '../world/neighborhoods';
+import { drawStmMetroCanvasIcon } from './StmLineBadge';
 
 export interface MinimapProps {
   riderX: number;
@@ -168,7 +169,7 @@ export function Minimap({
         }
       }
 
-      // STM Metro entrances
+      // Official 1962 STM Montréal Métro entrances (white downward arrow in white ring on #009ee0)
       for (let i = 0; i < metroEntrances.length; i++) {
         const m = metroEntrances[i];
         const dx = m.x - riderX;
@@ -176,21 +177,9 @@ export function Minimap({
         if (Math.abs(dx) > dockLimit || Math.abs(dz) > dockLimit) continue;
         const px = dx * scale;
         const py = dz * scale;
-        ctx.fillStyle = LINE_COLOR[m.lines[0]] ?? '#0088d6';
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.2 * k;
-        ctx.beginPath();
-        ctx.arc(px, py, (m.isTransfer ? 3.8 : 3.3) * k, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        if (m.isTransfer && m.lines.length > 1) {
-          ctx.strokeStyle = LINE_COLOR[m.lines[1]] ?? '#ffffff';
-          ctx.lineWidth = 1.0 * k;
-          ctx.beginPath();
-          ctx.arc(px, py, 5.0 * k, 0, Math.PI * 2);
-          ctx.stroke();
-        }
+        const iconR = (m.isTransfer ? 5.6 : 4.8) * k;
+        const haloColor = LINE_COLOR[m.lines[0]];
+        drawStmMetroCanvasIcon(ctx, px, py, iconR, haloColor);
       }
 
       ctx.restore();

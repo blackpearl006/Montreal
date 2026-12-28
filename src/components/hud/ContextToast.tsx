@@ -1,29 +1,29 @@
 import { memo } from 'react';
-import type { LiveBixiDock, Locale, MetroEntrance } from '../../world/types';
-import { StmLineBadge } from '../StmLineBadge';
+import type { LiveBixiDock, Locale, MetroEntrance, VehicleMode } from '../../world/types';
+import { StmLineBadge, StmMetroLogo } from '../StmLineBadge';
 import { glassSurfaceClass } from './types';
 
 export interface ContextToastProps {
   locale: Locale;
   isDark: boolean;
-  isEbike: boolean;
+  vehicleMode: VehicleMode;
   useTouchTargets?: boolean;
   nearbyBixi: LiveBixiDock | null;
   nearbyMetro: MetroEntrance | null;
   postcardToast: string | null;
-  onToggleEbike: () => void;
+  onCycleVehicleMode: () => void;
   onOpenMap: () => void;
 }
 
 export const ContextToast = memo(function ContextToast({
   locale,
   isDark,
-  isEbike,
+  vehicleMode,
   useTouchTargets = false,
   nearbyBixi,
   nearbyMetro,
   postcardToast,
-  onToggleEbike,
+  onCycleVehicleMode,
   onOpenMap,
 }: ContextToastProps) {
   const glassClass = glassSurfaceClass(isDark);
@@ -70,18 +70,18 @@ export const ContextToast = memo(function ContextToast({
           </span>
           <button
             type="button"
-            onClick={onToggleEbike}
+            onClick={onCycleVehicleMode}
             style={{ touchAction: 'manipulation' }}
             className={ctaBtnCls}
           >
             <span className={ctaPillCls}>
-              {isEbike
+              {vehicleMode === 'classic'
                 ? locale === 'fr'
-                  ? 'Classique'
-                  : 'Classic'
-                : locale === 'fr'
-                  ? 'Électrique'
-                  : 'E-Bike'}
+                  ? 'E-BIXI'
+                  : 'E-BIXI'
+                : vehicleMode === 'ebike'
+                  ? 'Moto'
+                  : 'BIXI'}
             </span>
           </button>
         </div>
@@ -90,6 +90,7 @@ export const ContextToast = memo(function ContextToast({
           className={`pointer-events-auto flex max-w-full items-center gap-2 rounded-full py-1.5 pl-3.5 pr-2 text-xs ${glassClass}`}
         >
           <span className="flex shrink-0 items-center gap-1">
+            <StmMetroLogo size={18} />
             {nearbyMetro.lines.map((line) => (
               <StmLineBadge key={line} line={line} locale={locale} />
             ))}
