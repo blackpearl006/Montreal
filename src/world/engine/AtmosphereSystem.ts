@@ -387,7 +387,7 @@ export class AtmosphereSystem {
     horizon: new THREE.Color(0xcce2f5),
     bottom: new THREE.Color(0xc0d2e0),
     fog: new THREE.Color(0xcce0f2),
-    fogDensity: 0.00038,
+    fogDensity: 0.00020,
     sun: new THREE.Color(0xfff3de),
     sunIntensity: 2.55,
     hemiSky: new THREE.Color(0xc4dfff),
@@ -461,7 +461,7 @@ export class AtmosphereSystem {
     const horizonUniform = { value: new THREE.Color(0xcce2f5) };
     const bottomUniform = { value: new THREE.Color(0xc0d2e0) };
 
-    this.fog = new THREE.FogExp2(0xcce0f2, 0.00038);
+    this.fog = new THREE.FogExp2(0xcce0f2, 0.00020);
     this.scene.fog = this.fog;
 
     const initialSunDir = new THREE.Vector3(0.55, 0.62, 0.45).normalize();
@@ -1029,7 +1029,7 @@ export class AtmosphereSystem {
       t.horizon.setHex(0xc882a6);
       t.bottom.setHex(0x413c60);
       t.fog.setHex(0x5e5078);
-      t.fogDensity = 0.00046;
+      t.fogDensity = 0.00028;
       t.sun.setHex(0xffb4cc);
       t.sunIntensity = 1.58;
       t.hemiSky.setHex(0x8090d1);
@@ -1054,7 +1054,7 @@ export class AtmosphereSystem {
       t.horizon.setHex(0x182a48);
       t.bottom.setHex(0x0d1524);
       t.fog.setHex(0x15243c);
-      t.fogDensity = 0.00064;
+      t.fogDensity = 0.00034;
       t.sun.setHex(0x9bc2f7);
       t.sunIntensity = 0.78;
       t.hemiSky.setHex(0x314b78);
@@ -1079,7 +1079,7 @@ export class AtmosphereSystem {
       t.horizon.setHex(0xf59d54);
       t.bottom.setHex(0xb87e62);
       t.fog.setHex(0xe2a87b);
-      t.fogDensity = 0.00046;
+      t.fogDensity = 0.00024;
       t.sun.setHex(0xffab52);
       t.sunIntensity = 2.85;
       t.hemiSky.setHex(0x8eaad9);
@@ -1154,7 +1154,7 @@ export class AtmosphereSystem {
       t.horizon.setHex(0xcce2f5);
       t.bottom.setHex(0xc0d2e0);
       t.fog.setHex(0xcce0f2);
-      t.fogDensity = 0.00038;
+      t.fogDensity = 0.00020;
       t.sun.setHex(0xfff3de);
       t.sunIntensity = 2.55;
       t.hemiSky.setHex(0xc4dfff);

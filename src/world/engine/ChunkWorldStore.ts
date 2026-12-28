@@ -38,7 +38,7 @@ export interface ChunkLoaderPort {
 export interface StreamAroundOptions {
   /** Prioritize immediate Ring-0 center chunk load & stricter unload clamp (e.g., on teleport/boot). */
   immediate?: boolean;
-  /** Chunk streaming Chebyshev radius around center (default 1 => 3x3). */
+  /** Chunk streaming Chebyshev radius around center (1 => 3x3 mobile, 2 => 5x5 desktop). */
   radius?: number;
   /** Temporary override for unload Chebyshev distance. */
   unloadDist?: number;
@@ -69,6 +69,8 @@ export interface ChunkWorldStoreOptions {
   onChunkAttached?: (key: string) => void;
   /** Invoked when a chunk is detached/evicted from the live world scene. */
   onChunkDetached?: (key: string) => void;
+  /** Invoked with the full active loaded-chunk key list whenever loaded chunks change (e.g. SkylineBackdrop mask sync). */
+  onLoadedChunksChanged?: (keys: string[]) => void;
 }
 
 interface PendingDispatchItem {
@@ -164,6 +166,7 @@ export class ChunkWorldStore {
   ) => ReadonlyArray<readonly [number, number, number, number]> | undefined;
   private readonly onChunkAttached?: (key: string) => void;
   private readonly onChunkDetached?: (key: string) => void;
+  private readonly onLoadedChunksChanged?: (keys: string[]) => void;
 
   private readonly loadedChunks = new Map<string, BuiltChunk>();
   private readonly lod2SuppressedKeys = new Set<string>();
@@ -195,6 +198,7 @@ export class ChunkWorldStore {
     this.getLod2Footprints = opts.getLod2Footprints;
     this.onChunkAttached = opts.onChunkAttached;
     this.onChunkDetached = opts.onChunkDetached;
+    this.onLoadedChunksChanged = opts.onLoadedChunksChanged;
 
     if (opts.loader) {
       this.workerClient = null;
@@ -312,7 +316,7 @@ export class ChunkWorldStore {
       return Math.max(1, this.maxConcurrentOverride);
     }
     if (this.loader) return 2;
-    return this.workerClient?.usingWorker ? 2 : 1;
+    return this.workerClient?.usingWorker ? 3 : 1;
   }
 
   private isWithinRange(gx: number, gz: number, cgx: number, cgz: number, maxDist: number): boolean {
@@ -332,6 +336,9 @@ export class ChunkWorldStore {
         this.lod2SuppressedKeys.delete(key);
         evicted++;
       }
+    }
+    if (evicted > 0) {
+      this.onLoadedChunksChanged?.(this.getLoadedChunkKeys());
     }
 
     // Abort out-of-range (or stale-epoch on teleport) in-flight loads
@@ -405,6 +412,7 @@ export class ChunkWorldStore {
     this.root.add(built.group);
     this.onChunkAdded?.(item.key, built);
     this.onChunkAttached?.(item.key);
+    this.onLoadedChunksChanged?.(this.getLoadedChunkKeys());
     return true;
   }
 
@@ -601,9 +609,10 @@ export class ChunkWorldStore {
     const fwdX = Math.sin(headingRad);
     const fwdZ = -Math.cos(headingRad);
 
+    const effectiveRadius = Math.max(1, Math.min(radius, activeUnloadDist));
     const desired: PendingDispatchItem[] = [];
-    for (let dx = -radius; dx <= radius; dx++) {
-      for (let dz = -radius; dz <= radius; dz++) {
+    for (let dx = -effectiveRadius; dx <= effectiveRadius; dx++) {
+      for (let dz = -effectiveRadius; dz <= effectiveRadius; dz++) {
         const gx = cgx + dx;
         const gz = cgz + dz;
         const key = `${gx}_${gz}`;
@@ -919,6 +928,7 @@ export class ChunkWorldStore {
     }
     this.readyQueue.length = 0;
 
+    const hadLoaded = this.loadedChunks.size > 0;
     for (const [key, built] of Array.from(this.loadedChunks.entries())) {
       this.root.remove(built.group);
       this.onChunkRemoved?.(key);
@@ -926,6 +936,9 @@ export class ChunkWorldStore {
       built.dispose();
       this.loadedChunks.delete(key);
       this.lod2SuppressedKeys.delete(key);
+    }
+    if (hadLoaded) {
+      this.onLoadedChunksChanged?.([]);
     }
   }
 }
