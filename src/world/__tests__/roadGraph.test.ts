@@ -506,10 +506,28 @@ describe('RoadGraph', () => {
         halfL: number;
         curSpeedMs: number;
       }>;
-      const bus = agents.find((a) => a.kind === 'bus')!;
-      expect(bus).toBeDefined();
+      const buses = agents.filter((a) => a.kind === 'bus');
+      expect(buses.length).toBeGreaterThanOrEqual(6);
       const policeCount = agents.filter((a) => a.kind === 'police').length;
       expect(policeCount).toBeLessThanOrEqual(1);
+
+      // Pick a bus with clear forward runway (far from the ±200m dead ends and not closely tailgating
+      // another vehicle) so the test is 100% deterministic across random spawn layouts.
+      const bus =
+        buses.find((b) => {
+          const stopX = b.x + b.fwdX * (b.halfL + 22);
+          if (Math.abs(stopX) > 165) return false;
+          const blockedAhead = agents.some((other) => {
+            if (other === b) return false;
+            if (other.fwdX * b.fwdX + other.fwdZ * b.fwdZ < 0.5) return false;
+            const along = (other.x - b.x) * b.fwdX + (other.z - b.z) * b.fwdZ;
+            return along > 0 && along < b.halfL + other.halfL + 40;
+          });
+          return !blockedAhead;
+        }) ??
+        buses.find((b) => Math.abs(b.x + b.fwdX * (b.halfL + 22)) <= 165) ??
+        buses[0];
+      expect(bus).toBeDefined();
 
       // Place a right-hand bus stop 22m ahead of the bus's nose matching its travel direction
       const rightX = -bus.fwdZ;

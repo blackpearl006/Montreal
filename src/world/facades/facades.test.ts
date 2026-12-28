@@ -69,11 +69,15 @@ describe('Montreal Architectural Facades & Interior-Mapping System', () => {
       m.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
       for (const src of [shader.vertexShader, shader.fragmentShader]) {
         let depth = 0;
+        let minDepth = 0;
         for (let i = 0; i < src.length; i++) {
           if (src[i] === '{') depth++;
-          else if (src[i] === '}') depth--;
-          expect(depth).toBeGreaterThanOrEqual(0);
+          else if (src[i] === '}') {
+            depth--;
+            if (depth < minDepth) minDepth = depth;
+          }
         }
+        expect(minDepth).toBeGreaterThanOrEqual(0);
         expect(depth).toBe(0);
       }
       expect(shader.fragmentShader).toContain('runMontrealFacade();');
