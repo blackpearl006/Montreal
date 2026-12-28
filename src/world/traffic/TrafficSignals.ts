@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { TerrainSampler } from '../terrain';
-import { Y_OFF_ROAD, type RoadSegmentIndex } from '../chunkConstants';
+import { Y_OFF_ROAD, Y_OFF_SIDEWALK, type RoadSegmentIndex } from '../chunkConstants';
 import { isInOldPortWater } from '../oldPort';
 
 export interface CrosswalkSpot {
@@ -222,7 +222,18 @@ function mergeUvGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return merged;
 }
 
-function createArretTexture(): THREE.CanvasTexture | null {
+export const ARRET_SIGN_RADIUS = 0.39;
+export const ARRET_SIGN_THICKNESS = 0.02;
+export const ARRET_SIGN_CENTER_Y = 2.42;
+export const ARRET_SIGN_BACK_Z = 0.032;
+export const ARRET_SIGN_FACE_Z = ARRET_SIGN_BACK_Z + ARRET_SIGN_THICKNESS + 0.0015;
+
+/**
+ * Draw razor-sharp 512×512 Québec MTQ P-10 `ARRÊT` octagonal sign face texture.
+ * Uses geometric Highway Gothic Series C vector letterforms with an exact bold circumflex `Ê`,
+ * crisp white retro-reflective inner octagon border, and full-bleed red backing (zero edge fringe).
+ */
+export function createArretSignTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -230,7 +241,12 @@ function createArretTexture(): THREE.CanvasTexture | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  ctx.clearRect(0, 0, 512, 512);
+  const MTQ_RED = '#c81422';
+  const MTQ_WHITE = '#ffffff';
+
+  // Full-bleed MTQ signal red so mipmaps & bilinear edge taps never bleed black or grey
+  ctx.fillStyle = MTQ_RED;
+  ctx.fillRect(0, 0, 512, 512);
 
   const traceOct = (cx: number, cy: number, r: number): void => {
     ctx.beginPath();
@@ -244,24 +260,132 @@ function createArretTexture(): THREE.CanvasTexture | null {
     ctx.closePath();
   };
 
-  ctx.fillStyle = '#d62828';
-  traceOct(256, 256, 248);
-  ctx.fill();
-
-  ctx.strokeStyle = '#f8fafc';
-  ctx.lineWidth = 22;
-  traceOct(256, 256, 216);
+  // Crisp white retro-reflective inner octagon border with sharp 135° mitered corners
+  // Mesh flat-to-flat edge sits at R = 256 (apothem 236.5 px); r = 237 with lw = 15 leaves a crisp ~10 px outer red lip
+  ctx.strokeStyle = MTQ_WHITE;
+  ctx.lineWidth = 15;
+  ctx.lineJoin = 'miter';
+  ctx.miterLimit = 4;
+  traceOct(256, 256, 237);
   ctx.stroke();
 
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '800 116px "Helvetica Neue", Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('ARRÊT', 256, 264);
+  // Exact Québec MTQ P-10 Highway Gothic Series C vector typography: "ARRÊT"
+  // Total word width = 350 px (centered at x = 256 -> [81..431]), cap height = 124 px ([204..328]), uniform stroke = 17.5 px
+  const yTop = 204;
+  const yBot = 328;
+  const H = yBot - yTop;
+  const sw = 17.5;
+
+  const drawA = (x0: number, w: number): void => {
+    const xm = x0 + w * 0.5;
+    ctx.fillStyle = MTQ_WHITE;
+    ctx.beginPath();
+    ctx.moveTo(x0, yBot);
+    ctx.lineTo(xm - 10.5, yTop);
+    ctx.lineTo(xm + 10.5, yTop);
+    ctx.lineTo(x0 + w, yBot);
+    ctx.lineTo(x0 + w - 18.5, yBot);
+    ctx.lineTo(xm + 12.5, yBot - 26);
+    ctx.lineTo(xm - 12.5, yBot - 26);
+    ctx.lineTo(x0 + 18.5, yBot);
+    ctx.closePath();
+    ctx.fill();
+
+    // Inner triangular counter above crossbar
+    ctx.fillStyle = MTQ_RED;
+    ctx.beginPath();
+    ctx.moveTo(xm, yTop + 28);
+    ctx.lineTo(xm + 10.5, yBot - 44);
+    ctx.lineTo(xm - 10.5, yBot - 44);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const drawR = (x0: number, w: number): void => {
+    const bowlH = 68;
+    const rOut = bowlH * 0.5; // 34
+    const rIn = rOut - sw; // 16.5
+    const cy = yTop + rOut;
+    const cx = x0 + w - rOut;
+
+    ctx.fillStyle = MTQ_WHITE;
+    // Left vertical stem
+    ctx.fillRect(x0, yTop, sw, H);
+
+    // Outer semicircular bowl
+    ctx.beginPath();
+    ctx.moveTo(x0 + sw * 0.5, yTop);
+    ctx.lineTo(cx, yTop);
+    ctx.arc(cx, cy, rOut, -Math.PI * 0.5, Math.PI * 0.5, false);
+    ctx.lineTo(x0 + sw * 0.5, yTop + bowlH);
+    ctx.closePath();
+    ctx.fill();
+
+    // Diagonal leg descending cleanly to baseline
+    ctx.beginPath();
+    ctx.moveTo(x0 + 23.5, yTop + bowlH - 2);
+    ctx.lineTo(x0 + 42, yTop + bowlH - 4);
+    ctx.lineTo(x0 + w, yBot);
+    ctx.lineTo(x0 + w - 18.5, yBot);
+    ctx.closePath();
+    ctx.fill();
+
+    // Inner bowl counter cutout
+    ctx.fillStyle = MTQ_RED;
+    ctx.beginPath();
+    ctx.moveTo(x0 + sw, yTop + sw);
+    ctx.lineTo(cx, yTop + sw);
+    ctx.arc(cx, cy, rIn, -Math.PI * 0.5, Math.PI * 0.5, false);
+    ctx.lineTo(x0 + sw, yTop + bowlH - sw);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const drawEWithCircumflex = (x0: number, w: number): void => {
+    ctx.fillStyle = MTQ_WHITE;
+    // Vertical stem + three crisp horizontal bars
+    ctx.fillRect(x0, yTop, sw, H);
+    ctx.fillRect(x0, yTop, w, sw);
+    ctx.fillRect(x0, yTop + (H - sw) * 0.48, w - 9, sw);
+    ctx.fillRect(x0, yBot - sw, w, sw);
+
+    // Exact bold Québec MTQ circumflex chevron centered squarely over E (flat horizontal feet)
+    const cx = x0 + w * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, yTop - 44);
+    ctx.lineTo(cx + 28, yTop - 16);
+    ctx.lineTo(cx + 12, yTop - 16);
+    ctx.lineTo(cx, yTop - 28);
+    ctx.lineTo(cx - 12, yTop - 16);
+    ctx.lineTo(cx - 28, yTop - 16);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const drawT = (x0: number, w: number): void => {
+    ctx.fillStyle = MTQ_WHITE;
+    ctx.fillRect(x0, yTop, w, sw);
+    ctx.fillRect(x0 + (w - sw) * 0.5, yTop, sw, H);
+  };
+
+  let cursorX = 81;
+  drawA(cursorX, 72);
+  cursorX += 72 + 10;
+  drawR(cursorX, 60);
+  cursorX += 60 + 13;
+  drawR(cursorX, 60);
+  cursorX += 60 + 13;
+  drawEWithCircumflex(cursorX, 54);
+  cursorX += 54 + 10;
+  drawT(cursorX, 58);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
   return tex;
 }
 
@@ -429,10 +553,184 @@ function createSolidTunnelCowl(radius: number, length: number): THREE.BufferGeom
   return geo;
 }
 
-function createArretFaceGeometry(radius: number): THREE.BufferGeometry {
+/**
+ * Exact regular 8-sided octagonal ARRÊT front face using `CircleGeometry(r, 8)` rotated
+ * `Math.PI / 8` (22.5°) so top, bottom, left, and right edges are strictly horizontal/vertical.
+ * UVs are re-projected from the rotated planar positions so the `ARRÊT` artwork stays strictly level (0° tilt).
+ */
+export function createArretFaceGeometry(
+  radius = ARRET_SIGN_RADIUS,
+  offsetY = ARRET_SIGN_CENTER_Y,
+  offsetZ = ARRET_SIGN_FACE_Z,
+): THREE.BufferGeometry {
   const geo = new THREE.CircleGeometry(radius, 8);
   geo.rotateZ(Math.PI / 8);
+
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const invDiameter = 1 / (2 * radius);
+  for (let i = 0; i < pos.count; i++) {
+    uv.setXY(i, pos.getX(i) * invDiameter + 0.5, pos.getY(i) * invDiameter + 0.5);
+  }
+  uv.needsUpdate = true;
+
+  if (offsetY !== 0 || offsetZ !== 0) {
+    geo.translate(0, offsetY, offsetZ);
+  }
+  geo.computeBoundingSphere();
   return geo;
+}
+
+/**
+ * Flat-faceted 8-sided extruded anodized aluminum rim wall (`0.02 m` deep) matching
+ * `CircleGeometry(rRim, 8)` rotated `Math.PI / 8`.
+ */
+function createOctagonalRimWallGeometry(
+  rRim: number,
+  zBack: number,
+  zFront: number,
+  centerY: number,
+): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const vx: number[] = [];
+  const vy: number[] = [];
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + Math.PI / 8;
+    vx.push(Math.cos(a) * rRim);
+    vy.push(Math.sin(a) * rRim + centerY);
+  }
+
+  for (let i = 0; i < 8; i++) {
+    const j = (i + 1) % 8;
+    const midA = ((i + 1) * Math.PI) / 4;
+    const nx = Math.cos(midA);
+    const ny = Math.sin(midA);
+
+    const x0 = vx[i], y0 = vy[i];
+    const x1 = vx[j], y1 = vy[j];
+
+    // Outward CCW winding: (p0=front_i, p1=back_i, p2=back_j) and (p0=front_i, p2=back_j, p3=front_j)
+    pos.push(
+      x0, y0, zFront, x0, y0, zBack, x1, y1, zBack,
+      x0, y0, zFront, x1, y1, zBack, x1, y1, zFront,
+    );
+    for (let k = 0; k < 6; k++) {
+      norm.push(nx, ny, 0);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Complete physical Québec ARRÊT stop-sign hardware merged into a single vertex-colored
+ * geometry for zero-overhead instancing:
+ * - Sidewalk bolted steel anchor shoe (baseplate + 4 corner anchor bolts + Telespar breakaway sleeve)
+ * - Strictly plumb galvanized perforated square steel Telespar post with punched holes & top cap
+ * - Rear mounting brackets, saddle shims & hex bolts
+ * - Exact `0.02 m` anodized aluminum 8-sided rim + outer bezel lip + matte grey octagonal backplate
+ */
+export function createArretHardwareGeometry(radius = ARRET_SIGN_RADIUS): THREE.BufferGeometry {
+  const ANCHOR_BASE = 0x525b66;
+  const ANCHOR_SLEEVE = 0x7b8694;
+  const GALV_POST = 0xb4bec8;
+  const PERF_HOLE = 0x262c34;
+  const CLAMP_STEEL = 0x697482;
+  const BACKPLATE_GREY = 0x7d8793;
+  const ANODIZED_RIM = 0xd3dbe4;
+
+  const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
+
+  // 1. Clean concrete-bolted base anchor shoe on the sidewalk corner
+  const basePlate = new THREE.BoxGeometry(0.18, 0.020, 0.18);
+  basePlate.translate(0, 0.010, 0);
+  parts.push({ geo: basePlate, color: ANCHOR_BASE });
+
+  for (const bx of [-0.062, 0.062]) {
+    for (const bz of [-0.062, 0.062]) {
+      const bolt = new THREE.CylinderGeometry(0.010, 0.011, 0.026, 6);
+      bolt.translate(bx, 0.021, bz);
+      parts.push({ geo: bolt, color: CLAMP_STEEL });
+    }
+  }
+
+  const sleeve = new THREE.BoxGeometry(0.072, 0.16, 0.072);
+  sleeve.translate(0, 0.095, 0);
+  parts.push({ geo: sleeve, color: ANCHOR_SLEEVE });
+
+  const sleevePin = new THREE.CylinderGeometry(0.008, 0.008, 0.088, 6);
+  sleevePin.rotateZ(Math.PI / 2);
+  sleevePin.translate(0, 0.145, 0);
+  parts.push({ geo: sleevePin, color: ANCHOR_BASE });
+
+  // 2. Strictly plumb galvanized perforated square Telespar post (y = 0..2.74 m, hidden cleanly behind top of sign)
+  const postH = 2.74;
+  const post = new THREE.BoxGeometry(0.052, postH, 0.052);
+  post.translate(0, postH * 0.5, 0);
+  parts.push({ geo: post, color: GALV_POST });
+
+  const postCap = new THREE.BoxGeometry(0.058, 0.014, 0.058);
+  postCap.translate(0, postH + 0.007, 0);
+  parts.push({ geo: postCap, color: ANCHOR_SLEEVE });
+
+  // Punched Telespar perforation holes on all 4 post faces from y = 0.28 m to 1.97 m
+  for (let hy = 0.28; hy <= 1.98; hy += 0.13) {
+    const holeFB = new THREE.BoxGeometry(0.014, 0.014, 0.0545);
+    holeFB.translate(0, hy, 0);
+    parts.push({ geo: holeFB, color: PERF_HOLE });
+
+    const holeLR = new THREE.BoxGeometry(0.0545, 0.014, 0.014);
+    holeLR.translate(0, hy, 0);
+    parts.push({ geo: holeLR, color: PERF_HOLE });
+  }
+
+  // 3. Rear mounting brackets, saddle clamps, stiffening bars & hex bolts
+  for (const dy of [-0.18, 0.18]) {
+    const by = ARRET_SIGN_CENTER_Y + dy;
+
+    const clamp = new THREE.BoxGeometry(0.068, 0.036, 0.064);
+    clamp.translate(0, by, 0);
+    parts.push({ geo: clamp, color: CLAMP_STEEL });
+
+    const shim = new THREE.BoxGeometry(0.078, 0.044, 0.012);
+    shim.translate(0, by, 0.027);
+    parts.push({ geo: shim, color: CLAMP_STEEL });
+
+    const rearRib = new THREE.BoxGeometry(0.30, 0.022, 0.006);
+    rearRib.translate(0, by, ARRET_SIGN_BACK_Z - 0.003);
+    parts.push({ geo: rearRib, color: CLAMP_STEEL });
+
+    const nut = new THREE.CylinderGeometry(0.010, 0.010, 0.016, 6);
+    nut.rotateX(Math.PI / 2);
+    nut.translate(0, by, -0.035);
+    parts.push({ geo: nut, color: ANCHOR_BASE });
+  }
+
+  // 4. Exact 0.02 m anodized aluminum octagonal rim + outer bezel + matte grey rear backplate
+  const rRim = radius + 0.004;
+  const zBack = ARRET_SIGN_BACK_Z;
+  const zFront = ARRET_SIGN_BACK_Z + ARRET_SIGN_THICKNESS;
+
+  const rimWalls = createOctagonalRimWallGeometry(rRim, zBack, zFront, ARRET_SIGN_CENTER_Y);
+  parts.push({ geo: rimWalls, color: ANODIZED_RIM });
+
+  const frontBezel = new THREE.CircleGeometry(rRim, 8);
+  frontBezel.rotateZ(Math.PI / 8);
+  frontBezel.translate(0, ARRET_SIGN_CENTER_Y, zFront);
+  parts.push({ geo: frontBezel, color: ANODIZED_RIM });
+
+  const rearBackplate = new THREE.CircleGeometry(rRim, 8);
+  rearBackplate.rotateZ(Math.PI / 8);
+  rearBackplate.rotateY(Math.PI);
+  rearBackplate.translate(0, ARRET_SIGN_CENTER_Y, zBack);
+  parts.push({ geo: rearBackplate, color: BACKPLATE_GREY });
+
+  return mergeColoredParts(parts);
 }
 
 function computeRoadsKey(roads: readonly RoadSegmentIndex[]): string {
@@ -507,12 +805,12 @@ export class TrafficSignalManager implements SignalQuery {
       metalness: 0.54,
     });
 
-    this.arretTex = createArretTexture();
+    this.arretTex = createArretSignTexture();
     this.arretFrontMat = new THREE.MeshStandardMaterial({
-      color: this.arretTex ? 0xffffff : 0xd62828,
+      color: this.arretTex ? 0xffffff : 0xc81422,
       map: this.arretTex,
-      roughness: 0.34,
-      metalness: 0.1,
+      roughness: 0.28,
+      metalness: 0.08,
     });
 
     this.lensTex = createSignalLensTexture();
@@ -538,8 +836,6 @@ export class TrafficSignalManager implements SignalQuery {
     const YELLOW = 0xf4c400;
     const BTN_YELLOW = 0xeab308;
     const STEEL = 0xcbd5e1;
-    const GALV = 0x9aa4b0;
-    const SIGN_BACK = 0x64748b;
 
     // 1. Merged Mast Pole + Base + Collar + Cap + Secondary Vertical Signal Head (facing +Z)
     {
@@ -659,27 +955,9 @@ export class TrafficSignalManager implements SignalQuery {
       this.pedAssemblyStaticGeo = mergeColoredParts(parts);
     }
 
-    // 5. Merged Minor-Intersection ARRÊT Post + Anchor Shoe + Octagonal Aluminum Backplate
-    {
-      const parts: { geo: THREE.BufferGeometry; color: number }[] = [];
-      const foot = new THREE.CylinderGeometry(0.085, 0.10, 0.08, 8);
-      foot.translate(0, 0.04, 0);
-      parts.push({ geo: foot, color: POLE });
-
-      const post = new THREE.CylinderGeometry(0.036, 0.042, 2.58, 8);
-      post.translate(0, 1.29, 0);
-      parts.push({ geo: post, color: GALV });
-
-      const back = new THREE.CylinderGeometry(0.38, 0.38, 0.026, 8);
-      back.rotateX(Math.PI / 2);
-      back.rotateZ(Math.PI / 8);
-      back.translate(0, 2.28, 0.048);
-      parts.push({ geo: back, color: SIGN_BACK });
-
-      this.stopPostStaticGeo = mergeColoredParts(parts);
-    }
-
-    this.arretFaceGeo = createArretFaceGeometry(0.38);
+    // 5. Merged Minor-Intersection ARRÊT Galvanized Perforated Post + Anchor Shoe + 0.02 m Anodized Rim & Grey Backplate
+    this.stopPostStaticGeo = createArretHardwareGeometry(ARRET_SIGN_RADIUS);
+    this.arretFaceGeo = createArretFaceGeometry(ARRET_SIGN_RADIUS, ARRET_SIGN_CENTER_Y, ARRET_SIGN_FACE_Z);
 
     this.redLensTpl = new THREE.PlaneGeometry(0.25, 0.25);
     this.amberLensTpl = new THREE.PlaneGeometry(0.21, 0.21);
@@ -1302,12 +1580,24 @@ export class TrafficSignalManager implements SignalQuery {
     const stopDistB = cwSetbackB + 1.85;
 
     const mPost = new THREE.Matrix4();
-    const mFace = new THREE.Matrix4();
-    const mLocal = new THREE.Matrix4();
     const qRot = new THREE.Quaternion();
     const vPos = new THREE.Vector3();
     const vScale = new THREE.Vector3(1, 1, 1);
     const yAxis = new THREE.Vector3(0, 1, 0);
+
+    const isClearOfOtherArms = (px: number, pz: number, armIdx: number): boolean => {
+      const dx = px - cand.x;
+      const dz = pz - cand.z;
+      for (let j = 0; j < cand.arms.length; j++) {
+        if (j === armIdx) continue;
+        const other = cand.arms[j];
+        const proj = dx * other.ux + dz * other.uz;
+        if (proj < -1.0) continue;
+        const perp = Math.abs(-dx * other.uz + dz * other.ux);
+        if (perp < other.widthM * 0.5 + 0.95) return false;
+      }
+      return true;
+    };
 
     for (let i = 0; i < cand.arms.length; i++) {
       const arm = cand.arms[i];
@@ -1318,17 +1608,28 @@ export class TrafficSignalManager implements SignalQuery {
 
       const rightX = -arm.uz;
       const rightZ = arm.ux;
-      const postX = cand.x + arm.ux * (cwSetback + 1.35) - rightX * (roadW * 0.5 + 0.75);
-      const postZ = cand.z + arm.uz * (cwSetback + 1.35) - rightZ * (roadW * 0.5 + 0.75);
-      const postY = this.terrain.getHeight(postX, postZ) + 0.16;
+      const latOffset = roadW * 0.5 + 1.15;
+      let alongOffset = cwSetback + 1.45;
+      let postX = cand.x + arm.ux * alongOffset - rightX * latOffset;
+      let postZ = cand.z + arm.uz * alongOffset - rightZ * latOffset;
 
-      qRot.setFromAxisAngle(yAxis, Math.atan2(arm.ux, arm.uz));
-      mPost.compose(vPos.set(postX, postY, postZ), qRot, vScale);
-      batches.stopPostMatrices.push(mPost.clone());
+      // Ensure sidewalk corner anchor sits cleanly clear of angled cross-street asphalt
+      for (let step = 0; step < 3 && !isClearOfOtherArms(postX, postZ, i); step++) {
+        alongOffset += 0.85;
+        postX = cand.x + arm.ux * alongOffset - rightX * latOffset;
+        postZ = cand.z + arm.uz * alongOffset - rightZ * latOffset;
+      }
 
-      mLocal.makeTranslation(0, 2.28, 0.064);
-      mFace.multiplyMatrices(mPost, mLocal);
-      batches.arretFaceMatrices.push(mFace.clone());
+      const groundY = this.terrain.getHeight(postX, postZ);
+      if (!isInOldPortWater(postX, postZ, groundY)) {
+        const postY = groundY + Y_OFF_SIDEWALK;
+        // Strictly plumb post (rotation.x = 0, rotation.z = 0; pure yaw facing oncoming traffic)
+        qRot.setFromAxisAngle(yAxis, Math.atan2(arm.ux, arm.uz));
+        mPost.compose(vPos.set(postX, postY, postZ), qRot, vScale);
+        const instMat = mPost.clone();
+        batches.stopPostMatrices.push(instMat);
+        batches.arretFaceMatrices.push(instMat);
+      }
 
       this.addCrosswalkAndStopBar(
         paintPos, paintNorm, paintUv, paintIdx,
