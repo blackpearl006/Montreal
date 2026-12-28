@@ -1009,8 +1009,11 @@ function pushRawTerrainTri(
   yOffset: number,
   terrain: TerrainHeightSampler,
 ): void {
-  const cross2 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
-  if (Math.abs(cross2) < 1e-7) return;
+  const fax = Math.fround(ax), faz = Math.fround(az);
+  const fbx = Math.fround(bx), fbz = Math.fround(bz);
+  const fcx = Math.fround(cx), fcz = Math.fround(cz);
+  const cross2 = (fbx - fax) * (fcz - faz) - (fbz - faz) * (fcx - fax);
+  if (Math.abs(cross2) < 1e-5) return;
   if (cross2 > 0) {
     // Swap B and C to guarantee strictly upward +Y CCW winding
     const tx = bx, tz = bz, tu = bu, tv = bv;
@@ -2956,6 +2959,324 @@ function distSqPointToSegment(
   return { distSq: (px - cx) * (px - cx) + (pz - cz) * (pz - cz), closestX: cx, closestZ: cz };
 }
 
+function segmentsIntersect2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number,
+): boolean {
+  const d1 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+  const d2 = (bx - ax) * (dz - az) - (bz - az) * (dx - ax);
+  const d3 = (dx - cx) * (az - cz) - (dz - cz) * (ax - cx);
+  const d4 = (dx - cx) * (bz - cz) - (dz - cz) * (bx - cx);
+  return (
+    ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+    ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+  );
+}
+
+/**
+ * Exact minimum Euclidean distance in XZ from road segment (x0,z0)-(x1,z1) to a closed polygon.
+ * Returns 0 whenever the road centerline enters or crosses the building footprint.
+ */
+function segmentDistToPolygonXZ(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  flat: number[],
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): number {
+  const n = flat.length / 2;
+  if (
+    Math.max(x0, x1) >= minX &&
+    Math.min(x0, x1) <= maxX &&
+    Math.max(z0, z1) >= minZ &&
+    Math.min(z0, z1) <= maxZ
+  ) {
+    if (
+      pointInPolygonXZ(x0, z0, flat) ||
+      pointInPolygonXZ(x1, z1, flat) ||
+      pointInPolygonXZ((x0 + x1) * 0.5, (z0 + z1) * 0.5, flat)
+    ) {
+      return 0;
+    }
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      if (
+        segmentsIntersect2D(
+          x0,
+          z0,
+          x1,
+          z1,
+          flat[i * 2],
+          flat[i * 2 + 1],
+          flat[j * 2],
+          flat[j * 2 + 1],
+        )
+      ) {
+        return 0;
+      }
+    }
+  }
+
+  let bestSq = Infinity;
+  for (let i = 0; i < n; i++) {
+    const vx = flat[i * 2];
+    const vz = flat[i * 2 + 1];
+    const j = (i + 1) % n;
+    const wx = flat[j * 2];
+    const wz = flat[j * 2 + 1];
+
+    const dV = distSqPointToSegment(vx, vz, x0, z0, x1, z1).distSq;
+    if (dV < bestSq) bestSq = dV;
+    const d0 = distSqPointToSegment(x0, z0, vx, vz, wx, wz).distSq;
+    if (d0 < bestSq) bestSq = d0;
+    const d1 = distSqPointToSegment(x1, z1, vx, vz, wx, wz).distSq;
+    if (d1 < bestSq) bestSq = d1;
+  }
+  return Math.sqrt(bestSq);
+}
+
+/** Clean consecutive duplicate vertices after polygon clipping and enforce CW (negative area) winding. */
+function cleanClippedBuildingRing(poly: number[]): number[] | null {
+  const rawN = Math.floor(poly.length / 2);
+  if (rawN < 3) return null;
+  const out: number[] = [];
+  for (let i = 0; i < rawN; i++) {
+    const x = poly[i * 2];
+    const z = poly[i * 2 + 1];
+    if (out.length >= 2) {
+      const dx = x - out[out.length - 2];
+      const dz = z - out[out.length - 1];
+      if (dx * dx + dz * dz < 0.0064) continue;
+    }
+    out.push(x, z);
+  }
+  while (out.length >= 6) {
+    const dx = out[0] - out[out.length - 2];
+    const dz = out[1] - out[out.length - 1];
+    if (dx * dx + dz * dz < 0.0064) {
+      out.pop();
+      out.pop();
+    } else {
+      break;
+    }
+  }
+  if (out.length < 6) return null;
+  const area = signedAreaXZ(out);
+  if (Math.abs(area) < 4) return null;
+  if (area > 0) {
+    const n = out.length / 2;
+    const rev: number[] = new Array(out.length);
+    for (let i = 0; i < n; i++) {
+      rev[i * 2] = out[(n - 1 - i) * 2];
+      rev[i * 2 + 1] = out[(n - 1 - i) * 2 + 1];
+    }
+    return rev;
+  }
+  return out;
+}
+
+interface OrientedSeg {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  ux: number;
+  uz: number;
+  len: number;
+  halfW: number;
+  kind: number;
+  polyId: number;
+}
+
+/**
+ * Deterministic global street/bikeway orientation vector whose sign boundary sits away from
+ * pure N/S, E/W, and Montreal's ~33° / ~123° urban grid axes so single-side REV selection stays
+ * 100% continuous across chunk boundaries.
+ */
+function canonicalUrbanDir(ux: number, uz: number): [number, number] {
+  return ux - uz * 0.4 < 0 ? [-ux, -uz] : [ux, uz];
+}
+
+/**
+ * Measure genuine side-by-side longitudinal overlap between two parallel segments `a` and `b`
+ * (strictly rejecting end-to-end collinear continuations!).
+ */
+function parallelSegOverlapInfo(
+  a: { x0: number; z0: number; x1: number; z1: number; ux: number; uz: number; len: number },
+  b: { x0: number; z0: number; x1: number; z1: number; ux: number; uz: number; len: number },
+  maxPerpDist: number,
+  minAbsDot: number,
+): { perpDist: number; signedLat: number; overlapLen: number; midX: number; midZ: number } | null {
+  if (Math.abs(a.ux * b.ux + a.uz * b.uz) < minAbsDot) return null;
+  const p0 = (a.x0 - b.x0) * b.ux + (a.z0 - b.z0) * b.uz;
+  const p1 = (a.x1 - b.x0) * b.ux + (a.z1 - b.z0) * b.uz;
+  const loA = Math.min(p0, p1);
+  const hiA = Math.max(p0, p1);
+  const ovStart = Math.max(0, loA);
+  const ovEnd = Math.min(b.len, hiA);
+  const overlapLen = ovEnd - ovStart;
+  if (overlapLen < Math.min(2.0, Math.min(a.len, b.len) * 0.45)) return null;
+
+  const midS = (ovStart + ovEnd) * 0.5;
+  const bx = b.x0 + b.ux * midS;
+  const bz = b.z0 + b.uz * midS;
+  const res = distSqPointToSegment(bx, bz, a.x0, a.z0, a.x1, a.z1);
+  if (res.distSq > maxPerpDist * maxPerpDist) return null;
+
+  const [cux, cuz] = canonicalUrbanDir(b.ux, b.uz);
+  const crx = -cuz;
+  const crz = cux;
+  const signedLat = (res.closestX - bx) * crx + (res.closestZ - bz) * crz;
+  return {
+    perpDist: Math.sqrt(res.distSq),
+    signedLat,
+    overlapLen,
+    midX: (res.closestX + bx) * 0.5,
+    midZ: (res.closestZ + bz) * 0.5,
+  };
+}
+
+/**
+ * Two-stage building road-corridor clearance filter:
+ * 1) Excludes any ground-level building whose footprint intersects a road centerline (`d === 0`),
+ *    whose centroid sits inside asphalt (`centD < halfW + 0.15`), or that deeply blocks a
+ *    vehicular lane (`d < halfW * 0.55`).
+ * 2) Cleanly half-plane clips curb-grazing facades back `0.15 m` behind the road edge so valid
+ *    downtown towers and historic blocks remain intact with ZERO asphalt overlap.
+ */
+function resolveBuildingAgainstRoads(
+  origFlat: number[],
+  origMinX: number,
+  origMaxX: number,
+  origMinZ: number,
+  origMaxZ: number,
+  origCx: number,
+  origCz: number,
+  roadGrid: Map<string, CorridorSeg[]>,
+  activeBikeSegs: readonly OrientedSeg[],
+): number[] | null {
+  const pad = 6.5;
+  const cx0 = Math.floor((origMinX - pad) / CORRIDOR_GRID_CELL_M);
+  const cx1 = Math.floor((origMaxX + pad) / CORRIDOR_GRID_CELL_M);
+  const cz0 = Math.floor((origMinZ - pad) / CORRIDOR_GRID_CELL_M);
+  const cz1 = Math.floor((origMaxZ + pad) / CORRIDOR_GRID_CELL_M);
+
+  const nearby: CorridorSeg[] = [];
+  const seen = new Set<CorridorSeg>();
+  for (let gx = cx0; gx <= cx1; gx++) {
+    for (let gz = cz0; gz <= cz1; gz++) {
+      const list = roadGrid.get(`${gx},${gz}`);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (s.kind > 2 || seen.has(s)) continue;
+        seen.add(s);
+        const sPad = s.halfW + 0.5;
+        if (
+          Math.max(s.x0, s.x1) + sPad < origMinX ||
+          Math.min(s.x0, s.x1) - sPad > origMaxX ||
+          Math.max(s.z0, s.z1) + sPad < origMinZ ||
+          Math.min(s.z0, s.z1) - sPad > origMaxZ
+        ) {
+          continue;
+        }
+        nearby.push(s);
+      }
+    }
+  }
+  for (let i = 0; i < activeBikeSegs.length; i++) {
+    const s = activeBikeSegs[i];
+    const sPad = s.halfW + 0.5;
+    if (
+      Math.max(s.x0, s.x1) + sPad < origMinX ||
+      Math.min(s.x0, s.x1) - sPad > origMaxX ||
+      Math.max(s.z0, s.z1) + sPad < origMinZ ||
+      Math.min(s.z0, s.z1) - sPad > origMaxZ
+    ) {
+      continue;
+    }
+    nearby.push(s);
+  }
+
+  if (nearby.length === 0) return origFlat;
+
+  let flat = origFlat;
+  let minX = origMinX;
+  let maxX = origMaxX;
+  let minZ = origMinZ;
+  let maxZ = origMaxZ;
+  let cx = origCx;
+  let cz = origCz;
+
+  const refreshBounds = (f: number[]) => {
+    const n = f.length / 2;
+    minX = Infinity;
+    maxX = -Infinity;
+    minZ = Infinity;
+    maxZ = -Infinity;
+    cx = 0;
+    cz = 0;
+    for (let i = 0; i < n; i++) {
+      const x = f[i * 2];
+      const z = f[i * 2 + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+      cx += x;
+      cz += z;
+    }
+    cx /= n;
+    cz /= n;
+  };
+
+  for (let i = 0; i < nearby.length; i++) {
+    const s = nearby[i];
+    const d = segmentDistToPolygonXZ(s.x0, s.z0, s.x1, s.z1, flat, minX, maxX, minZ, maxZ);
+    if (d >= s.halfW + 0.05) continue;
+
+    const centD = Math.sqrt(distSqPointToSegment(cx, cz, s.x0, s.z0, s.x1, s.z1).distSq);
+    if (d === 0 || centD < s.halfW + 0.15 || (s.kind <= 2 && d < s.halfW * 0.55)) {
+      return null;
+    }
+
+    // Curb-edge graze: clip building facade back 0.15m outside the road edge on centroid's side
+    const rx = -s.uz;
+    const rz = s.ux;
+    const latC = (cx - s.x0) * rx + (cz - s.z0) * rz;
+    const side = latC >= 0 ? 1 : -1;
+    const targetLat = s.halfW + 0.15;
+    const clipped = clipPolygon2D(
+      flat,
+      (x, z) => targetLat - side * ((x - s.x0) * rx + (z - s.z0) * rz),
+    );
+    const cleaned = cleanClippedBuildingRing(clipped);
+    if (!cleaned) return null;
+    flat = cleaned;
+    refreshBounds(flat);
+  }
+
+  // Final strict verification: guarantee zero residual asphalt/bikeway overlap
+  for (let i = 0; i < nearby.length; i++) {
+    const s = nearby[i];
+    if (segmentDistToPolygonXZ(s.x0, s.z0, s.x1, s.z1, flat, minX, maxX, minZ, maxZ) < s.halfW) {
+      return null;
+    }
+  }
+
+  return flat;
+}
+
 /**
  * Pure worker-safe chunk geometry builder.
  * Produces exact-length transferable typed arrays for walls, merged vertex-colored roofs
@@ -3365,42 +3686,247 @@ export function buildChunkBuffers(
 
   const revPolys: PolyRecord[] = [];
   const canalPathPolys: PolyRecord[] = [];
-  // Primary (non-singleChunk) bike polylines used to suppress exact co-located w<=3.3 duplicate overlays
-  // that otherwise cause double white edge lines & co-planar z-fighting (e.g., Lachine Canal & De Maisonneuve).
-  const primaryBikeSegs: Array<{ x0: number; z0: number; x1: number; z1: number }> = [];
+
+  // Index primary (non-singleChunk) urban & canal bike segments + urban vehicular street segments
+  // so we eliminate BOTH:
+  //   1) Ville de Montréal `reseau_cyclable` centerline overlays duplicating side-separated OSM tracks
+  //      (e.g. Boulevard De Maisonneuve at Concordia, Rue Saint-Denis) or running on top of car lanes;
+  //   2) Opposite-side duplicate primary `rev` ribbons flanking the same street, keeping ONE clean
+  //      dedicated-side protected green bike track deterministically continuous across chunk borders.
+  const primaryUrbanBikeSegs: OrientedSeg[] = [];
+  const primaryCanalBikeSegs: OrientedSeg[] = [];
+  const urbanVehicularSegs: OrientedSeg[] = [];
+
+  for (let i = 0; i < rawStreetSegs.length; i++) {
+    const s = rawStreetSegs[i];
+    urbanVehicularSegs.push({
+      x0: s.x0,
+      z0: s.z0,
+      x1: s.x1,
+      z1: s.z1,
+      ux: s.ux,
+      uz: s.uz,
+      len: s.len,
+      halfW: s.halfW,
+      kind: s.kind,
+      polyId: s.polyId,
+    });
+  }
+
+  const bikeIsCanal = new Uint8Array(bikePolys.length);
   for (let i = 0; i < bikePolys.length; i++) {
     const bp = bikePolys[i];
+    const isCanal = isLachineCanalBikePoly(bp);
+    bikeIsCanal[i] = isCanal ? 1 : 0;
     if (bp.singleChunk) continue;
     const f = bp.flat;
+    const targetSegs = isCanal ? primaryCanalBikeSegs : primaryUrbanBikeSegs;
     for (let k = 0; k < f.length - 2; k += 2) {
-      primaryBikeSegs.push({ x0: f[k], z0: f[k + 1], x1: f[k + 2], z1: f[k + 3] });
+      const x0 = f[k];
+      const z0 = f[k + 1];
+      const x1 = f[k + 2];
+      const z1 = f[k + 3];
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) continue;
+      targetSegs.push({
+        x0,
+        z0,
+        x1,
+        z1,
+        ux: dx / len,
+        uz: dz / len,
+        len,
+        halfW: bp.halfW,
+        kind: bp.kind,
+        polyId: bp.polyId,
+      });
     }
   }
-  const isDuplicateOverlayBikePoly = (bp: PolyRecord): boolean => {
-    if (!bp.singleChunk || primaryBikeSegs.length === 0) return false;
-    const f = bp.flat;
-    const nPts = f.length >> 1;
-    for (let p = 0; p < nPts; p++) {
-      const px = f[p * 2];
-      const pz = f[p * 2 + 1];
-      let nearPrimary = false;
-      for (let s = 0; s < primaryBikeSegs.length; s++) {
-        const seg = primaryBikeSegs[s];
-        if (distSqPointToSegment(px, pz, seg.x0, seg.z0, seg.x1, seg.z1).distSq <= 2.2 * 2.2) {
-          nearPrimary = true;
-          break;
-        }
+
+  const nearestParallelVehicularDist = (
+    mx: number,
+    mz: number,
+    ux: number,
+    uz: number,
+    maxDist: number,
+  ): { dist: number; halfW: number } | null => {
+    let bestDistSq = maxDist * maxDist;
+    let bestHalfW = 0;
+    let found = false;
+    for (let i = 0; i < urbanVehicularSegs.length; i++) {
+      const ss = urbanVehicularSegs[i];
+      if (Math.abs(ux * ss.ux + uz * ss.uz) < 0.78) continue;
+      const res = distSqPointToSegment(mx, mz, ss.x0, ss.z0, ss.x1, ss.z1);
+      if (res.distSq < bestDistSq) {
+        bestDistSq = res.distSq;
+        bestHalfW = ss.halfW;
+        found = true;
       }
-      if (!nearPrimary) return false;
     }
-    return true;
+    return found ? { dist: Math.sqrt(bestDistSq), halfW: bestHalfW } : null;
   };
 
   for (let i = 0; i < bikePolys.length; i++) {
     const bp = bikePolys[i];
-    if (isDuplicateOverlayBikePoly(bp)) continue;
-    if (isLachineCanalBikePoly(bp)) canalPathPolys.push(bp);
-    else revPolys.push(bp);
+    const isCanal = bikeIsCanal[i] === 1;
+    const f = bp.flat;
+
+    if (isCanal) {
+      if (!bp.singleChunk) {
+        canalPathPolys.push(bp);
+        continue;
+      }
+      // Suppress co-located singleChunk canal overlays (<= 6 m) while keeping opposite-bank trails
+      let run: number[] = [];
+      for (let k = 0; k < f.length - 2; k += 2) {
+        const x0 = f[k];
+        const z0 = f[k + 1];
+        const x1 = f[k + 2];
+        const z1 = f[k + 3];
+        const dx = x1 - x0;
+        const dz = z1 - z0;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.25) continue;
+        const seg = { x0, z0, x1, z1, ux: dx / len, uz: dz / len, len };
+        let dupLen = 0;
+        for (let s = 0; s < primaryCanalBikeSegs.length; s++) {
+          const info = parallelSegOverlapInfo(seg, primaryCanalBikeSegs[s], 6.0, 0.75);
+          if (info) dupLen += info.overlapLen;
+        }
+        if (dupLen >= Math.min(2.0, len * 0.35)) {
+          if (run.length >= 4) canalPathPolys.push({ ...bp, flat: run });
+          run = [];
+          continue;
+        }
+        if (run.length === 0) run.push(x0, z0);
+        run.push(x1, z1);
+      }
+      if (run.length >= 4) canalPathPolys.push({ ...bp, flat: run });
+      continue;
+    }
+
+    // Urban REV protected bikeways: split into clean kept single-side runs
+    let run: number[] = [];
+    for (let k = 0; k < f.length - 2; k += 2) {
+      const x0 = f[k];
+      const z0 = f[k + 1];
+      const x1 = f[k + 2];
+      const z1 = f[k + 3];
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) continue;
+      const seg = { x0, z0, x1, z1, ux: dx / len, uz: dz / len, len };
+      let skipSeg = false;
+
+      if (bp.singleChunk) {
+        // Layer 1a: suppress centerline `reseau_cyclable` overlays when a side-separated OSM track exists (<= 24 m)
+        let dupPrimLen = 0;
+        for (let s = 0; s < primaryUrbanBikeSegs.length; s++) {
+          const info = parallelSegOverlapInfo(seg, primaryUrbanBikeSegs[s], 24.0, 0.75);
+          if (info) dupPrimLen += info.overlapLen;
+        }
+        if (dupPrimLen >= Math.min(2.0, len * 0.35)) {
+          skipSeg = true;
+        } else {
+          // Layer 1b: suppress centerline `reseau_cyclable` ribbons painted directly on top of car lanes
+          let onRoadLen = 0;
+          for (let s = 0; s < urbanVehicularSegs.length; s++) {
+            const ss = urbanVehicularSegs[s];
+            const info = parallelSegOverlapInfo(seg, ss, ss.halfW + 0.5, 0.78);
+            if (info) onRoadLen += info.overlapLen;
+          }
+          if (onRoadLen >= Math.min(2.0, len * 0.35)) {
+            skipSeg = true;
+          }
+        }
+      } else {
+        // Layer 2: suppress opposite-side parallel primary ribbon so urban streets render ONE single dedicated side
+        const mx = (x0 + x1) * 0.5;
+        const mz = (z0 + z1) * 0.5;
+        const selfRoad = nearestParallelVehicularDist(mx, mz, seg.ux, seg.uz, 12.0);
+        const selfInRoad = selfRoad !== null && selfRoad.dist < selfRoad.halfW - 0.5;
+        let dropTwinLen = 0;
+
+        for (let s = 0; s < primaryUrbanBikeSegs.length; s++) {
+          const ps = primaryUrbanBikeSegs[s];
+          if (ps.polyId === bp.polyId) continue;
+          const info = parallelSegOverlapInfo(seg, ps, 28.0, 0.80);
+          if (!info) continue;
+          const isCloseDup = info.perpDist < 5.5;
+          const isStreetPair =
+            isCloseDup ||
+            nearestParallelVehicularDist(info.midX, info.midZ, seg.ux, seg.uz, 12.0) !== null;
+          if (!isStreetPair) continue;
+
+          // If one twin sits inside a car lane and the other is cleanly separate, always keep the separate one
+          const psMx = (ps.x0 + ps.x1) * 0.5;
+          const psMz = (ps.z0 + ps.z1) * 0.5;
+          const twinRoad = nearestParallelVehicularDist(psMx, psMz, ps.ux, ps.uz, 12.0);
+          const twinInRoad = twinRoad !== null && twinRoad.dist < twinRoad.halfW - 0.5;
+
+          const shouldDropSelf =
+            (selfInRoad && !twinInRoad) ||
+            (!twinInRoad &&
+              !selfInRoad &&
+              (info.signedLat < -0.5 ||
+                (Math.abs(info.signedLat) <= 0.5 && bp.polyId > ps.polyId))) ||
+            (selfInRoad &&
+              twinInRoad &&
+              (info.signedLat < -0.5 ||
+                (Math.abs(info.signedLat) <= 0.5 && bp.polyId > ps.polyId)));
+          if (shouldDropSelf) {
+            dropTwinLen += info.overlapLen;
+          }
+        }
+
+        if (dropTwinLen >= Math.min(2.0, len * 0.35)) {
+          skipSeg = true;
+        }
+      }
+
+      if (skipSeg) {
+        if (run.length >= 4) revPolys.push({ ...bp, flat: run });
+        run = [];
+        continue;
+      }
+      if (run.length === 0) run.push(x0, z0);
+      run.push(x1, z1);
+    }
+    if (run.length >= 4) revPolys.push({ ...bp, flat: run });
+  }
+
+  // Collect final active rendered bikeway segments for building road-corridor clearance checks
+  const activeBikeCorridorSegs: OrientedSeg[] = [];
+  for (const list of [revPolys, canalPathPolys]) {
+    for (let i = 0; i < list.length; i++) {
+      const bp = list[i];
+      const f = bp.flat;
+      for (let k = 0; k < f.length - 2; k += 2) {
+        const x0 = f[k];
+        const z0 = f[k + 1];
+        const x1 = f[k + 2];
+        const z1 = f[k + 3];
+        const dx = x1 - x0;
+        const dz = z1 - z0;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.25) continue;
+        activeBikeCorridorSegs.push({
+          x0,
+          z0,
+          x1,
+          z1,
+          ux: dx / len,
+          uz: dz / len,
+          len,
+          halfW: bp.halfW,
+          kind: bp.kind,
+          polyId: bp.polyId,
+        });
+      }
+    }
   }
 
   // Emit kind=0 highways (+6mm above regular streets to avoid co-planar z-fighting where they cross),
@@ -4062,11 +4588,11 @@ export function buildChunkBuffers(
   const MAX_STAIRS_PER_CHUNK = 72;
 
   for (const [minH, maxH, matCode, roofCode, colorHex, rawFlat] of data.b) {
-    const nPts = rawFlat.length / 2;
+    let nPts = rawFlat.length / 2;
     if (nPts < 3 || maxH <= minH + 0.5) continue;
 
     let flat = rawFlat;
-    const area = signedAreaXZ(flat);
+    let area = signedAreaXZ(flat);
     if (Math.abs(area) < 4) continue;
     if (area > 0) {
       const rev: number[] = new Array(rawFlat.length);
@@ -4075,6 +4601,7 @@ export function buildChunkBuffers(
         rev[i * 2 + 1] = rawFlat[(nPts - 1 - i) * 2 + 1];
       }
       flat = rev;
+      area = -area;
     }
 
     let minY = Infinity;
@@ -4107,6 +4634,52 @@ export function buildChunkBuffers(
     const rdz = cz - RODDICK_GATES_EXCLUSION.z;
     if (rdx * rdx + rdz * rdz <= RODDICK_GATES_EXCLUSION.radiusM * RODDICK_GATES_EXCLUSION.radiusM) {
       continue;
+    }
+
+    // Road-corridor clearance filter for ground-level buildings (before colliders & visual geometry):
+    // excludes buildings sitting on/blocking vehicular roads or active bikeways, and cleanly clips
+    // curb-grazing facades behind the curb edge so ZERO buildings spawn on top of roads.
+    if (minH <= 2.5) {
+      const cleared = resolveBuildingAgainstRoads(
+        flat,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+        cx,
+        cz,
+        roadCorridorGrid,
+        activeBikeCorridorSegs,
+      );
+      if (!cleared) continue;
+      if (cleared !== flat) {
+        flat = cleared;
+        nPts = flat.length / 2;
+        area = signedAreaXZ(flat);
+        minY = Infinity;
+        maxY = -Infinity;
+        minX = Infinity;
+        maxX = -Infinity;
+        minZ = Infinity;
+        maxZ = -Infinity;
+        cx = 0;
+        cz = 0;
+        for (let i = 0; i < nPts; i++) {
+          const px = flat[i * 2];
+          const pz = flat[i * 2 + 1];
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (pz < minZ) minZ = pz;
+          if (pz > maxZ) maxZ = pz;
+          cx += px;
+          cz += pz;
+          const y = terrain.getHeight(px, pz);
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+        cx /= nPts;
+        cz /= nPts;
+      }
     }
 
     // Ground-level buildings form solid physical walls (overhead skybridges/setbacks with minH > 2.5m stay passable)

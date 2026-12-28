@@ -94,6 +94,213 @@ const BUS_STOP_COOLDOWN_SEC = 40;
 const BUS_STOP_HAZARD_HZ = 1.6;
 const BUS_STOP_DECEL_MS2 = 1.4;
 const PARKED_CAR_CULL_DIST_M = 180;
+const METRO_ROAD_CENTER_CLEARANCE_M = 3.5;
+const METRO_TARGET_CENTER_CLEARANCE_M = 5.8;
+const METRO_FOOTPRINT_CLEARANCE_M = 0.8;
+const METRO_BIKE_CLEARANCE_M = 0.4;
+const METRO_FOOTPRINT_PROBES: ReadonlyArray<readonly [number, number]> = [
+  [0, 0],
+  [-4.7, -2.9],
+  [0, -2.9],
+  [4.7, -2.9],
+  [-4.7, 0.0],
+  [4.7, 0.0],
+  [-4.7, 2.9],
+  [0, 2.9],
+  [4.7, 2.9],
+  [5.4, 2.4], // totem rim at (5.15, 2.35)
+];
+
+function pointToSegDist2D(
+  px: number,
+  pz: number,
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+): number {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const l2 = dx * dx + dz * dz;
+  if (l2 < 1e-8) return Math.hypot(px - x1, pz - z1);
+  const t = clamp(((px - x1) * dx + (pz - z1) * dz) / l2, 0, 1);
+  return Math.hypot(px - (x1 + dx * t), pz - (z1 + dz * t));
+}
+
+function evalMetroRoadClearance(
+  x: number,
+  z: number,
+  nearbyRoads: readonly RoadSegmentIndex[],
+): { minRoadCenterClr: number; minRoadFpClr: number; minBikeFpClr: number } {
+  let minRoadCenterClr = Infinity;
+  let minRoadFpClr = Infinity;
+  let minBikeFpClr = Infinity;
+
+  for (let i = 0; i < nearbyRoads.length; i++) {
+    const r = nearbyRoads[i];
+    const halfW = r.widthM * 0.5;
+    if (r.kind <= 3) {
+      const centerClr = pointToSegDist2D(x, z, r.x1, r.z1, r.x2, r.z2) - halfW;
+      if (centerClr < minRoadCenterClr) minRoadCenterClr = centerClr;
+      for (let p = 0; p < METRO_FOOTPRINT_PROBES.length; p++) {
+        const [ox, oz] = METRO_FOOTPRINT_PROBES[p];
+        const fpClr = pointToSegDist2D(x + ox, z + oz, r.x1, r.z1, r.x2, r.z2) - halfW;
+        if (fpClr < minRoadFpClr) minRoadFpClr = fpClr;
+      }
+    } else {
+      for (let p = 0; p < METRO_FOOTPRINT_PROBES.length; p++) {
+        const [ox, oz] = METRO_FOOTPRINT_PROBES[p];
+        const fpClr = pointToSegDist2D(x + ox, z + oz, r.x1, r.z1, r.x2, r.z2) - halfW;
+        if (fpClr < minBikeFpClr) minBikeFpClr = fpClr;
+      }
+    }
+  }
+  return { minRoadCenterClr, minRoadFpClr, minBikeFpClr };
+}
+
+/**
+ * Runtime road-clearance guard for STM Metro édicules: checks every entrance against
+ * road corridors (kind 0..3, center clearance >= halfW + 3.5 m & full 9.4 m × 5.8 m pavilion +
+ * totem footprint off asphalt) and deterministically nudges any offending entrance onto the
+ * nearest clear adjacent sidewalk.
+ */
+export function resolveMetroEntrancesOffRoads(
+  entrances: readonly MetroEntrance[],
+  roads: readonly RoadSegmentIndex[],
+): { entrances: MetroEntrance[]; anyMoved: boolean } {
+  if (entrances.length === 0 || roads.length === 0) {
+    return { entrances: entrances.map((e) => ({ ...e })), anyMoved: false };
+  }
+
+  let anyMoved = false;
+  const out: MetroEntrance[] = new Array(entrances.length);
+
+  for (let i = 0; i < entrances.length; i++) {
+    const ent = entrances[i];
+    const nearby: RoadSegmentIndex[] = [];
+    for (let r = 0; r < roads.length; r++) {
+      const seg = roads[r];
+      const pad = seg.widthM * 0.5 + 62;
+      if (
+        Math.max(seg.x1, seg.x2) + pad < ent.x ||
+        Math.min(seg.x1, seg.x2) - pad > ent.x ||
+        Math.max(seg.z1, seg.z2) + pad < ent.z ||
+        Math.min(seg.z1, seg.z2) - pad > ent.z
+      ) {
+        continue;
+      }
+      nearby.push(seg);
+    }
+
+    if (nearby.length === 0) {
+      out[i] = { ...ent };
+      continue;
+    }
+
+    const cur = evalMetroRoadClearance(ent.x, ent.z, nearby);
+    if (
+      cur.minRoadCenterClr >= METRO_ROAD_CENTER_CLEARANCE_M &&
+      cur.minRoadFpClr >= METRO_FOOTPRINT_CLEARANCE_M
+    ) {
+      out[i] = { ...ent };
+      continue;
+    }
+
+    let bestStrict: { x: number; z: number; dist: number } | null = null;
+    let bestFallback: { x: number; z: number; score: number } | null = null;
+
+    for (let rad = 2; rad <= 46; rad += 2) {
+      const steps = Math.max(16, Math.round((2 * Math.PI * rad) / 2.2));
+      for (let k = 0; k < steps; k++) {
+        const a = (k / steps) * Math.PI * 2;
+        const cx = ent.x + Math.cos(a) * rad;
+        const cz = ent.z + Math.sin(a) * rad;
+        const ev = evalMetroRoadClearance(cx, cz, nearby);
+
+        if (
+          ev.minRoadCenterClr >= METRO_TARGET_CENTER_CLEARANCE_M &&
+          ev.minRoadFpClr >= METRO_FOOTPRINT_CLEARANCE_M &&
+          ev.minBikeFpClr >= METRO_BIKE_CLEARANCE_M
+        ) {
+          bestStrict = { x: cx, z: cz, dist: rad };
+          break;
+        }
+        if (ev.minRoadCenterClr >= METRO_ROAD_CENTER_CLEARANCE_M) {
+          const bikePenalty = ev.minBikeFpClr < 0 ? 40 : 0;
+          const fpPenalty = ev.minRoadFpClr < METRO_FOOTPRINT_CLEARANCE_M ? (METRO_FOOTPRINT_CLEARANCE_M - ev.minRoadFpClr) * 18 : 0;
+          const score = rad + fpPenalty + bikePenalty;
+          if (!bestFallback || score < bestFallback.score) {
+            bestFallback = { x: cx, z: cz, score };
+          }
+        }
+      }
+      if (bestStrict) break;
+    }
+
+    const chosen = bestStrict ?? bestFallback;
+    if (chosen) {
+      anyMoved = true;
+      out[i] = {
+        ...ent,
+        x: Math.round(chosen.x * 10) / 10,
+        z: Math.round(chosen.z * 10) / 10,
+      };
+    } else {
+      out[i] = { ...ent };
+    }
+  }
+
+  return { entrances: out, anyMoved };
+}
+
+/**
+ * Draw the official 1962 STM Montréal Métro symbol (Jacques Roy / Jacques S. Guillon et Associés):
+ * bold pure-white downward-pointing arrow enclosed inside a crisp white ring on STM blue (#009ee0).
+ */
+function drawStmMetroSymbol(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+): void {
+  // 1. Solid STM blue (#009ee0) circular background
+  ctx.fillStyle = '#009ee0';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. Crisp white ring (representing the enclosed underground tunnel)
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = r * 0.14;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.78, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 3. Bold white geometric downward-pointing arrow centered inside the white ring
+  const sw = r * 0.115;
+  const yTop = cy - r * 0.48;
+  const yTip = cy + r * 0.50;
+  const wx = r * 0.45;
+  const wyBot = cy + r * 0.05;
+  const cut = r * 0.13;
+  const wxTop = wx - cut;
+  const wyTop = wyBot - cut;
+  const yJoin = wyTop + (wxTop - sw);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(cx - sw, yTop);
+  ctx.lineTo(cx + sw, yTop);
+  ctx.lineTo(cx + sw, yJoin);
+  ctx.lineTo(cx + wxTop, wyTop);
+  ctx.lineTo(cx + wx, wyBot);
+  ctx.lineTo(cx, yTip);
+  ctx.lineTo(cx - wx, wyBot);
+  ctx.lineTo(cx - wxTop, wyTop);
+  ctx.lineTo(cx - sw, yJoin);
+  ctx.closePath();
+  ctx.fill();
+}
 const PARKED_BAKED_IDS: readonly BakedCarId[] = [
   'car_grand',
   'car_saloon',
@@ -394,6 +601,8 @@ export class CityPropsManager {
   private readonly vehicleLibrary = new VehicleModelLibrary();
 
   private metroDisposables: { dispose: () => void }[] = [];
+  private rawMetroEntrances: MetroEntrance[] = [];
+  private resolvedMetroEntrances: MetroEntrance[] = [];
   private trafficAgents: TrafficAgent[] = [];
   private parkedCars: THREE.Group[] = [];
   private parkedDisposables: THREE.BufferGeometry[] = [];
@@ -463,7 +672,33 @@ export class CityPropsManager {
     this.bixiStations.dispose();
   }
 
-  buildMetroEntrances(entrances: MetroEntrance[]): void {
+  getResolvedMetroEntrances(): readonly MetroEntrance[] {
+    return this.resolvedMetroEntrances;
+  }
+
+  private syncMetroRoadClearance(allRoads: readonly RoadSegmentIndex[]): void {
+    if (this.rawMetroEntrances.length === 0 || allRoads.length === 0) return;
+    const checked = resolveMetroEntrancesOffRoads(this.resolvedMetroEntrances, allRoads);
+    if (checked.anyMoved) {
+      this.resolvedMetroEntrances = checked.entrances;
+      this.rebuildMetroMeshes(this.resolvedMetroEntrances);
+    }
+  }
+
+  buildMetroEntrances(
+    entrances: MetroEntrance[],
+    roads?: readonly RoadSegmentIndex[],
+  ): void {
+    this.rawMetroEntrances = entrances.map((e) => ({ ...e }));
+    const resolved =
+      roads && roads.length > 0
+        ? resolveMetroEntrancesOffRoads(this.rawMetroEntrances, roads).entrances
+        : this.rawMetroEntrances.map((e) => ({ ...e }));
+    this.resolvedMetroEntrances = resolved;
+    this.rebuildMetroMeshes(resolved);
+  }
+
+  private rebuildMetroMeshes(entrances: readonly MetroEntrance[]): void {
     this.disposeMetroResources();
     if (entrances.length === 0) return;
 
@@ -563,7 +798,7 @@ export class CityPropsManager {
       return merged;
     };
 
-    // High-res iconic Montréal STM blue-and-white ringed "M" downward-arrow emblem texture
+    // Official 1962 STM Montréal Métro logo: bold white downward arrow inside crisp white ring on STM blue (#009ee0)
     const createStmMetroEmblemTexture = (): THREE.CanvasTexture | null => {
       if (typeof document === 'undefined') return null;
       const canvas = document.createElement('canvas');
@@ -574,43 +809,7 @@ export class CityPropsManager {
 
       ctx.fillStyle = '#009ee0';
       ctx.fillRect(0, 0, 512, 512);
-
-      ctx.fillStyle = '#f8fafc';
-      ctx.beginPath();
-      ctx.arc(256, 256, 224, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = '#009ee0';
-      ctx.lineWidth = 38;
-      ctx.beginPath();
-      ctx.arc(256, 256, 226, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.fillStyle = '#009ee0';
-      ctx.strokeStyle = '#009ee0';
-      ctx.lineWidth = 42;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-
-      ctx.beginPath();
-      ctx.moveTo(132, 344);
-      ctx.lineTo(132, 220);
-      ctx.arc(194, 220, 62, Math.PI, 0, false);
-      ctx.lineTo(256, 336);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(380, 344);
-      ctx.lineTo(380, 220);
-      ctx.arc(318, 220, 62, 0, Math.PI, true);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(256, 404);
-      ctx.lineTo(192, 326);
-      ctx.lineTo(320, 326);
-      ctx.closePath();
-      ctx.fill();
+      drawStmMetroSymbol(ctx, 256, 256, 256);
 
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -646,20 +845,7 @@ export class CityPropsManager {
         ctx.fillStyle = '#009ee0';
         ctx.fillRect(sx, sy, slotW, 6);
 
-        const mx = sx + 34;
-        const my = sy + 35;
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(mx, my, 20, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#009ee0';
-        ctx.lineWidth = 4;
-        ctx.stroke();
-        ctx.fillStyle = '#009ee0';
-        ctx.font = '900 22px "Helvetica Neue", Arial, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('M', mx, my + 1);
+        drawStmMetroSymbol(ctx, sx + 34, sy + 35, 22);
 
         const label = `MÉTRO ${ent.name.toUpperCase()}`;
         ctx.fillStyle = '#f8fafc';
@@ -720,7 +906,7 @@ export class CityPropsManager {
     const emblemMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: emblemTex,
-      emissive: 0xe0f5ff,
+      emissive: 0xffffff,
       emissiveMap: emblemTex,
       emissiveIntensity: 0.65,
       roughness: 0.22,
@@ -1363,6 +1549,7 @@ export class CityPropsManager {
     const fp = computeRoadsFingerprint(allRoads);
     if (fp !== this.roadsFingerprint) {
       this.roadsFingerprint = fp;
+      this.syncMetroRoadClearance(allRoads);
       this.roadGraph.build(allRoads);
 
       // Remap surviving agents smoothly onto the rebuilt graph by geometric projection
