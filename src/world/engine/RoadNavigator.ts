@@ -253,6 +253,8 @@ export class RoadNavigator {
   private recoverSteer = 1;
   private recoverAttempts = 0;
   private lastRecoveryPos: [number, number] | null = null;
+  private autoRedLightWaitSec = 0;
+  private autoRedLightCooldownSec = 0;
 
   // Hero Zone auto-tour state
   private tourMode = false;
@@ -543,7 +545,8 @@ export class RoadNavigator {
     const fwdX = Math.sin(fromHeadingRad);
     const fwdZ = -Math.cos(fromHeadingRad);
 
-    // Choose initial travel direction along starting edge (prefer facing direction + shortest field dist)
+    // Strongly prefer starting straight ahead along the current heading rather than making an
+    // awkward 180° U-turn at the beginning of an Auto-Ride (only reverse if forward is unreachable).
     const dirCost = (dir: 1 | -1): number => {
       const distToEnd = dir === 1 ? e0.length - startHit.s : startHit.s;
       const exitNode = dir === 1 ? e0.endNode : e0.startNode;
@@ -552,7 +555,7 @@ export class RoadNavigator {
           ? Math.abs(T.atS - startHit.s) - 1e5
           : 0;
       const headingDot = (e0.dx * fwdX + e0.dz * fwdZ) * dir;
-      const headingPenalty = headingDot < 0 ? 70 : 0;
+      const headingPenalty = headingDot < 0.15 ? 340 : 0;
       return distToEnd + T.D[exitNode] + sameEdgeBonus + headingPenalty;
     };
 
@@ -1075,6 +1078,28 @@ export class RoadNavigator {
   }
 
   /**
+   * Forward compass heading (degrees, `0 = -Z / North`, `90 = +X / East`) along the first
+   * `6–14 m` of the active route so Auto-Ride can always launch straight ahead without an
+   * awkward initial U-turn.
+   */
+  getInitialHeadingDeg(): number | null {
+    const P = this.routePoints;
+    if (!P || P.length < 2) return null;
+    const start = P[0];
+    let target = P[P.length - 1];
+    for (let i = 1; i < P.length; i++) {
+      if (P[i].m - start.m >= 8.0) {
+        target = P[i];
+        break;
+      }
+    }
+    const dx = target.x - start.x;
+    const dz = target.z - start.z;
+    if (dx * dx + dz * dz < 1e-4) return null;
+    return ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+  }
+
+  /**
    * Step autonomous road-following guidance.
    * Returns `{ steer, accel, brake, arrived, info }` where `steer` follows `guide.js`
    * convention (`+1` = right, `-1` = left).
@@ -1291,7 +1316,10 @@ export class RoadNavigator {
       }
     }
 
-    // 6. Red-light / crosswalk pedestrian pausing (with early high-speed look-ahead on motorcycle)
+    // 6. Red-light / crosswalk pedestrian pausing with Auto-Ride green-wave priority:
+    //    ~80% of intersections grant a smooth green wave, a 45s cooldown prevents back-to-back
+    //    red stops, and any red-light hold caps at 4.0s so Auto-Ride flows cinematically.
+    this.autoRedLightCooldownSec = Math.max(0, this.autoRedLightCooldownSec - safeDt);
     let waitingAtSignal = false;
     if (signalQuery) {
       const probeAheadM = isMoto && v > 9 ? Math.min(18, v * 0.7) : 0;
@@ -1301,8 +1329,23 @@ export class RoadNavigator {
           ? signalQuery(x + fx * probeAheadM, z + fz * probeAheadM, fx, fz)
           : false;
       if (yieldNow || yieldAhead) {
-        want = 0;
-        waitingAtSignal = true;
+        const cellHash =
+          (Math.imul(Math.floor(x / 35), 73856093) ^ Math.imul(Math.floor(z / 35), 19349663)) >>> 0;
+        const shouldHold =
+          this.autoRedLightCooldownSec <= 0 &&
+          cellHash % 5 === 0 &&
+          this.autoRedLightWaitSec < 4.0;
+        if (shouldHold) {
+          want = 0;
+          waitingAtSignal = true;
+          this.autoRedLightWaitSec += safeDt;
+        } else if (this.autoRedLightWaitSec > 0) {
+          this.autoRedLightWaitSec = 0;
+          this.autoRedLightCooldownSec = 45.0;
+        }
+      } else if (this.autoRedLightWaitSec > 0) {
+        this.autoRedLightWaitSec = 0;
+        this.autoRedLightCooldownSec = 45.0;
       }
     }
 

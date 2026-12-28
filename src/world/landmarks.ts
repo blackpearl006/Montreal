@@ -1153,6 +1153,27 @@ interface CanalBoatState {
   yaw: number;
   phase: number;
   bobAmp: number;
+  /** Optional smooth canal-channel cruising parameters (0 = moored at dock). */
+  arcS?: number;
+  arcMin?: number;
+  arcMax?: number;
+  lateralOffset?: number;
+  speedMs?: number;
+  dir?: 1 | -1;
+}
+
+interface CanalMoverState {
+  bodyIndex: number;
+  legBaseIndex: number;
+  dogIndex?: number;
+  arcS: number;
+  arcMin: number;
+  arcMax: number;
+  lateralOffset: number;
+  speedMs: number;
+  dir: 1 | -1;
+  isJogger: boolean;
+  phase: number;
 }
 
 /**
@@ -1253,8 +1274,15 @@ export class MontrealLandmarks {
     maxDistSq: number;
   }> = [];
   private canalBoatsGroup: THREE.Group | null = null;
+  private canalStationsCache: readonly LachineCanalStation[] = [];
   private readonly canalBoats: CanalBoatState[] = [];
   private readonly boatInstMeshes: THREE.InstancedMesh[] = [];
+  private canalLifeGroup: THREE.Group | null = null;
+  private canalPeopleBodyInst: THREE.InstancedMesh | null = null;
+  private canalPeopleLegInst: THREE.InstancedMesh | null = null;
+  private canalDogInst: THREE.InstancedMesh | null = null;
+  private canalLeashInst: THREE.InstancedMesh | null = null;
+  private readonly canalMovers: CanalMoverState[] = [];
   private readonly boatDummy = new THREE.Object3D();
   private readonly potholes: PotholeSpot[] = [];
   private readonly colliders: BuildingCollider[] = [];
@@ -4301,6 +4329,7 @@ export class MontrealLandmarks {
    */
   private buildLachineCanal(): void {
     const stations: LachineCanalStation[] = buildLachineCanalStations(this.terrain);
+    this.canalStationsCache = stations;
     const segCount = stations.length - 1;
 
     // 1. Continuous shimmering turquoise-blue Fresnel-reflective Lachine Canal waterway ribbon
@@ -4763,32 +4792,57 @@ export class MontrealLandmarks {
       const stepLen = span / steps;
       const endDeckY = getDeckY(halfSpan);
 
-      // Twin flanking masonry piers (leaving the full deckW walkway 100% unobstructed!) + terrain-grounded approach ramps
+      // Twin flanking masonry piers (leaving the full deckW walkway 100% unobstructed!) + SOLID grounded approach abutments
       for (const end of [-1, 1]) {
-        const pierH = endDeckY + 0.9;
-        for (const side of [-1, 1]) {
-          const pier = new THREE.BoxGeometry(3.6, pierH, 1.3);
-          pier.translate(end * (halfSpan + 1.2), pierH * 0.5 - 0.2, side * (halfW + 0.75));
-          trimParts.push(pier);
-        }
-
-        // Under-deck support sill capped strictly below deck underside (y = endDeckY - 0.35)
-        const sillTopY = Math.max(0.4, endDeckY - 0.35);
-        const sill = new THREE.BoxGeometry(3.2, sillTopY + 0.2, deckW + 0.4);
-        sill.translate(end * (halfSpan + 1.2), (sillTopY - 0.2) * 0.5, 0);
-        trimParts.push(sill);
-
-        // Terrain-grounded approach ramp down to bank path (exact match to sampleLachineBridgeDeckY)
         const tipDist = halfSpan + 11.0;
         const tipX = st.centerX + st.nx * end * tipDist;
         const tipZ = st.centerZ + st.nz * end * tipDist;
-        const tipLocalY = Math.max(0.08, this.terrain.getHeight(tipX, tipZ) + 0.08 - st.waterY);
+        const tipLocalY = this.terrain.getHeight(tipX, tipZ) + 0.04 - st.waterY;
+        const baseEmbedY = Math.min(tipLocalY, -0.5) - 4.2;
+
+        // Deeply embedded masonry bridge piers (never float above sloped canal banks!)
+        const pierTopY = endDeckY + 0.7;
+        const pierH = pierTopY - baseEmbedY;
+        for (const side of [-1, 1]) {
+          const pier = new THREE.BoxGeometry(3.8, pierH, 1.38);
+          pier.translate(end * (halfSpan + 1.2), baseEmbedY + pierH * 0.5, side * (halfW + 0.75));
+          trimParts.push(pier);
+        }
+
+        // Under-deck solid masonry support sill grounded deep into bank/canal bed
+        const sillTopY = Math.max(0.4, endDeckY - 0.32);
+        const sillH = sillTopY - baseEmbedY;
+        const sill = new THREE.BoxGeometry(3.4, sillH, deckW + 0.5);
+        sill.translate(end * (halfSpan + 1.2), baseEmbedY + sillH * 0.5, 0);
+        trimParts.push(sill);
+
+        // Solid tapered stone/concrete abutment wedge supporting the entire approach ramp down into terrain
+        const uInner = end * halfSpan;
+        const uOuter = end * tipDist;
+        const wedgeShape = new THREE.Shape();
+        const xA = Math.min(uInner, uOuter);
+        const xB = Math.max(uInner, uOuter);
+        const yTopA = end > 0 ? endDeckY - 0.12 : tipLocalY - 0.08;
+        const yTopB = end > 0 ? tipLocalY - 0.08 : endDeckY - 0.12;
+        wedgeShape.moveTo(xA, baseEmbedY);
+        wedgeShape.lineTo(xB, baseEmbedY);
+        wedgeShape.lineTo(xB, yTopB);
+        wedgeShape.lineTo(xA, yTopA);
+        wedgeShape.closePath();
+        const wedgeGeo = new THREE.ExtrudeGeometry(wedgeShape, {
+          depth: deckW + 0.24,
+          bevelEnabled: false,
+        });
+        wedgeGeo.translate(0, 0, -(deckW + 0.24) * 0.5);
+        trimParts.push(wedgeGeo);
+
+        // Terrain-grounded approach ramp deck down to bank path (exact match to sampleLachineBridgeDeckY)
         deckParts.push(
           makeDeckSpan(
             new THREE.Vector3(end * halfSpan, endDeckY, 0),
             new THREE.Vector3(end * tipDist, tipLocalY, 0),
             deckW,
-            0.36,
+            0.38,
           ),
         );
         for (const side of [-1, 1]) {
@@ -4807,6 +4861,17 @@ export class MontrealLandmarks {
               new THREE.Vector3(end * tipDist, tipLocalY + 1.15, z),
               0.12,
               0.12,
+            ),
+          );
+          // Mid-ramp intermediate railing stanchion
+          const midU = end * (halfSpan + 5.5);
+          const midY = (endDeckY + tipLocalY) * 0.5;
+          trimParts.push(
+            makeBeam(
+              new THREE.Vector3(midU, midY, z),
+              new THREE.Vector3(midU, midY + 1.15, z),
+              0.1,
+              0.1,
             ),
           );
         }
@@ -4973,146 +5038,518 @@ export class MontrealLandmarks {
       }
     }
 
-    // 5. 10 Re-Aligned Colorful Moored Kayaks & Pedal Boats (with 2 hero boats in spawn sightline!)
+    // 5. 22 Lively Lachine Canal Watercraft (cruising kayaks, canopy pédalos, white swan pedal boats,
+    //    stand-up paddleboards & electric pleasure boats) + Floating Wooden Rental Dock (`Aventures H2O`)!
     {
+      const totalArc = stations[stations.length - 1]?.dist ?? 1500;
+      const sampleAtArc = (arcS: number): LachineCanalStation => {
+        const clamped = Math.max(0, Math.min(totalArc, arcS));
+        for (let i = 0; i < stations.length - 1; i++) {
+          const a = stations[i];
+          const b = stations[i + 1];
+          if (clamped <= b.dist || i === stations.length - 2) {
+            const span = Math.max(0.001, b.dist - a.dist);
+            const t = Math.max(0, Math.min(1, (clamped - a.dist) / span));
+            return {
+              x: a.x + (b.x - a.x) * t,
+              z: a.z + (b.z - a.z) * t,
+              hw: a.hw + (b.hw - a.hw) * t,
+              y: a.y + (b.y - a.y) * t,
+              copingY: a.copingY + (b.copingY - a.copingY) * t,
+              tx: a.tx + (b.tx - a.tx) * t,
+              tz: a.tz + (b.tz - a.tz) * t,
+              nx: a.nx + (b.nx - a.nx) * t,
+              nz: a.nz + (b.nz - a.nz) * t,
+              dist: clamped,
+            };
+          }
+        }
+        return stations[0];
+      };
+
+      type BoatKind = 'kayak' | 'pedal' | 'swan' | 'sup' | 'electric';
       const boatSpecs: Array<{
-        x: number;
-        z: number;
+        arcS: number;
         lateralOffset: number;
-        isPedal: boolean;
+        kind: BoatKind;
         color: number;
-        yawJitter: number;
+        speedMs: number;
+        dir: 1 | -1;
       }> = [
-        { x: 365, z: 2016, lateralOffset: -8.5, isPedal: false, color: 0x1da1f2, yawJitter: 0.14 },
-        { x: 415, z: 1966, lateralOffset: -9.5, isPedal: true, color: 0xffd12b, yawJitter: -0.08 },
-        { x: 465, z: 1924, lateralOffset: 7.5, isPedal: false, color: 0xff6b35, yawJitter: 0.22 },
-        { x: 520, z: 1878, lateralOffset: -8.2, isPedal: true, color: 0xe63946, yawJitter: 0.06 },
-        { x: 575, z: 1833, lateralOffset: 6.0, isPedal: false, color: 0x2ec4b6, yawJitter: -0.18 },
-        { x: 635, z: 1785, lateralOffset: -9.5, isPedal: false, color: 0x8ac926, yawJitter: 0.12 },
-        { x: 695, z: 1738, lateralOffset: 8.5, isPedal: true, color: 0xffca18, yawJitter: -0.15 },
-        { x: 745, z: 1702, lateralOffset: -9.0, isPedal: false, color: 0xff4d6d, yawJitter: 0.18 },
-        { x: 775, z: 1680, lateralOffset: -8.0, isPedal: true, color: 0xffd12b, yawJitter: -0.1 },
-        { x: 805, z: 1658, lateralOffset: 8.0, isPedal: false, color: 0x2ec4b6, yawJitter: 0.08 },
+        // Hero boats directly visible from Lachine Canal spawn & bridges!
+        { arcS: 1215, lateralOffset: -6.5, kind: 'swan', color: 0xf8fafc, speedMs: 1.15, dir: 1 },
+        { arcS: 1255, lateralOffset: 5.5, kind: 'pedal', color: 0xffd12b, speedMs: 1.35, dir: -1 },
+        { arcS: 1285, lateralOffset: -2.0, kind: 'kayak', color: 0x1da1f2, speedMs: 2.1, dir: 1 },
+        { arcS: 1315, lateralOffset: 8.5, kind: 'sup', color: 0xff6b35, speedMs: 1.05, dir: -1 },
+        { arcS: 1345, lateralOffset: 0.5, kind: 'electric', color: 0x1d3557, speedMs: 2.6, dir: 1 },
+        { arcS: 1180, lateralOffset: 7.0, kind: 'kayak', color: 0xe63946, speedMs: 2.25, dir: -1 },
+        { arcS: 1145, lateralOffset: -8.0, kind: 'pedal', color: 0x2ec4b6, speedMs: 1.4, dir: 1 },
+        { arcS: 1110, lateralOffset: 3.0, kind: 'swan', color: 0xffffff, speedMs: 1.05, dir: -1 },
+        // Mid Griffintown & Passerelle des Seigneurs stretch
+        { arcS: 1055, lateralOffset: -5.5, kind: 'sup', color: 0x8ac926, speedMs: 1.15, dir: 1 },
+        { arcS: 1010, lateralOffset: 6.5, kind: 'kayak', color: 0xff4d6d, speedMs: 2.0, dir: -1 },
+        { arcS: 965, lateralOffset: -3.5, kind: 'pedal', color: 0xffca18, speedMs: 1.3, dir: 1 },
+        { arcS: 915, lateralOffset: 4.5, kind: 'electric', color: 0xb91c1c, speedMs: 2.45, dir: -1 },
+        { arcS: 870, lateralOffset: -7.5, kind: 'kayak', color: 0x0ea5e9, speedMs: 2.15, dir: 1 },
+        { arcS: 825, lateralOffset: 6.0, kind: 'swan', color: 0xf8fafc, speedMs: 1.1, dir: -1 },
+        { arcS: 785, lateralOffset: -4.0, kind: 'pedal', color: 0xf97316, speedMs: 1.25, dir: 1 },
+        { arcS: 740, lateralOffset: 8.0, kind: 'sup', color: 0x06b6d4, speedMs: 1.0, dir: -1 },
+        // Moored colorful rental fleet right beside the floating Aventures H2O dock!
+        { arcS: 1230, lateralOffset: 14.0, kind: 'kayak', color: 0xf43f5e, speedMs: 0, dir: 1 },
+        { arcS: 1236, lateralOffset: 14.2, kind: 'kayak', color: 0x22c55e, speedMs: 0, dir: 1 },
+        { arcS: 1244, lateralOffset: 13.8, kind: 'pedal', color: 0xfacc15, speedMs: 0, dir: 1 },
+        { arcS: 1252, lateralOffset: 13.8, kind: 'pedal', color: 0x3b82f6, speedMs: 0, dir: 1 },
+        { arcS: 1260, lateralOffset: 14.0, kind: 'swan', color: 0xffffff, speedMs: 0, dir: 1 },
+        { arcS: 1266, lateralOffset: 14.5, kind: 'sup', color: 0xa855f7, speedMs: 0, dir: 1 },
       ];
 
-      // Sleek pointed kayak hull (local +X bow-stern)
-      const kayakHullGeo = new THREE.CylinderGeometry(0.45, 0.45, 3.8, 8);
+      // 1) Sleek kayak hull + seated paddler & paddle
+      const kayakHullGeo = new THREE.CylinderGeometry(0.45, 0.45, 4.0, 8);
       kayakHullGeo.rotateZ(Math.PI / 2);
       kayakHullGeo.scale(1.0, 0.42, 0.78);
-      const kayakTopGeo = new THREE.BoxGeometry(1.1, 0.18, 0.52);
-      kayakTopGeo.translate(0, 0.2, 0);
+      const kayakTopParts: THREE.BufferGeometry[] = [];
+      const kCockpit = new THREE.BoxGeometry(1.15, 0.16, 0.56);
+      kCockpit.translate(0, 0.18, 0);
+      const kPaddler = new THREE.CapsuleGeometry(0.2, 0.42, 4, 6);
+      kPaddler.translate(-0.1, 0.58, 0);
+      const kHead = new THREE.SphereGeometry(0.15, 6, 6);
+      kHead.translate(-0.1, 0.98, 0);
+      const kPaddle = new THREE.CylinderGeometry(0.025, 0.025, 2.2, 5);
+      kPaddle.rotateX(Math.PI / 2);
+      kPaddle.translate(0.15, 0.55, 0);
+      kayakTopParts.push(kCockpit, kPaddler, kHead, kPaddle);
+      const kayakTopGeo = mergeGeometries(kayakTopParts);
 
-      // Wide pontoon pedal-boat hull + shade canopy top
-      const pedalHullGeo = new THREE.BoxGeometry(3.4, 0.56, 1.95);
+      // 2) Wide canopy pedal-boat (`pédalo`) hull + striped shade canopy & seats
+      const pedalHullGeo = new THREE.BoxGeometry(3.5, 0.56, 2.05);
       pedalHullGeo.translate(0, 0.18, 0);
       const canopyParts: THREE.BufferGeometry[] = [];
-      const canopyRoof = new THREE.BoxGeometry(2.05, 0.12, 1.85);
-      canopyRoof.translate(-0.15, 1.55, 0);
+      const canopyRoof = new THREE.BoxGeometry(2.15, 0.12, 1.95);
+      canopyRoof.translate(-0.15, 1.58, 0);
       canopyParts.push(canopyRoof);
-      for (const sx of [-0.95, 0.65]) {
-        for (const sz of [-0.78, 0.78]) {
-          const strut = new THREE.CylinderGeometry(0.035, 0.035, 1.15, 6);
-          strut.translate(sx, 0.96, sz);
+      for (const sx of [-0.98, 0.68]) {
+        for (const sz of [-0.82, 0.82]) {
+          const strut = new THREE.CylinderGeometry(0.035, 0.035, 1.18, 6);
+          strut.translate(sx, 0.98, sz);
           canopyParts.push(strut);
         }
       }
       const pedalTopGeo = mergeGeometries(canopyParts);
 
-      const boatHullMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.34,
-        metalness: 0.08,
+      // 3) Iconic white swan pedal boat (`pédalo cygne`)
+      const swanHullParts: THREE.BufferGeometry[] = [];
+      const sBody = new THREE.SphereGeometry(1.25, 10, 8);
+      sBody.scale(1.35, 0.55, 0.88);
+      sBody.translate(0, 0.36, 0);
+      const sNeck = new THREE.CylinderGeometry(0.16, 0.24, 1.45, 7);
+      sNeck.rotateZ(-0.22);
+      sNeck.translate(1.25, 1.25, 0);
+      const sHead = new THREE.SphereGeometry(0.24, 8, 6);
+      sHead.translate(1.42, 1.96, 0);
+      swanHullParts.push(sBody, sNeck, sHead);
+      const swanHullGeo = mergeGeometries(swanHullParts);
+      const swanAccentGeo = new THREE.ConeGeometry(0.11, 0.32, 6);
+      swanAccentGeo.rotateZ(-Math.PI / 2);
+      swanAccentGeo.translate(1.74, 1.94, 0);
+
+      // 4) Stand-up paddleboard (SUP) + standing paddler
+      const supHullGeo = new THREE.BoxGeometry(3.3, 0.14, 0.86);
+      supHullGeo.translate(0, 0.07, 0);
+      const supTopParts: THREE.BufferGeometry[] = [];
+      const supTorso = new THREE.CapsuleGeometry(0.2, 0.62, 4, 6);
+      supTorso.translate(0, 1.12, 0);
+      const supHead = new THREE.SphereGeometry(0.15, 6, 6);
+      supHead.translate(0, 1.66, 0);
+      const supLegs = new THREE.BoxGeometry(0.24, 0.72, 0.34);
+      supLegs.translate(0, 0.46, 0);
+      const supOar = new THREE.CylinderGeometry(0.025, 0.025, 1.85, 5);
+      supOar.rotateX(0.18);
+      supOar.translate(0.15, 0.85, 0.45);
+      supTopParts.push(supTorso, supHead, supLegs, supOar);
+      const supTopGeo = mergeGeometries(supTopParts);
+
+      // 5) Sleek electric pleasure boat (`bateau électrique`)
+      const elecHullGeo = new THREE.BoxGeometry(5.6, 0.78, 2.35);
+      elecHullGeo.translate(0, 0.32, 0);
+      const elecTopParts: THREE.BufferGeometry[] = [];
+      const eWind = new THREE.BoxGeometry(1.1, 0.65, 2.1);
+      eWind.translate(0.85, 0.98, 0);
+      const eBimini = new THREE.BoxGeometry(2.6, 0.1, 2.15);
+      eBimini.translate(-0.7, 1.85, 0);
+      for (const sx of [-1.85, 0.45]) {
+        for (const sz of [-0.98, 0.98]) {
+          const p = new THREE.CylinderGeometry(0.035, 0.035, 1.15, 5);
+          p.translate(sx, 1.28, sz);
+          elecTopParts.push(p);
+        }
+      }
+      elecTopParts.push(eWind, eBimini);
+      const elecTopGeo = mergeGeometries(elecTopParts);
+
+      const boatHullMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.08 });
+      const boatAccentMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.52, metalness: 0.1 });
+      const swanBeakMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45, metalness: 0.05 });
+
+      const byKind = (k: BoatKind) => boatSpecs.filter((b) => b.kind === k);
+      const makePair = (hullGeo: THREE.BufferGeometry, topGeo: THREE.BufferGeometry, topMat: THREE.Material, n: number) => ({
+        hull: new THREE.InstancedMesh(hullGeo, boatHullMat, Math.max(1, n)),
+        top: new THREE.InstancedMesh(topGeo, topMat, Math.max(1, n)),
+        idx: 0,
       });
-      const boatAccentMat = new THREE.MeshStandardMaterial({
-        color: 0xf5f7fa,
-        roughness: 0.5,
-        metalness: 0.1,
-      });
 
-      const kayakCount = boatSpecs.filter((b) => !b.isPedal).length;
-      const pedalCount = boatSpecs.filter((b) => b.isPedal).length;
+      const pairs: Record<BoatKind, { hull: THREE.InstancedMesh; top: THREE.InstancedMesh; idx: number }> = {
+        kayak: makePair(kayakHullGeo, kayakTopGeo, boatAccentMat, byKind('kayak').length),
+        pedal: makePair(pedalHullGeo, pedalTopGeo, boatAccentMat, byKind('pedal').length),
+        swan: makePair(swanHullGeo, swanAccentGeo, swanBeakMat, byKind('swan').length),
+        sup: makePair(supHullGeo, supTopGeo, boatAccentMat, byKind('sup').length),
+        electric: makePair(elecHullGeo, elecTopGeo, boatAccentMat, byKind('electric').length),
+      };
 
-      const kayakHullInst = new THREE.InstancedMesh(kayakHullGeo, boatHullMat, kayakCount);
-      const kayakTopInst = new THREE.InstancedMesh(kayakTopGeo, boatAccentMat, kayakCount);
-      const pedalHullInst = new THREE.InstancedMesh(pedalHullGeo, boatHullMat, pedalCount);
-      const pedalTopInst = new THREE.InstancedMesh(pedalTopGeo, boatAccentMat, pedalCount);
-
-      let kIdx = 0;
-      let pIdx = 0;
       const tmpCol = new THREE.Color();
-
       boatSpecs.forEach((b, globalIdx) => {
-        const st = sampleLachineCanalNearest(b.x, b.z, stations);
-        const bx = st.centerX + st.nx * b.lateralOffset;
-        const bz = st.centerZ + st.nz * b.lateralOffset;
-        const baseY = st.waterY + 0.06;
-        const yaw = -Math.atan2(st.tz, st.tx) + b.yawJitter;
+        const st = sampleAtArc(b.arcS);
+        const bx = st.x + st.nx * b.lateralOffset;
+        const bz = st.z + st.nz * b.lateralOffset;
+        const baseY = st.y + 0.06;
+        const yaw = -Math.atan2(st.tz * b.dir, st.tx * b.dir);
+        const pair = pairs[b.kind];
+        const idx = pair.idx++;
 
         this.boatDummy.position.set(bx, baseY, bz);
         this.boatDummy.rotation.set(0, yaw, 0);
         this.boatDummy.updateMatrix();
         tmpCol.setHex(b.color);
+        pair.hull.setMatrixAt(idx, this.boatDummy.matrix);
+        pair.hull.setColorAt(idx, tmpCol);
+        pair.top.setMatrixAt(idx, this.boatDummy.matrix);
 
-        if (b.isPedal) {
-          pedalHullInst.setMatrixAt(pIdx, this.boatDummy.matrix);
-          pedalHullInst.setColorAt(pIdx, tmpCol);
-          pedalTopInst.setMatrixAt(pIdx, this.boatDummy.matrix);
-          this.canalBoats.push({
-            mesh: pedalHullInst,
-            topMesh: pedalTopInst,
-            index: pIdx,
-            x: bx,
-            baseY,
-            z: bz,
-            yaw,
-            phase: globalIdx,
-            bobAmp: 0.075,
-          });
-          pIdx++;
-        } else {
-          kayakHullInst.setMatrixAt(kIdx, this.boatDummy.matrix);
-          kayakHullInst.setColorAt(kIdx, tmpCol);
-          kayakTopInst.setMatrixAt(kIdx, this.boatDummy.matrix);
-          this.canalBoats.push({
-            mesh: kayakHullInst,
-            topMesh: kayakTopInst,
-            index: kIdx,
-            x: bx,
-            baseY,
-            z: bz,
-            yaw,
-            phase: globalIdx,
-            bobAmp: 0.095,
-          });
-          kIdx++;
-        }
+        this.canalBoats.push({
+          mesh: pair.hull,
+          topMesh: pair.top,
+          index: idx,
+          x: bx,
+          baseY,
+          z: bz,
+          yaw,
+          phase: globalIdx * 0.9,
+          bobAmp: b.kind === 'sup' ? 0.05 : b.kind === 'electric' ? 0.045 : 0.075,
+          arcS: b.arcS,
+          arcMin: 710,
+          arcMax: Math.min(totalArc - 40, 1390),
+          lateralOffset: b.lateralOffset,
+          speedMs: b.speedMs,
+          dir: b.dir,
+        });
       });
 
-      kayakHullInst.instanceMatrix.needsUpdate = true;
-      kayakTopInst.instanceMatrix.needsUpdate = true;
-      pedalHullInst.instanceMatrix.needsUpdate = true;
-      pedalTopInst.instanceMatrix.needsUpdate = true;
-      if (kayakHullInst.instanceColor) kayakHullInst.instanceColor.needsUpdate = true;
-      if (pedalHullInst.instanceColor) pedalHullInst.instanceColor.needsUpdate = true;
-
-      this.boatInstMeshes.push(kayakHullInst, kayakTopInst, pedalHullInst, pedalTopInst);
       const boatsGroup = new THREE.Group();
-      boatsGroup.add(kayakHullInst, kayakTopInst, pedalHullInst, pedalTopInst);
+      for (const pair of Object.values(pairs)) {
+        pair.hull.instanceMatrix.needsUpdate = true;
+        pair.top.instanceMatrix.needsUpdate = true;
+        if (pair.hull.instanceColor) pair.hull.instanceColor.needsUpdate = true;
+        this.boatInstMeshes.push(pair.hull, pair.top);
+        boatsGroup.add(pair.hull, pair.top);
+      }
+
+      // Floating wooden boat rental dock (`Aventures H2O · Quai Lachine`) right in the spawn sightline!
+      {
+        const dockSt = sampleAtArc(1248);
+        const dockGrp = new THREE.Group();
+        const dockX = dockSt.x + dockSt.nx * (dockSt.hw - 2.6);
+        const dockZ = dockSt.z + dockSt.nz * (dockSt.hw - 2.6);
+        dockGrp.position.set(dockX, dockSt.y, dockZ);
+        dockGrp.rotation.y = -Math.atan2(dockSt.tz, dockSt.tx);
+
+        const woodParts: THREE.BufferGeometry[] = [];
+        const awningParts: THREE.BufferGeometry[] = [];
+        const deck = new THREE.BoxGeometry(36.0, 0.34, 4.4);
+        deck.translate(0, 0.24, 0);
+        woodParts.push(deck);
+        // Connecting gangway ramp back to south bank stone wall
+        const gangway = new THREE.BoxGeometry(5.5, 0.24, 4.6);
+        gangway.translate(0, 0.62, 3.8);
+        woodParts.push(gangway);
+        // Deep timber pilings embedded into canal bed
+        for (let px = -16.5; px <= 16.5; px += 5.5) {
+          for (const pz of [-1.95, 1.95]) {
+            const pile = new THREE.CylinderGeometry(0.18, 0.21, 5.4, 7);
+            pile.translate(px, -1.2, pz);
+            woodParts.push(pile);
+          }
+        }
+        // Rental kiosk pavilion on the bank side of the dock
+        const kiosk = new THREE.BoxGeometry(7.2, 2.8, 3.4);
+        kiosk.translate(-4.0, 1.8, 4.8);
+        woodParts.push(kiosk);
+        const awning = new THREE.BoxGeometry(8.2, 0.24, 4.4);
+        awning.translate(-4.0, 3.32, 4.6);
+        awningParts.push(awning);
+
+        const dockWoodMat = new THREE.MeshStandardMaterial({ color: 0x8b6745, roughness: 0.84, metalness: 0.04 });
+        const dockAwningMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.55, metalness: 0.08 });
+        const dockWoodGeo = mergeGeometries(woodParts);
+        const dockAwningGeo = mergeGeometries(awningParts);
+        const dockWoodMesh = new THREE.Mesh(dockWoodGeo, dockWoodMat);
+        dockWoodMesh.castShadow = true;
+        dockWoodMesh.receiveShadow = true;
+        dockGrp.add(dockWoodMesh, new THREE.Mesh(dockAwningGeo, dockAwningMat));
+        boatsGroup.add(dockGrp);
+        this.disposables.push(dockWoodGeo, dockAwningGeo, dockWoodMat, dockAwningMat);
+      }
+
       this.canalBoatsGroup = boatsGroup;
       this.root.add(boatsGroup);
-      this.registerFineDetail(boatsGroup, 580, 1840, 900);
+      this.registerFineDetail(boatsGroup, 680, 1750, 950);
       this.disposables.push(
-        kayakHullGeo,
-        kayakTopGeo,
-        pedalHullGeo,
-        pedalTopGeo,
-        boatHullMat,
-        boatAccentMat,
-        kayakHullInst,
-        kayakTopInst,
-        pedalHullInst,
-        pedalTopInst,
+        kayakHullGeo, kayakTopGeo, pedalHullGeo, pedalTopGeo,
+        swanHullGeo, swanAccentGeo, supHullGeo, supTopGeo, elecHullGeo, elecTopGeo,
+        boatHullMat, boatAccentMat, swanBeakMat,
       );
+
+      // 5B. Lively Opposite (South) Bank Pointe-Saint-Charles / Rue Saint-Patrick Waterfront:
+      //     6 industrial-heritage red-brick canal lofts (w/ solid colliders!) + south promenade, benches & trees
+      {
+        const southGroup = new THREE.Group();
+        const loftBrickParts: THREE.BufferGeometry[] = [];
+        const loftTrimParts: THREE.BufferGeometry[] = [];
+        const loftWinParts: THREE.BufferGeometry[] = [];
+        const trunkParts: THREE.BufferGeometry[] = [];
+        const canopyParts: THREE.BufferGeometry[] = [];
+
+        const loftSpecs = [
+          { arcS: 800, offset: 48, w: 34, h: 16, d: 18 },
+          { arcS: 895, offset: 52, w: 42, h: 20, d: 20 },
+          { arcS: 995, offset: 50, w: 36, h: 15, d: 18 },
+          { arcS: 1095, offset: 52, w: 46, h: 22, d: 20 },
+          { arcS: 1200, offset: 50, w: 38, h: 17, d: 18 },
+          { arcS: 1300, offset: 54, w: 44, h: 19, d: 20 },
+        ];
+
+        for (const l of loftSpecs) {
+          const st = sampleAtArc(l.arcS);
+          const lx = st.x + st.nx * (st.hw + l.offset);
+          const lz = st.z + st.nz * (st.hw + l.offset);
+          const ly = this.terrain.getHeight(lx, lz);
+          const yaw = -Math.atan2(st.tz, st.tx);
+          const rotM = new THREE.Matrix4().makeRotationY(yaw);
+          const trM = new THREE.Matrix4().makeTranslation(lx, ly, lz);
+          const m = trM.multiply(rotM);
+
+          // Grounded brick loft massing (-3.5 m skirt)
+          const body = new THREE.BoxGeometry(l.w, l.h + 3.5, l.d);
+          body.translate(0, (l.h - 3.5) * 0.5, 0);
+          body.applyMatrix4(m);
+          loftBrickParts.push(body);
+
+          // Heritage cornice + industrial rooftop penthouse
+          const cornice = new THREE.BoxGeometry(l.w + 0.8, 0.9, l.d + 0.8);
+          cornice.translate(0, l.h + 0.35, 0);
+          cornice.applyMatrix4(m);
+          const pent = new THREE.BoxGeometry(l.w * 0.32, 3.4, l.d * 0.42);
+          pent.translate(0, l.h + 2.2, 0);
+          pent.applyMatrix4(m);
+          loftTrimParts.push(cornice, pent);
+
+          // Warm evening industrial loft window bays facing the canal
+          const floors = Math.max(3, Math.floor(l.h / 4.2));
+          for (let fl = 0; fl < floors; fl++) {
+            const wy = 2.6 + fl * 3.8;
+            const winStrip = new THREE.BoxGeometry(l.w - 3.0, 2.0, l.d + 0.24);
+            winStrip.translate(0, wy, 0);
+            winStrip.applyMatrix4(m);
+            loftWinParts.push(winStrip);
+          }
+
+          // Register solid collider so riders crossing the bridge never clip into south-bank lofts!
+          const hw = l.w * 0.5;
+          const hd = l.d * 0.5;
+          const cY = Math.cos(yaw);
+          const sY = Math.sin(yaw);
+          const corners: Array<[number, number]> = [
+            [-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd],
+          ].map(([cx, cz]) => [lx + cx * cY + cz * sY, lz - cx * sY + cz * cY]);
+          const flat = corners.flat();
+          this.colliders.push({
+            minX: Math.min(...corners.map((p) => p[0])),
+            maxX: Math.max(...corners.map((p) => p[0])),
+            minZ: Math.min(...corners.map((p) => p[1])),
+            maxZ: Math.max(...corners.map((p) => p[1])),
+            flat,
+          });
+        }
+
+        // South-bank park trees & cedar benches lining the promenade opposite the spawn
+        for (let arc = 760; arc <= 1360; arc += 34) {
+          const st = sampleAtArc(arc);
+          const tx = st.x + st.nx * (st.hw + 14.5 + ((arc * 7) % 9));
+          const tz = st.z + st.nz * (st.hw + 14.5 + ((arc * 7) % 9));
+          const ty = this.terrain.getHeight(tx, tz);
+          const tr = new THREE.CylinderGeometry(0.24, 0.36, 4.4, 6);
+          tr.translate(tx, ty + 2.0, tz);
+          trunkParts.push(tr);
+          const can = new THREE.DodecahedronGeometry(3.4 + (arc % 3) * 0.5, 1);
+          can.scale(1.0, 0.82, 1.0);
+          can.translate(tx, ty + 5.6, tz);
+          canopyParts.push(can);
+
+          // Park bench facing the canal water
+          const bx = st.x + st.nx * (st.hw + 6.2);
+          const bz = st.z + st.nz * (st.hw + 6.2);
+          const by = this.terrain.getHeight(bx, bz);
+          const bench = new THREE.BoxGeometry(2.2, 0.48, 0.65);
+          bench.rotateY(-Math.atan2(st.tz, st.tx));
+          bench.translate(bx, by + 0.35, bz);
+          loftTrimParts.push(bench);
+        }
+
+        const loftBrickMat = new THREE.MeshStandardMaterial({ color: 0x8f4534, roughness: 0.86, metalness: 0.04 });
+        const loftTrimMat = new THREE.MeshStandardMaterial({ color: 0x565c64, roughness: 0.78, metalness: 0.14 });
+        const loftWinMat = new THREE.MeshStandardMaterial({
+          color: 0x263241,
+          emissive: 0xffc878,
+          emissiveIntensity: 0.18,
+          roughness: 0.18,
+          metalness: 0.35,
+        });
+        this.twilightGlowMats.push({ mat: loftWinMat, base: 0.08, boost: 1.45 });
+        const barkMat = new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.92 });
+        const foliageMat = new THREE.MeshStandardMaterial({ color: 0x4d7c3f, roughness: 0.82 });
+
+        const lbGeo = mergeGeometries(loftBrickParts);
+        const ltGeo = mergeGeometries(loftTrimParts);
+        const lwGeo = mergeGeometries(loftWinParts);
+        const trGeo = mergeGeometries(trunkParts);
+        const cnGeo = mergeGeometries(canopyParts);
+
+        const lbMesh = new THREE.Mesh(lbGeo, loftBrickMat);
+        lbMesh.castShadow = true;
+        lbMesh.receiveShadow = true;
+        southGroup.add(
+          lbMesh,
+          new THREE.Mesh(ltGeo, loftTrimMat),
+          new THREE.Mesh(lwGeo, loftWinMat),
+          new THREE.Mesh(trGeo, barkMat),
+          new THREE.Mesh(cnGeo, foliageMat),
+        );
+        this.root.add(southGroup);
+        this.registerFineDetail(southGroup, 680, 1750, 1150);
+        this.disposables.push(
+          lbGeo, ltGeo, lwGeo, trGeo, cnGeo,
+          loftBrickMat, loftTrimMat, loftWinMat, barkMat, foliageMat,
+        );
+      }
+
+      // 5C. 12 Animated Joggers/Runners & 8 Animated Dog Walkers (with sculpted trotting dogs + leashes)
+      //     along BOTH North & South Lachine Canal paths (4 lean InstancedMesh draw calls, culled > 950 m!)
+      {
+        const totalMovers = 20; // 12 joggers + 8 dog walkers
+        const dogCount = 8;
+
+        // Articulated person torso + head (legs instanced separately for brisk running / walking stride!)
+        const pParts: THREE.BufferGeometry[] = [];
+        const torso = new THREE.CapsuleGeometry(0.21, 0.50, 4, 7);
+        torso.translate(0, 1.05, 0);
+        const head = new THREE.SphereGeometry(0.16, 7, 6);
+        head.translate(0, 1.56, 0);
+        const armL = new THREE.CapsuleGeometry(0.065, 0.36, 3, 5);
+        armL.rotateX(0.45);
+        armL.translate(-0.28, 1.02, 0.08);
+        const armR = new THREE.CapsuleGeometry(0.065, 0.36, 3, 5);
+        armR.rotateX(-0.45);
+        armR.translate(0.28, 1.02, -0.08);
+        pParts.push(torso, head, armL, armR);
+        const personBodyGeo = mergeGeometries(pParts);
+        const personLegGeo = new THREE.BoxGeometry(0.13, 0.68, 0.15);
+
+        // Sculpted trotting dog silhouette (torso + head + ears + tail + 4 legs)
+        const dParts: THREE.BufferGeometry[] = [];
+        const dBody = new THREE.CapsuleGeometry(0.16, 0.42, 4, 6);
+        dBody.rotateX(Math.PI / 2);
+        dBody.translate(0, 0.42, 0);
+        const dHead = new THREE.SphereGeometry(0.14, 6, 6);
+        dHead.translate(0, 0.56, 0.34);
+        const dSnout = new THREE.BoxGeometry(0.12, 0.10, 0.16);
+        dSnout.translate(0, 0.52, 0.48);
+        const dTail = new THREE.CylinderGeometry(0.03, 0.04, 0.30, 5);
+        dTail.rotateX(-0.55);
+        dTail.translate(0, 0.54, -0.34);
+        for (const dx of [-0.09, 0.09]) {
+          for (const dz of [-0.18, 0.18]) {
+            const dLeg = new THREE.CylinderGeometry(0.035, 0.03, 0.34, 5);
+            dLeg.translate(dx, 0.17, dz);
+            dParts.push(dLeg);
+          }
+        }
+        dParts.push(dBody, dHead, dSnout, dTail);
+        const dogGeo = mergeGeometries(dParts);
+        const leashGeo = new THREE.CylinderGeometry(0.012, 0.012, 1.25, 4);
+        leashGeo.rotateX(Math.PI / 2);
+
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
+        const legMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.82 });
+        const dogMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+        const leashMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.65 });
+
+        const bodyInst = new THREE.InstancedMesh(personBodyGeo, bodyMat, totalMovers);
+        bodyInst.castShadow = true;
+        const legInst = new THREE.InstancedMesh(personLegGeo, legMat, totalMovers * 2);
+        const dogInst = new THREE.InstancedMesh(dogGeo, dogMat, dogCount);
+        dogInst.castShadow = true;
+        const leashInst = new THREE.InstancedMesh(leashGeo, leashMat, dogCount);
+
+        const runnerColors = [
+          0xef4444, 0x0ea5e9, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899,
+          0x14b8a6, 0xf97316, 0x3b82f6, 0x84cc16, 0xe11d48, 0x6366f1,
+        ];
+        const dogColors = [0xd4a359, 0x8b5a2b, 0x2c2a29, 0xe5d3b3, 0xa0522d, 0x6b7280, 0xc98a4b, 0x3f2e21];
+
+        let dIdx = 0;
+        for (let i = 0; i < totalMovers; i++) {
+          const isJogger = i < 12;
+          const bankSign = i % 2 === 0 ? -1 : 1; // Half on Griffintown north path, half on south bank path!
+          const arcS = 780 + (i / totalMovers) * 580;
+          const lateralOffset = bankSign * (25.0 + (i % 3) * 2.2);
+          const dir: 1 | -1 = i % 3 === 0 ? -1 : 1;
+
+          bodyInst.setColorAt(i, tmpCol.setHex(runnerColors[i % runnerColors.length]));
+          let dogIndex: number | undefined;
+          if (!isJogger) {
+            dogIndex = dIdx;
+            dogInst.setColorAt(dIdx, tmpCol.setHex(dogColors[dIdx % dogColors.length]));
+            dIdx++;
+          }
+          this.canalMovers.push({
+            bodyIndex: i,
+            legBaseIndex: i * 2,
+            dogIndex,
+            arcS,
+            arcMin: 720,
+            arcMax: Math.min(totalArc - 35, 1395),
+            lateralOffset,
+            speedMs: isJogger ? 2.9 + (i % 3) * 0.35 : 1.15 + (i % 2) * 0.2,
+            dir,
+            isJogger,
+            phase: i * 1.17,
+          });
+        }
+
+        if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+        if (dogInst.instanceColor) dogInst.instanceColor.needsUpdate = true;
+        this.canalPeopleBodyInst = bodyInst;
+        this.canalPeopleLegInst = legInst;
+        this.canalDogInst = dogInst;
+        this.canalLeashInst = leashInst;
+
+        const lifeGroup = new THREE.Group();
+        lifeGroup.add(bodyInst, legInst, dogInst, leashInst);
+        this.canalLifeGroup = lifeGroup;
+        this.root.add(lifeGroup);
+        this.registerFineDetail(lifeGroup, 680, 1750, 950);
+        this.disposables.push(
+          personBodyGeo, personLegGeo, dogGeo, leashGeo,
+          bodyMat, legMat, dogMat, leashMat,
+        );
+      }
     }
 
     // 6. Atwater Market Art-Deco Clock Tower (Marché Atwater) relocated to verified open plaza (-655.0, 2660.0)
@@ -8483,11 +8920,58 @@ export class MontrealLandmarks {
       .lerp(MontrealLandmarks.CANAL_WATER_EMISSIVE_NIGHT, twilightFactor);
     this.canalWaterMat.emissiveIntensity = 0.34 + twilightFactor * 0.24 + Math.sin(this.elapsed * 1.3) * 0.03;
 
-    // Gentle wave bobbing for the 10 moored kayaks & pedal boats on the Lachine Canal (skip when culled >900 m)
+    // Helper: interpolate Lachine Canal station by continuous arc length
+    const sampleCanalArc = (arcS: number): LachineCanalStation | null => {
+      const sts = this.canalStationsCache;
+      if (sts.length < 2) return null;
+      const total = sts[sts.length - 1].dist;
+      const clamped = Math.max(0, Math.min(total, arcS));
+      for (let i = 0; i < sts.length - 1; i++) {
+        const a = sts[i];
+        const b = sts[i + 1];
+        if (clamped <= b.dist || i === sts.length - 2) {
+          const span = Math.max(0.001, b.dist - a.dist);
+          const t = Math.max(0, Math.min(1, (clamped - a.dist) / span));
+          return {
+            x: a.x + (b.x - a.x) * t,
+            z: a.z + (b.z - a.z) * t,
+            hw: a.hw + (b.hw - a.hw) * t,
+            y: a.y + (b.y - a.y) * t,
+            copingY: a.copingY + (b.copingY - a.copingY) * t,
+            tx: a.tx + (b.tx - a.tx) * t,
+            tz: a.tz + (b.tz - a.tz) * t,
+            nx: a.nx + (b.nx - a.nx) * t,
+            nz: a.nz + (b.nz - a.nz) * t,
+            dist: clamped,
+          };
+        }
+      }
+      return sts[0];
+    };
+
+    // Animated cruising kayaks, pédalos, swan boats, SUPs & electric boats on the Lachine Canal (skip when culled >950 m)
     if (this.canalBoats.length > 0 && (!this.canalBoatsGroup || this.canalBoatsGroup.visible)) {
       for (let i = 0; i < this.canalBoats.length; i++) {
         const b = this.canalBoats[i];
-        const wave = Math.sin(this.elapsed * 1.4 + b.phase);
+        if (b.speedMs && b.speedMs > 0 && b.arcS !== undefined && b.arcMin !== undefined && b.arcMax !== undefined && b.dir) {
+          b.arcS += b.speedMs * b.dir * dt;
+          if (b.arcS >= b.arcMax) {
+            b.arcS = b.arcMax;
+            b.dir = -1;
+          } else if (b.arcS <= b.arcMin) {
+            b.arcS = b.arcMin;
+            b.dir = 1;
+          }
+          const st = sampleCanalArc(b.arcS);
+          if (st) {
+            const lat = b.lateralOffset ?? 0;
+            b.x = st.x + st.nx * lat;
+            b.z = st.z + st.nz * lat;
+            b.baseY = st.y + 0.06;
+            b.yaw = -Math.atan2(st.tz * b.dir, st.tx * b.dir);
+          }
+        }
+        const wave = Math.sin(this.elapsed * 1.45 + b.phase);
         const roll = Math.sin(this.elapsed * 1.15 + b.phase * 1.7) * 0.045;
         const pitch = Math.cos(this.elapsed * 0.95 + b.phase * 1.3) * 0.025;
         this.boatDummy.position.set(b.x, b.baseY + wave * b.bobAmp, b.z);
@@ -8499,6 +8983,79 @@ export class MontrealLandmarks {
       for (let i = 0; i < this.boatInstMeshes.length; i++) {
         this.boatInstMeshes[i].instanceMatrix.needsUpdate = true;
       }
+    }
+
+    // Animated joggers/runners & dog walkers along BOTH North & South Lachine Canal paths
+    if (
+      this.canalMovers.length > 0 &&
+      this.canalPeopleBodyInst &&
+      this.canalPeopleLegInst &&
+      (!this.canalLifeGroup || this.canalLifeGroup.visible)
+    ) {
+      for (let i = 0; i < this.canalMovers.length; i++) {
+        const m = this.canalMovers[i];
+        m.arcS += m.speedMs * m.dir * dt;
+        if (m.arcS >= m.arcMax) {
+          m.arcS = m.arcMax;
+          m.dir = -1;
+        } else if (m.arcS <= m.arcMin) {
+          m.arcS = m.arcMin;
+          m.dir = 1;
+        }
+        const st = sampleCanalArc(m.arcS);
+        if (!st) continue;
+        const px = st.x + st.nx * m.lateralOffset;
+        const pz = st.z + st.nz * m.lateralOffset;
+        const py = this.terrain.getHeight(px, pz);
+        const fx = st.tx * m.dir;
+        const fz = st.tz * m.dir;
+        const yaw = Math.atan2(fx, fz);
+        const strideFreq = m.isJogger ? 9.5 : 4.8;
+        const strideAmp = m.isJogger ? 0.62 : 0.34;
+        const bounce = m.isJogger ? Math.abs(Math.sin(this.elapsed * strideFreq + m.phase)) * 0.09 : 0.02;
+
+        this.boatDummy.position.set(px, py + bounce, pz);
+        this.boatDummy.rotation.set(m.isJogger ? 0.10 : 0, yaw, 0);
+        this.boatDummy.scale.set(1, 1, 1);
+        this.boatDummy.updateMatrix();
+        this.canalPeopleBodyInst.setMatrixAt(m.bodyIndex, this.boatDummy.matrix);
+
+        const stride = Math.sin(this.elapsed * strideFreq + m.phase) * strideAmp;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+        this.boatDummy.position.set(px - 0.11 * cosY, py + 0.36 + bounce * 0.5, pz + 0.11 * sinY);
+        this.boatDummy.rotation.set(stride, yaw, 0, 'YXZ');
+        this.boatDummy.updateMatrix();
+        this.canalPeopleLegInst.setMatrixAt(m.legBaseIndex, this.boatDummy.matrix);
+
+        this.boatDummy.position.set(px + 0.11 * cosY, py + 0.36 + bounce * 0.5, pz - 0.11 * sinY);
+        this.boatDummy.rotation.set(-stride, yaw, 0, 'YXZ');
+        this.boatDummy.updateMatrix();
+        this.canalPeopleLegInst.setMatrixAt(m.legBaseIndex + 1, this.boatDummy.matrix);
+
+        if (m.dogIndex !== undefined && this.canalDogInst && this.canalLeashInst) {
+          const dx = px + fx * 1.15 + st.nx * 0.55;
+          const dz = pz + fz * 1.15 + st.nz * 0.55;
+          const dy = this.terrain.getHeight(dx, dz);
+          const trot = Math.abs(Math.sin(this.elapsed * 8.4 + m.phase)) * 0.06;
+          this.boatDummy.position.set(dx, dy + trot, dz);
+          this.boatDummy.rotation.set(0, yaw, 0);
+          this.boatDummy.updateMatrix();
+          this.canalDogInst.setMatrixAt(m.dogIndex, this.boatDummy.matrix);
+
+          const lx = (px + dx) * 0.5;
+          const lz = (pz + dz) * 0.5;
+          const ly = (py + 0.92 + dy + 0.52) * 0.5;
+          this.boatDummy.position.set(lx, ly, lz);
+          this.boatDummy.rotation.set(0.32, Math.atan2(dx - px, dz - pz), 0, 'YXZ');
+          this.boatDummy.updateMatrix();
+          this.canalLeashInst.setMatrixAt(m.dogIndex, this.boatDummy.matrix);
+        }
+      }
+      this.canalPeopleBodyInst.instanceMatrix.needsUpdate = true;
+      this.canalPeopleLegInst.instanceMatrix.needsUpdate = true;
+      if (this.canalDogInst) this.canalDogInst.instanceMatrix.needsUpdate = true;
+      if (this.canalLeashInst) this.canalLeashInst.instanceMatrix.needsUpdate = true;
     }
 
     // Warm lanterns, bistro strings, street festoons, leaded Gothic stained glass, clocks & Palais rainbow HDR glow
