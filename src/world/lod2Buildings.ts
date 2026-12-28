@@ -81,7 +81,7 @@ const HERO_EXCL_AABB: ReadonlyArray<readonly [number, number, number, number]> =
   [161, -391, 397, -154],    // Complexe Desjardins full block (all 3 towers + mall podium)
   [-892, 816, -810, 892],    // Concordia Hall Building
   [1430, -520, 1620, -290],  // La Grande Roue + Bassin Bonsecours + Voiles en Voiles
-  [1245, -60, 1340, 110],    // Montreal Science Centre & IMAX pier
+  [1228, -60, 1340, 110],    // Montreal Science Centre & IMAX pier (incl. west severed stub at x=1231..1244)
   [1630, -835, 1770, -640],  // Tour de l'Horloge & Plage de l'Horloge
   [1835, 455, 1995, 695],    // Habitat 67
 ];
@@ -358,8 +358,11 @@ export class Lod2BuildingManager {
 
     const extCreate = this.facadeProvider?.createLod2FacadeMaterial;
     if (typeof extCreate === 'function') {
+      // CityGML LOD2 shells contain occasional inverted face windings and open party walls
+      // (especially around Old Montreal / Old Port); DoubleSide + gl_FrontFacing normal flip
+      // renders every wall & roof solidly without z-fighting on closed boxes.
       const mat = extCreate({
-        side: THREE.FrontSide,
+        side: THREE.DoubleSide,
         surface,
         useEncodedBuildingUv: surface === 'wall',
       });
@@ -388,11 +391,11 @@ export class Lod2BuildingManager {
       roughness: isRoofOnly ? 0.84 : 0.74,
       metalness: isRoofOnly ? 0.08 : 0.12,
       envMapIntensity: isRoofOnly ? 0.68 : 1.05,
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide,
       emissive: new THREE.Color(0x000000),
     });
 
-    mat.customProgramCacheKey = () => `mtl-lod2-arch-pbr-v3-${surface}`;
+    mat.customProgramCacheKey = () => `mtl-lod2-arch-pbr-v4-${surface}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uLod2Glow = this.archUniforms.uLod2Glow;
       shader.uniforms.uLod2Snow = this.archUniforms.uLod2Snow;
@@ -453,6 +456,7 @@ float l2GlassMask = 0.0;
 float l2IsRoof = 0.0;
 {
   vec3 nrm = normalize(vL2Norm);
+  if (!gl_FrontFacing) nrm = -nrm;
   float upAmt = clamp(nrm.y, 0.0, 1.0);
   #ifdef LOD2_SURFACE_ROOF
     l2IsRoof = 1.0;
@@ -462,7 +466,7 @@ float l2IsRoof = 0.0;
     l2IsRoof = step(0.55, upAmt);
   #endif
 
-  float bSeed = vL2Meta.x;
+  float bSeed = floor(vL2Meta.x * 65535.0 + 0.5) / 65535.0;
   float hEnc = vL2Meta.y * 64.0;
   // Detect tall skyscrapers (>64m) where uv.y clamps at 1.0 on upper vertices:
   // if d(hEnc)/d(worldY) < 0.85 or hEnc > 60.0, use exact worldY so floors never stretch!
@@ -623,9 +627,10 @@ metalnessFactor = mix(metalnessFactor, 0.32, l2GlassMask);`,
           `#include <emissivemap_fragment>
 if (l2GlassMask > 0.25 && uLod2Glow > 0.01) {
   vec3 nrmE = normalize(vL2Norm);
+  if (!gl_FrontFacing) nrmE = -nrmE;
   bool xMajorE = abs(nrmE.x) > abs(nrmE.z);
   float uCoordE = xMajorE ? vL2World.z : vL2World.x;
-  float bSeedE = vL2Meta.x;
+  float bSeedE = floor(vL2Meta.x * 65535.0 + 0.5) / 65535.0;
   float hAboveE = vL2Meta.y > 0.94 ? max(4.2, vL2World.y) : (vL2Meta.y * 64.0);
   float isGlassE = step(0.72, bSeedE);
   float bayWE = mix(2.75, 3.45, fract(bSeedE * 5.3));
