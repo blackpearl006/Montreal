@@ -32,6 +32,9 @@ export const LOOK_DECELERATION_RATE = 0.994;
 /** Grace window (ms) after releasing look drag before handlebars/chase auto-recenters. */
 export const RECENTER_GRACE_MS = 600;
 
+/** Minimum panoramic camera far clip plane (meters) so the full Montreal skyline & South Shore horizon never clips. */
+export const PANORAMIC_CAMERA_FAR = 16000;
+
 /** Canonical order for cycling camera modes (`V` key / View switcher). */
 export const CAMERA_MODE_ORDER: readonly BikeViewMode[] = [
   'handlebars',
@@ -378,6 +381,9 @@ export class CameraRig {
     this.motionPolicy = { ...basePolicy, ...opts.motionPolicy };
     this.curFov = computeBaseFov(camera.aspect || 16 / 9);
     this.camera.fov = this.curFov;
+    if (this.camera.far < PANORAMIC_CAMERA_FAR) {
+      this.camera.far = PANORAMIC_CAMERA_FAR;
+    }
     this.camera.updateProjectionMatrix();
 
     // Optional browser-only CameraControls enhancement for smooth Orbit damping & swoops
@@ -415,8 +421,7 @@ export class CameraRig {
   }
 
   getChunkRadius(isMobile = false): 1 | 2 {
-    if (!isMobile && this.lastAltitudeM > 45) return 2;
-    return 1;
+    return isMobile ? 1 : 2;
   }
 
   getShadowHalfExtent(isMobile = false): number {
@@ -585,6 +590,9 @@ export class CameraRig {
     const targetFov = this.computeTargetFov(aspect, speedMs);
     this.camera.aspect = aspect;
     this.camera.fov = targetFov;
+    if (this.camera.far < PANORAMIC_CAMERA_FAR) {
+      this.camera.far = PANORAMIC_CAMERA_FAR;
+    }
     this.curFov = targetFov;
     this.camera.updateProjectionMatrix();
     return targetFov;
@@ -1176,6 +1184,10 @@ export class CameraRig {
     }
     if (Math.abs(this.camera.fov - this.curFov) > 1e-3) {
       this.camera.fov = this.curFov;
+      projDirty = true;
+    }
+    if (this.camera.far < PANORAMIC_CAMERA_FAR) {
+      this.camera.far = PANORAMIC_CAMERA_FAR;
       projDirty = true;
     }
     if (projDirty) {
