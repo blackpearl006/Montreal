@@ -913,6 +913,8 @@ function createClockFaceTexture(artDeco: boolean): THREE.CanvasTexture {
 
 /**
  * Render a crisp 512px leaded neo-Gothic stained-glass rose window CanvasTexture.
+ * Authentic exterior daylight appearance: deep cathedral cobalt, garnet & aged amber leaded
+ * quarries behind dark dressed-stone Gothic tracery (subtly specular by day, warm backlit at dusk).
  */
 function createRoseWindowTexture(): THREE.CanvasTexture {
   const size = 512;
@@ -923,83 +925,178 @@ function createRoseWindowTexture(): THREE.CanvasTexture {
   const c = size / 2;
 
   ctx.clearRect(0, 0, size, size);
-  const bg = ctx.createRadialGradient(c, c, 12, c, c, c - 14);
-  bg.addColorStop(0, '#fff0b2');
-  bg.addColorStop(0.26, '#e67824');
-  bg.addColorStop(0.58, '#b81d3b');
-  bg.addColorStop(0.84, '#1e46b8');
-  bg.addColorStop(1, '#152357');
+  const bg = ctx.createRadialGradient(c, c, 10, c, c, c - 12);
+  bg.addColorStop(0, '#c89b4b');
+  bg.addColorStop(0.22, '#6b2832');
+  bg.addColorStop(0.55, '#1d3268');
+  bg.addColorStop(0.84, '#132046');
+  bg.addColorStop(1, '#0d1428');
   ctx.fillStyle = bg;
   ctx.beginPath();
-  ctx.arc(c, c, c - 14, 0, Math.PI * 2);
+  ctx.arc(c, c, c - 12, 0, Math.PI * 2);
   ctx.fill();
 
-  // 12 outer stained-glass Gothic lancet petals + 12 inner jewel medallions
-  const palette = ['#b81e3b', '#1e4ec4', '#e8a220', '#2b6de0', '#d42c49', '#1e8569', '#f2bf40', '#6d35b0'];
+  // 12 outer Gothic lancet petals in restrained historic stained-glass tones
+  const palette = ['#213b78', '#6f2233', '#1c446b', '#875b24', '#263a72', '#5b2138', '#1d4d59', '#6e4526'];
   for (let i = 0; i < 12; i++) {
     const a0 = (i / 12) * Math.PI * 2;
-    const a1 = ((i + 0.86) / 12) * Math.PI * 2;
+    const a1 = ((i + 0.88) / 12) * Math.PI * 2;
     ctx.fillStyle = palette[i % palette.length];
     ctx.beginPath();
     ctx.moveTo(c, c);
-    ctx.arc(c, c, c - 26, a0, a1);
+    ctx.arc(c, c, c - 24, a0, a1);
     ctx.closePath();
     ctx.fill();
 
-    // Jewel outer trefoil oculus in each petal
+    // Outer Gothic quatrefoil oculus medallion in each petal
     const am = (a0 + a1) * 0.5;
     const ox = c + Math.cos(am) * (c * 0.72);
     const oy = c + Math.sin(am) * (c * 0.72);
-    ctx.fillStyle = palette[(i + 2) % palette.length];
+    ctx.fillStyle = i % 2 === 0 ? '#8c2d3e' : '#254a96';
     ctx.beginPath();
-    ctx.arc(ox, oy, 22, 0, Math.PI * 2);
+    ctx.arc(ox, oy, 20, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#161a22';
-    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#181c22';
+    ctx.lineWidth = 7;
     ctx.stroke();
 
-    // Inner amber/ruby rosette pearl
+    // Inner muted amber/sapphire trefoil pearl
     const ix = c + Math.cos(am) * (c * 0.42);
     const iy = c + Math.sin(am) * (c * 0.42);
-    ctx.fillStyle = i % 2 === 0 ? '#ffc746' : '#df2e4c';
+    ctx.fillStyle = i % 2 === 0 ? '#b68336' : '#32528f';
     ctx.beginPath();
-    ctx.arc(ix, iy, 14, 0, Math.PI * 2);
+    ctx.arc(ix, iy, 13, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#161a22';
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#181c22';
+    ctx.lineWidth = 5;
     ctx.stroke();
   }
 
-  // Dark Gothic stone tracery spokes, lead cames & concentric molded rings
-  ctx.strokeStyle = '#191d25';
+  // Dark weathered limestone tracery spokes, cusped arches & concentric molded rings
+  ctx.strokeStyle = '#1f232a';
+  ctx.lineWidth = 18;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 14, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#2b2f37';
+  ctx.lineWidth = 11;
+  for (const r of [c * 0.84, c * 0.56, c * 0.27]) {
+    ctx.beginPath();
+    ctx.arc(c, c, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 8;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(c, c);
+    ctx.lineTo(c + Math.cos(a) * (c - 14), c + Math.sin(a) * (c - 14));
+    ctx.stroke();
+  }
+  // Fine secondary radial lead cames
+  ctx.strokeStyle = '#14171d';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 24; i++) {
+    const a = ((i + 0.5) / 24) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * (c * 0.27), c + Math.sin(a) * (c * 0.27));
+    ctx.lineTo(c + Math.cos(a) * (c - 14), c + Math.sin(a) * (c - 14));
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Render the gilded Neo-Gothic tower clock dial of Notre-Dame Basilica de Montréal
+ * (deep midnight-slate face, gleaming gilded Roman numerals XII..XI, ornate gold chapter
+ * rings and trefoil hands).
+ */
+function createNotreDameClockTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  const bg = ctx.createRadialGradient(c, c, 18, c, c, c - 12);
+  bg.addColorStop(0, '#1e283b');
+  bg.addColorStop(0.75, '#131a28');
+  bg.addColorStop(1, '#0c101a');
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 10, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Ornate gilded outer bezel & twin concentric gold chapter rings
+  ctx.strokeStyle = '#e5b84b';
   ctx.lineWidth = 14;
   ctx.beginPath();
   ctx.arc(c, c, c - 16, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.lineWidth = 9;
-  for (const r of [c * 0.84, c * 0.58, c * 0.28]) {
-    ctx.beginPath();
-    ctx.arc(c, c, r, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.lineWidth = 7;
+  ctx.strokeStyle = '#d4a33b';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 38, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(c, c, c - 112, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Subtle gilded inner quatrefoil rosette center
+  ctx.strokeStyle = 'rgba(229, 184, 75, 0.42)';
+  ctx.lineWidth = 3;
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
     ctx.beginPath();
-    ctx.moveTo(c, c);
-    ctx.lineTo(c + Math.cos(a) * (c - 16), c + Math.sin(a) * (c - 16));
+    ctx.moveTo(c + Math.cos(a) * 28, c + Math.sin(a) * 28);
+    ctx.lineTo(c + Math.cos(a) * (c - 114), c + Math.sin(a) * (c - 114));
     ctx.stroke();
   }
-  // Fine secondary radial lead cames
-  ctx.lineWidth = 3;
-  for (let i = 0; i < 24; i++) {
-    const a = ((i + 0.5) / 24) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(c + Math.cos(a) * (c * 0.28), c + Math.sin(a) * (c * 0.28));
-    ctx.lineTo(c + Math.cos(a) * (c - 16), c + Math.sin(a) * (c - 16));
-    ctx.stroke();
+
+  // Gilded Roman numerals around the chapter ring
+  const numerals = ['XII', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI'];
+  ctx.fillStyle = '#f2ca5c';
+  ctx.font = '700 40px Georgia, "Times New Roman", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+    const r = c - 75;
+    ctx.save();
+    ctx.translate(c + Math.cos(a) * r, c + Math.sin(a) * r);
+    ctx.rotate(a + Math.PI / 2);
+    ctx.fillText(numerals[i], 0, 0);
+    ctx.restore();
   }
+
+  // Ornate gilded clock hands (10:10 readable heritage silhouette)
+  ctx.strokeStyle = '#f6d269';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.moveTo(c, c);
+  ctx.lineTo(c - 86, c - 50);
+  ctx.stroke();
+
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.moveTo(c, c);
+  ctx.lineTo(c + 122, c - 74);
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8da7e';
+  ctx.beginPath();
+  ctx.arc(c, c, 16, 0, Math.PI * 2);
+  ctx.fill();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1142,8 +1239,6 @@ export class MontrealLandmarks {
   private readonly notreDamePortalMat: THREE.MeshStandardMaterial;
   private readonly clockGlowMat: THREE.MeshStandardMaterial;
   private readonly palaisGlassMat: THREE.MeshStandardMaterial;
-  private readonly festivalAccentMatA: THREE.MeshStandardMaterial;
-  private readonly festivalAccentMatB: THREE.MeshStandardMaterial;
   private readonly marqueeMats: THREE.MeshBasicMaterial[] = [];
   private readonly twilightGlowMats: Array<{
     mat: THREE.MeshStandardMaterial;
@@ -1178,7 +1273,6 @@ export class MontrealLandmarks {
   private static readonly CANAL_WATER_NIGHT = new THREE.Color(0x0d3049);
   private static readonly CANAL_WATER_EMISSIVE_DAY = new THREE.Color(0x0d5478);
   private static readonly CANAL_WATER_EMISSIVE_NIGHT = new THREE.Color(0x104062);
-  private static readonly TMP_COLOR = new THREE.Color();
 
   constructor(terrain: TerrainSampler) {
     this.terrain = terrain;
@@ -1285,11 +1379,11 @@ export class MontrealLandmarks {
     // Warm recessed sanctuary tympanum / transom leaded glow above Notre-Dame's dark-oak doors
     this.notreDamePortalMat = new THREE.MeshStandardMaterial({
       ...(lancetTex ? { map: lancetTex, emissiveMap: lancetTex } : {}),
-      color: lancetTex ? 0xd2c8b6 : 0x5c4a32,
+      color: lancetTex ? 0x8e8c88 : 0x453b2c,
       emissive: 0xffc66e,
-      emissiveIntensity: 0.14,
-      roughness: 0.26,
-      metalness: 0.12,
+      emissiveIntensity: 0.05,
+      roughness: 0.24,
+      metalness: 0.16,
     });
 
     this.clockGlowMat = new THREE.MeshStandardMaterial({
@@ -1309,20 +1403,6 @@ export class MontrealLandmarks {
       transparent: true,
       opacity: 0.88,
       envMapIntensity: 1.3,
-    });
-
-    this.festivalAccentMatA = new THREE.MeshStandardMaterial({
-      color: 0xff3ea5,
-      emissive: 0xff3ea5,
-      emissiveIntensity: 0.75,
-      roughness: 0.2,
-    });
-
-    this.festivalAccentMatB = new THREE.MeshStandardMaterial({
-      color: 0x24d8ff,
-      emissive: 0x24d8ff,
-      emissiveIntensity: 0.75,
-      roughness: 0.2,
     });
 
     this.potholeGroup.visible = false; // Default Gentle Montreal: zero potholes visible
@@ -5221,9 +5301,47 @@ export class MontrealLandmarks {
     const roseMat = this.stainedGlassMat.clone();
     roseMat.map = roseTex;
     roseMat.emissiveMap = roseTex;
-    roseMat.color.setHex(0xebe6dc);
-    roseMat.emissive.setHex(0xffcf82);
-    this.twilightGlowMats.push({ mat: roseMat, base: 0.26, boost: 1.85 });
+    roseMat.color.setHex(0xd8d4cc);
+    roseMat.emissive.setHex(0xffcb78);
+    roseMat.emissiveIntensity = 0.06;
+    roseMat.roughness = 0.24;
+    roseMat.metalness = 0.18;
+    this.twilightGlowMats.push({ mat: roseMat, base: 0.06, boost: 1.9 });
+
+    const ndClockTex = createNotreDameClockTexture();
+    const ndClockMat = new THREE.MeshStandardMaterial({
+      ...(ndClockTex ? { map: ndClockTex, emissiveMap: ndClockTex } : {}),
+      color: ndClockTex ? 0xf5f2ea : 0x1a2234,
+      emissive: 0xffd57a,
+      emissiveIntensity: 0.12,
+      roughness: 0.34,
+      metalness: 0.28,
+    });
+    this.twilightGlowMats.push({ mat: ndClockMat, base: 0.12, boost: 1.45 });
+
+    // Dedicated warm buff-grey post-restoration Montréal limestone & carved trim for Notre-Dame Basilica
+    const ndLimestoneMat = new THREE.MeshStandardMaterial({
+      color: 0xd3ccc0,
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+    const ndCarvedTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xe4ddd0,
+      roughness: 0.84,
+      metalness: 0.04,
+    });
+    this.stonePbrTargets.push(
+      { mat: ndLimestoneMat, normalScale: 0.5 },
+      { mat: ndCarvedTrimMat, normalScale: 0.38 },
+    );
+    // Authentic dark exterior leaded Gothic stained glass for Notre-Dame lancets (deep by day, jewel-lit at dusk!)
+    const ndLancetMat = this.stainedGlassMat.clone();
+    ndLancetMat.color.setHex(0x8c929e);
+    ndLancetMat.emissive.setHex(0xffcf82);
+    ndLancetMat.emissiveIntensity = 0.04;
+    ndLancetMat.roughness = 0.2;
+    ndLancetMat.metalness = 0.22;
+    this.twilightGlowMats.push({ mat: ndLancetMat, base: 0.04, boost: 1.8 });
 
     const gothicClockTex = createClockFaceTexture(false);
     const gothicClockMat = this.clockGlowMat.clone();
@@ -5234,6 +5352,9 @@ export class MontrealLandmarks {
     this.disposables.push(
       greystoneMat,
       warmLimestoneMat,
+      ndLimestoneMat,
+      ndCarvedTrimMat,
+      ndLancetMat,
       verdigrisCopperMat,
       emeraldCopperMat,
       slateRoofMat,
@@ -5243,6 +5364,8 @@ export class MontrealLandmarks {
       goldMat,
       roseTex,
       roseMat,
+      ...(ndClockTex ? [ndClockTex] : []),
+      ndClockMat,
       gothicClockTex,
       gothicClockMat,
     );
@@ -5285,249 +5408,833 @@ export class MontrealLandmarks {
       return new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 8 });
     };
 
-    // 9a. Notre-Dame Basilica (919.9, 58.8) — twin 69m Gothic towers, sculpted torus Rose Window frame,
-    // recessed carved dark-oak triple doors inside stepped stone archivolts & -3 m sunken foundation skirt
+    // 9a. Notre-Dame Basilica (110 Rue Notre-Dame Ouest, Place d'Armes — 919.9, 58.8)
+    // Photorealistic Neo-Gothic buff-grey Montréal limestone rebuild matching exact Overture footprint
+    // (local X = -24.9..+16.7, Z = -73.3..+36.7, centered at cx = -4.2):
+    // - Twin 69 m towers (Tempérance east / left & Persévérance west / right) w/ 4 octagonal corner
+    //   turret pinnacles, stepped angle buttresses, open crenellated parapets & 3D louvered belfries
+    // - Prominent gilded tower clock on Persévérance (west tower)
+    // - Deeply recessed triple Gothic pointed-arch entry arcade (triple portail) w/ carved dark-oak
+    //   double doors, leaded tympanums, gablets & 3 Gothic canopy statue niches
+    // - Central leaded Rose Window in sculpted concentric stone frame & 3D Gothic tracery
+    // - Full buttressed limestone nave, steep pitched slate roof w/ 6 pairs of dormer vents & copper crest
+    // - Rear Notre-Dame-du-Sacré-Cœur apse chapel w/ verdigris-copper flèche spirelet
+    // - Terrain-conforming dressed-limestone parvis & Place d'Armes square border (strictly off Rue Notre-Dame!)
     {
       const nx = 919.9;
       const nz = 58.8;
       const ny = this.terrain.getHeight(nx, nz);
+      const rotY = -2.03;
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
       const grp = new THREE.Group();
       grp.position.set(nx, ny, nz);
-      // Local +Z faces WNW/NW straight toward Place d'Armes & Rue Notre-Dame Ouest
-      grp.rotation.y = -2.03;
+      // Local +Z faces NW straight toward Rue Notre-Dame Ouest & Place d'Armes
+      grp.rotation.y = rotY;
+
+      const sampleLocalRelY = (lx: number, lz: number): number => {
+        const wx = nx + lx * cosR + lz * sinR;
+        const wz = nz - lx * sinR + lz * cosR;
+        return this.terrain.getHeight(wx, wz) - ny;
+      };
 
       const stoneParts: THREE.BufferGeometry[] = [];
+      const trimParts: THREE.BufferGeometry[] = [];
       const louverParts: THREE.BufferGeometry[] = [];
       const slateParts: THREE.BufferGeometry[] = [];
+      const copperParts: THREE.BufferGeometry[] = [];
+      const lancetParts: THREE.BufferGeometry[] = [];
       const oakDoorParts: THREE.BufferGeometry[] = [];
       const tympanumParts: THREE.BufferGeometry[] = [];
       const goldParts: THREE.BufferGeometry[] = [];
-      const facadeZ = 34.0;
 
-      // -3.2 m sunken greystone foundation plinth skirt grounding the entire basilica & entrance steps on Old Montreal slopes
-      const ndPlinth = new THREE.BoxGeometry(43.6, 4.0, 77.0);
-      ndPlinth.translate(0, -1.2, 2.0); // Spans y = -3.2..+0.8 m
-      stoneParts.push(ndPlinth);
+      const cx = -4.2; // Exact center of Overture footprint [-24.9 .. +16.7]
+      const facadeZ = 36.2; // Strictly ahead of Overture footprint max Z (36.7) while steps (<=44.2) & parvis (<=48.2) stay well clear of Rue Notre-Dame (54.6)!
+      const deckY = 1.25; // Monumental terrace base clear of east slope (+1.0 m) while grounded deep into west slope
 
-      // 3 grand entrance steps spanning the triple Gothic portals
-      for (let s = 0; s < 3; s++) {
-        const step = new THREE.BoxGeometry(22.5 + s * 0.8, 3.6 - s * 0.24, 1.4);
-        step.translate(0, -1.3 - s * 0.12, facadeZ + 5.2 + s * 0.9);
-        stoneParts.push(step);
+      // Helper: pointed Gothic stone hood molding / blind arch recess on any cardinal face
+      const addTowerLancet = (
+        centerX: number,
+        baseY: number,
+        centerZ: number,
+        yaw: number,
+        w: number,
+        h: number,
+        mode: 'louver' | 'stained',
+      ): void => {
+        const halfD = 0.28;
+        // Recessed dark or stained-glass backing slab
+        const back = new THREE.BoxGeometry(w - 0.42, h - 0.45, 0.28);
+        back.translate(0, baseY + (h - 0.45) * 0.5, 0.04);
+        back.rotateY(yaw);
+        back.translate(centerX, 0, centerZ);
+        if (mode === 'stained') {
+          lancetParts.push(back);
+        } else {
+          louverParts.push(back);
+          // 3D horizontal slatted belfry louvers recessed inside the opening
+          const slatCount = Math.max(4, Math.floor((h - 1.4) / 0.85));
+          for (let s = 0; s < slatCount; s++) {
+            const sy = baseY + 0.55 + (s + 0.5) * ((h - 1.6) / slatCount);
+            const slat = new THREE.BoxGeometry(w - 0.48, 0.14, 0.34);
+            slat.rotateX(0.38);
+            slat.translate(0, sy, 0.16);
+            slat.rotateY(yaw);
+            slat.translate(centerX, 0, centerZ);
+            louverParts.push(slat);
+          }
+        }
+
+        // Carved limestone pointed Gothic archivolt surround + central stone mullion + sill
+        const arch = makePointedArchivolt(w, h, 0.34, 0.44);
+        arch.translate(0, baseY, 0.02);
+        arch.rotateY(yaw);
+        arch.translate(centerX, 0, centerZ);
+        trimParts.push(arch);
+
+        const sill = new THREE.BoxGeometry(w + 0.48, 0.32, halfD * 2.2);
+        sill.translate(0, baseY - 0.14, 0.18);
+        sill.rotateY(yaw);
+        sill.translate(centerX, 0, centerZ);
+        trimParts.push(sill);
+
+        if (w >= 2.2) {
+          const mullion = new THREE.BoxGeometry(0.22, h * 0.78, 0.34);
+          mullion.translate(0, baseY + h * 0.39, 0.18);
+          mullion.rotateY(yaw);
+          mullion.translate(centerX, 0, centerZ);
+          trimParts.push(mullion);
+        }
+      };
+
+      // 1. Sunken monumental limestone foundation plinth grounding the entire 111 m Basilica & Chapel on slope
+      const navePlinth = new THREE.BoxGeometry(42.2, 5.2, 92.0);
+      navePlinth.translate(cx, deckY - 2.6, -10.0); // Spans Z = -56..+36, y = -3.95..+1.25 m
+      stoneParts.push(navePlinth);
+
+      const chapelPlinth = new THREE.BoxGeometry(32.4, 5.2, 22.0);
+      chapelPlinth.translate(cx, deckY - 2.6, -63.5); // Spans Z = -74.5..-52.5
+      stoneParts.push(chapelPlinth);
+
+      const frontPlinth = new THREE.BoxGeometry(42.6, 5.2, 6.2);
+      frontPlinth.translate(cx, deckY - 2.6, facadeZ + 2.4); // Front terrace ledge under triple portal
+      stoneParts.push(frontPlinth);
+
+      // 4 grand carved limestone entrance steps descending from triple portal porch onto parvis (Z = 39.2..42.4)
+      for (let s = 0; s < 4; s++) {
+        const stepH = deckY - s * 0.24;
+        const step = new THREE.BoxGeometry(22.4 + s * 1.1, stepH + 2.8, 1.05);
+        step.translate(cx, (stepH - 2.8) * 0.5, facadeZ + 4.95 + s * 0.85);
+        trimParts.push(step);
       }
 
-      // Twin soaring 69m neo-Gothic towers: Persévérance (west) & Tempérance (east), spaced ±15m
+      // 2. Twin soaring 69 m Neo-Gothic buff-grey limestone towers:
+      //    East Tower "La Tempérance" (cx - 14.8 = -19.0, beside Rue Saint-Sulpice)
+      //    West Tower "La Persévérance" (cx + 14.8 = +10.6, bearing the historic gilded tower clock!)
+      const towerOffset = 14.8;
       for (const side of [-1, 1]) {
-        const tx = side * 15.0;
-        // Stage 1: heavy buttressed limestone base (0..38m)
-        const s1 = new THREE.BoxGeometry(11.8, 38, 11.8);
-        s1.translate(tx, 19, facadeZ);
+        const tx = cx + side * towerOffset;
+        const isPerseverance = side === 1;
+
+        // Stage 1: heavy dressed-limestone tower base (y = deckY .. 16.0 m)
+        const s1H = 16.0 - deckY;
+        const s1 = new THREE.BoxGeometry(11.4, s1H, 11.4);
+        s1.translate(tx, deckY + s1H * 0.5, facadeZ - 1.2);
         stoneParts.push(s1);
 
-        // Stage 2: slightly recessed mid-belfry (38..53m)
-        const s2 = new THREE.BoxGeometry(10.6, 15, 10.6);
-        s2.translate(tx, 45.5, facadeZ);
+        // Beveled water-table plinth molding around tower base
+        const wt = new THREE.BoxGeometry(12.2, 1.2, 12.2);
+        wt.translate(tx, deckY + 0.6, facadeZ - 1.2);
+        trimParts.push(wt);
+
+        // Stage 2: lower Gothic gallery shaft (16.0 .. 31.2 m)
+        const s2 = new THREE.BoxGeometry(11.0, 15.2, 11.0);
+        s2.translate(tx, 23.6, facadeZ - 1.2);
         stoneParts.push(s2);
 
-        // Stage 3: upper Gothic bell chamber (53..63.5m) + crenellated stone cornice
-        const s3 = new THREE.BoxGeometry(9.6, 10.5, 9.6);
-        s3.translate(tx, 58.25, facadeZ);
+        // Stage 3: mid-belfry stage (31.2 .. 45.2 m)
+        const s3 = new THREE.BoxGeometry(10.3, 14.0, 10.3);
+        s3.translate(tx, 38.2, facadeZ - 1.2);
         stoneParts.push(s3);
 
-        const parapet = new THREE.BoxGeometry(10.4, 1.8, 10.4);
-        parapet.translate(tx, 63.8, facadeZ);
-        stoneParts.push(parapet);
+        // Stage 4: upper grand bell chamber (45.2 .. 58.2 m)
+        const s4 = new THREE.BoxGeometry(9.5, 13.0, 9.5);
+        s4.translate(tx, 51.7, facadeZ - 1.2);
+        stoneParts.push(s4);
 
-        // Octagonal rooftop turret cap reaching ~67.5m + golden cross to 69m
-        const cap = new THREE.CylinderGeometry(3.2, 3.6, 3.2, 8);
-        cap.translate(tx, 65.8, facadeZ);
-        stoneParts.push(cap);
-        addCross(goldParts, tx, 67.2, facadeZ, 2.2);
+        // Continuous projecting carved limestone stringcourse cornices dividing all 4 tower stages
+        for (const [cy, cw, ch] of [
+          [16.0, 12.2, 0.85],
+          [31.2, 11.7, 0.9],
+          [45.2, 11.1, 0.95],
+          [58.1, 10.5, 1.05],
+        ]) {
+          const corn = new THREE.BoxGeometry(cw, ch, cw);
+          corn.translate(tx, cy, facadeZ - 1.2);
+          trimParts.push(corn);
+        }
 
-        // 4 pointed Gothic corner pinnacles crowning each tower + vertical corner buttresses
-        for (const cx of [-1, 1]) {
-          for (const cz of [-1, 1]) {
-            const butt = new THREE.BoxGeometry(1.7, 63.5, 1.7);
-            butt.translate(tx + cx * 5.2, 31.75, facadeZ + cz * 5.2);
-            stoneParts.push(butt);
-
-            const pinnBase = new THREE.BoxGeometry(1.4, 3.0, 1.4);
-            pinnBase.translate(tx + cx * 4.5, 65.4, facadeZ + cz * 4.5);
-            stoneParts.push(pinnBase);
-
-            const pinnSpire = new THREE.ConeGeometry(0.95, 3.6, 4);
-            pinnSpire.rotateY(Math.PI / 4);
-            pinnSpire.translate(tx + cx * 4.5, 68.5, facadeZ + cz * 4.5);
-            stoneParts.push(pinnSpire);
+        // Open crenellated Gothic stone parapet balustrade around tower deck (y = 58.6 .. 60.6 m)
+        for (let f = 0; f < 4; f++) {
+          const ang = (f * Math.PI) / 2;
+          // Continuous parapet wall base
+          const pBase = new THREE.BoxGeometry(8.2, 1.05, 0.65);
+          pBase.translate(0, 59.1, 4.6);
+          pBase.rotateY(ang);
+          pBase.translate(tx, 0, facadeZ - 1.2);
+          trimParts.push(pBase);
+          // 5 crisp Gothic merlons / battlements along each parapet face
+          for (let m = -2; m <= 2; m++) {
+            const merlon = new THREE.BoxGeometry(0.95, 0.95, 0.68);
+            merlon.translate(m * 1.65, 60.05, 4.6);
+            merlon.rotateY(ang);
+            merlon.translate(tx, 0, facadeZ - 1.2);
+            trimParts.push(merlon);
           }
         }
 
-        // Recessed dark Gothic arched belfry louvers on all 4 sides of stages 2 & 3
+        // Stepped Gothic corner buttresses transitioning into 4 soaring OCTAGONAL CORNER TURRET PINNACLES (up to 69 m!)
+        for (const bx of [-1, 1]) {
+          for (const bz of [-1, 1]) {
+            // Lower heavy square buttress pier (deckY .. 31.2 m)
+            const b1 = new THREE.BoxGeometry(1.95, 31.2 - deckY, 1.95);
+            b1.translate(tx + bx * 5.25, deckY + (31.2 - deckY) * 0.5, facadeZ - 1.2 + bz * 5.25);
+            stoneParts.push(b1);
+
+            // Sloped weathering cap at y = 31.4 m
+            const cap1 = new THREE.ConeGeometry(1.42, 0.9, 4);
+            cap1.rotateY(Math.PI / 4);
+            cap1.translate(tx + bx * 5.25, 31.65, facadeZ - 1.2 + bz * 5.25);
+            trimParts.push(cap1);
+
+            // Mid-stage engaged octagonal buttress turret (31.2 .. 45.2 m)
+            const b2 = new THREE.CylinderGeometry(1.02, 1.12, 14.2, 8);
+            b2.translate(tx + bx * 4.95, 38.3, facadeZ - 1.2 + bz * 4.95);
+            stoneParts.push(b2);
+
+            // Upper engaged octagonal corner turret (45.2 .. 58.6 m)
+            const b3 = new THREE.CylinderGeometry(0.92, 1.0, 13.4, 8);
+            b3.translate(tx + bx * 4.62, 51.9, facadeZ - 1.2 + bz * 4.62);
+            stoneParts.push(b3);
+
+            // Soaring freestanding octagonal corner turret pinnacle rising above the parapet (58.6 .. 69.0 m!)
+            const px = tx + bx * 4.58;
+            const pz = facadeZ - 1.2 + bz * 4.58;
+            const turShaft = new THREE.CylinderGeometry(0.86, 0.94, 4.4, 8);
+            turShaft.translate(px, 60.8, pz);
+            trimParts.push(turShaft);
+
+            // Carved octagonal collar ring & miniature gablets
+            const turCollar = new THREE.CylinderGeometry(1.06, 0.98, 0.55, 8);
+            turCollar.translate(px, 63.15, pz);
+            trimParts.push(turCollar);
+
+            // Steep octagonal Gothic spirelet reaching y = 68.4 m
+            const turSpire = new THREE.ConeGeometry(0.92, 5.2, 8);
+            turSpire.translate(px, 65.95, pz);
+            trimParts.push(turSpire);
+
+            // Gilded finial fleur-de-lis tip reaching ~69.2 m!
+            const finialBall = new THREE.SphereGeometry(0.19, 8, 6);
+            finialBall.translate(px, 68.65, pz);
+            const finialTip = new THREE.ConeGeometry(0.14, 0.72, 6);
+            finialTip.translate(px, 69.05, pz);
+            goldParts.push(finialBall, finialTip);
+          }
+        }
+
+        // Recessed octagonal rooftop bell-lantern turret + patinated copper cap + gilded cross on tower deck
+        const roofCap = new THREE.CylinderGeometry(2.6, 2.9, 2.4, 8);
+        roofCap.translate(tx, 59.4, facadeZ - 1.2);
+        stoneParts.push(roofCap);
+        const copperCone = new THREE.ConeGeometry(2.75, 2.6, 8);
+        copperCone.translate(tx, 61.85, facadeZ - 1.2);
+        copperParts.push(copperCone);
+        addCross(goldParts, tx, 63.1, facadeZ - 1.2, 2.4);
+
+        // Ground-floor recessed Gothic pointed-arch blind lancet & carved oak side entry on each tower base
+        {
+          const pZ = facadeZ + 4.5;
+          for (let step = 0; step < 2; step++) {
+            const arch = makePointedArchivolt(4.4 - step * 0.58, 10.2 - step * 0.42, 0.34, 0.48);
+            arch.translate(tx, deckY, pZ + 0.48 - step * 0.36);
+            trimParts.push(arch);
+          }
+          const sideDoor = new THREE.BoxGeometry(2.9, 5.8, 0.34);
+          sideDoor.translate(tx, deckY + 2.9, pZ + 0.14);
+          oakDoorParts.push(sideDoor);
+          const sideLintel = new THREE.BoxGeometry(3.3, 0.32, 0.52);
+          sideLintel.translate(tx, deckY + 5.95, pZ + 0.22);
+          trimParts.push(sideLintel);
+          // Carved Gothic recessed stone lancet tympanum above side door (lets the central triple portail shine!)
+          const sideBack = new THREE.BoxGeometry(2.5, 2.7, 0.24);
+          sideBack.translate(tx, deckY + 7.45, pZ + 0.1);
+          louverParts.push(sideBack);
+          const sideMull = new THREE.BoxGeometry(0.18, 2.5, 0.32);
+          sideMull.translate(tx, deckY + 7.45, pZ + 0.18);
+          trimParts.push(sideMull);
+        }
+
+        // Stage 2 (16.5 .. 30.2 m): Tall paired pointed stained-glass lancets on front & outer flank
+        for (const faceAng of [0, side * (Math.PI / 2)]) {
+          for (const ox of [-2.05, 2.05]) {
+            const localPos = new THREE.Vector3(ox, 0, 5.52).applyAxisAngle(new THREE.Vector3(0, 1, 0), faceAng);
+            addTowerLancet(tx + localPos.x, 17.6, facadeZ - 1.2 + localPos.z, faceAng, 2.55, 11.4, 'stained');
+          }
+        }
+
+        // Stage 3 (32.0 .. 44.2 m): Tall louvered Gothic belfry lancets on all 4 sides
+        // (On Persévérance front face: iconic GILDED TOWER CLOCK centered above paired blind lancets!)
         for (let f = 0; f < 4; f++) {
           const ang = (f * Math.PI) / 2;
-          const rMid = 5.38;
-          const rTop = 4.88;
-          for (const bx of [-2.0, 2.0]) {
-            const lMid = new THREE.BoxGeometry(2.2, 9.5, 0.35);
-            lMid.translate(bx, 45.5, rMid);
-            lMid.rotateY(ang);
-            lMid.translate(tx, 0, facadeZ);
-            louverParts.push(lMid);
+          if (f === 0 && isPerseverance) {
+            // Carved circular limestone clock frame + gilded bezel + 512px gilded Roman-numeral clock dial!
+            const clockY = 38.2;
+            const clockZ = facadeZ - 1.2 + 5.24;
+            const stoneRing = new THREE.TorusGeometry(2.72, 0.34, 10, 32);
+            stoneRing.translate(tx, clockY, clockZ + 0.08);
+            trimParts.push(stoneRing);
+            const goldBezel = new THREE.TorusGeometry(2.42, 0.14, 8, 32);
+            goldBezel.translate(tx, clockY, clockZ + 0.18);
+            goldParts.push(goldBezel);
+            const clockBacking = new THREE.CylinderGeometry(2.46, 2.46, 0.24, 28);
+            clockBacking.rotateX(Math.PI / 2);
+            clockBacking.translate(tx, clockY, clockZ + 0.02);
+            stoneParts.push(clockBacking);
+
+            const clockFaceGeo = new THREE.CircleGeometry(2.38, 32);
+            clockFaceGeo.translate(tx, clockY, clockZ + 0.2);
+            const clockFaceMesh = new THREE.Mesh(clockFaceGeo, ndClockMat);
+            grp.add(clockFaceMesh);
+            this.disposables.push(clockFaceGeo);
+
+            // Narrow flanking Gothic lancets framing the clock
+            for (const ox of [-3.4, 3.4]) {
+              addTowerLancet(tx + ox, 33.4, facadeZ - 1.2 + 5.18, 0, 1.45, 9.2, 'louver');
+            }
+          } else {
+            for (const ox of [-1.95, 1.95]) {
+              const lp = new THREE.Vector3(ox, 0, 5.18).applyAxisAngle(new THREE.Vector3(0, 1, 0), ang);
+              addTowerLancet(tx + lp.x, 32.8, facadeZ - 1.2 + lp.z, ang, 2.55, 10.6, 'louver');
+            }
           }
-          const lTop = new THREE.BoxGeometry(3.8, 6.8, 0.35);
-          lTop.translate(0, 58.2, rTop);
-          lTop.rotateY(ang);
-          lTop.translate(tx, 0, facadeZ);
-          louverParts.push(lTop);
+        }
+
+        // Stage 4 (46.0 .. 57.2 m): Grand twin-light louvered belfry lancet on all 4 sides of upper bell chamber!
+        for (let f = 0; f < 4; f++) {
+          const ang = (f * Math.PI) / 2;
+          const lp = new THREE.Vector3(0, 0, 4.78).applyAxisAngle(new THREE.Vector3(0, 1, 0), ang);
+          addTowerLancet(tx + lp.x, 46.6, facadeZ - 1.2 + lp.z, ang, 4.5, 9.8, 'louver');
         }
       }
 
-      // Central Gothic connecting bay & gable linking Persévérance and Tempérance (y = 0..40m)
-      const centerWall = new THREE.BoxGeometry(20.0, 36.0, 9.6);
-      centerWall.translate(0, 18.0, facadeZ - 0.8);
-      stoneParts.push(centerWall);
+      // 3. Central Neo-Gothic Connecting Bay (X = cx - 9.2 .. cx + 9.2, y = deckY .. 48 m)
+      // Recessed main facade wall behind the triple-portal porch arcade so the arcade has real 2.6 m shadow depth!
+      const centerUpperWall = new THREE.BoxGeometry(19.2, 20.6, 8.8);
+      centerUpperWall.translate(cx, 15.8 + 10.3, facadeZ - 1.0); // y = 15.8..36.4, front face z = facadeZ + 3.4
+      stoneParts.push(centerUpperWall);
 
-      // Sculpted Gothic stringcourse molding separating the triple portal arcade from the Rose Window gallery
-      const galleryLedge = new THREE.BoxGeometry(21.4, 1.0, 1.8);
-      galleryLedge.translate(0, 15.2, facadeZ + 4.3);
-      stoneParts.push(galleryLedge);
+      // Deeply recessed lower porch back-wall (behind the 3 grand Gothic entry arches!)
+      const porchBackWall = new THREE.BoxGeometry(19.0, 15.0 - deckY, 6.4);
+      porchBackWall.translate(cx, deckY + (15.0 - deckY) * 0.5, facadeZ - 1.8); // front face at z = facadeZ + 1.4
+      stoneParts.push(porchBackWall);
 
-      // 3 iconic Gothic niche statues (St. Joseph, Virgin Mary, St. John the Baptist) above the triple portals!
-      for (const sx of [-6.4, 0, 6.4]) {
-        const nichePed = new THREE.BoxGeometry(1.4, 1.0, 1.0);
-        nichePed.translate(sx, 16.0, facadeZ + 4.3);
-        const canopySpire = new THREE.ConeGeometry(0.9, 2.2, 4);
+      // Vaulted porch ceiling soffit slab closing the top of the recessed triple-portal arcade
+      const porchCeiling = new THREE.BoxGeometry(19.4, 1.1, 4.2);
+      porchCeiling.translate(cx, 15.25, facadeZ + 2.4);
+      stoneParts.push(porchCeiling);
+
+      // Dark shadowed recessed porch side cheeks inside the 3 arcade bays
+      for (const pierX of [-8.85, -3.15, 3.15, 8.85]) {
+        const pier = new THREE.BoxGeometry(1.35, 15.0 - deckY, 3.2);
+        pier.translate(cx + pierX, deckY + (15.0 - deckY) * 0.5, facadeZ + 2.95);
+        stoneParts.push(pier);
+
+        // Molded Gothic pier plinth base & capital
+        const pBase = new THREE.BoxGeometry(1.72, 1.0, 3.55);
+        pBase.translate(cx + pierX, deckY + 0.5, facadeZ + 2.95);
+        const pCap = new THREE.BoxGeometry(1.68, 0.72, 3.48);
+        pCap.translate(cx + pierX, 9.6, facadeZ + 2.95);
+        trimParts.push(pBase, pCap);
+      }
+
+      // 3a. Recessed Triple Gothic Pointed-Arch Entry Arcade (*Triple Portail*)
+      const portalSpecs: ReadonlyArray<{ ox: number; w: number; h: number }> = [
+        { ox: -6.0, w: 5.1, h: 12.2 },
+        { ox: 0.0, w: 6.1, h: 13.4 },
+        { ox: 6.0, w: 5.1, h: 12.2 },
+      ];
+      for (const ps of portalSpecs) {
+        const px = cx + ps.ox;
+
+        // 3 receding stepped pointed stone archivolts framing the outer porch arcade (z = facadeZ + 4.55 -> +3.1)
+        for (let step = 0; step < 3; step++) {
+          const w = ps.w - step * 0.58;
+          const h = ps.h - step * 0.44;
+          const arch = makePointedArchivolt(w, h, 0.38, 0.62);
+          arch.translate(px, deckY, facadeZ + 4.15 - step * 0.52);
+          trimParts.push(arch);
+
+          // Slim clustered Gothic jamb colonnettes tucked into each archivolt order
+          for (const side of [-1, 1]) {
+            const col = new THREE.CylinderGeometry(0.13, 0.15, h * 0.61, 6);
+            col.translate(px + side * (w * 0.5 - 0.22), deckY + h * 0.305, facadeZ + 4.46 - step * 0.52);
+            trimParts.push(col);
+          }
+        }
+
+        // Steep carved Gothic gablet hood (wimperg) + gilded finial crowning each portal arch
+        const gHalf = ps.w * 0.52;
+        trimParts.push(
+          makeBeam(
+            new THREE.Vector3(px - gHalf, deckY + ps.h * 0.64, facadeZ + 4.65),
+            new THREE.Vector3(px, deckY + ps.h + 1.35, facadeZ + 4.65),
+            0.34,
+            0.44,
+          ),
+          makeBeam(
+            new THREE.Vector3(px + gHalf, deckY + ps.h * 0.64, facadeZ + 4.65),
+            new THREE.Vector3(px, deckY + ps.h + 1.35, facadeZ + 4.65),
+            0.34,
+            0.44,
+          ),
+        );
+        const finial = new THREE.ConeGeometry(0.22, 0.85, 4);
+        finial.translate(px, deckY + ps.h + 1.78, facadeZ + 4.65);
+        goldParts.push(finial);
+
+        // Deeply recessed carved dark-oak Gothic double doors set cleanly against porchBackWall (z = facadeZ + 1.55)
+        const doorW = ps.w - 1.72;
+        const doorH = ps.h * 0.59;
+        const doorBox = new THREE.BoxGeometry(doorW, doorH, 0.38);
+        doorBox.translate(px, deckY + doorH * 0.5, facadeZ + 1.62);
+        oakDoorParts.push(doorBox);
+
+        // Carved limestone transom bar + recessed Gothic stained-glass tympanum above each double door
+        const lintel = new THREE.BoxGeometry(doorW + 0.45, 0.36, 0.55);
+        lintel.translate(px, deckY + doorH + 0.16, facadeZ + 1.72);
+        trimParts.push(lintel);
+
+        const tympH = ps.h - 1.35 - doorH;
+        const tympBox = new THREE.BoxGeometry(doorW * 0.86, Math.max(1.5, tympH), 0.28);
+        tympBox.translate(px, deckY + doorH + tympH * 0.46, facadeZ + 1.58);
+        tympanumParts.push(tympBox);
+
+        // Inner recessed pointed stone door-surround arch against porch back wall
+        const innerArch = makePointedArchivolt(ps.w - 1.1, ps.h - 0.85, 0.3, 0.36);
+        innerArch.translate(px, deckY, facadeZ + 1.55);
+        trimParts.push(innerArch);
+      }
+
+      // 3b. Sculpted Gallery Balustrade & 3 Gothic Canopy Statue Niches (St. Joseph, Virgin Mary, St. John the Baptist)
+      const galleryLedge = new THREE.BoxGeometry(19.8, 0.95, 2.2);
+      galleryLedge.translate(cx, 16.05, facadeZ + 3.9);
+      trimParts.push(galleryLedge);
+
+      // Carved stone balustrade parapet along the gallery ledge
+      for (let bx = -8.4; bx <= 8.4; bx += 1.4) {
+        const bal = new THREE.BoxGeometry(0.28, 0.95, 0.32);
+        bal.translate(cx + bx, 17.0, facadeZ + 4.75);
+        trimParts.push(bal);
+      }
+      const galleryRail = new THREE.BoxGeometry(19.6, 0.26, 0.44);
+      galleryRail.translate(cx, 17.55, facadeZ + 4.75);
+      trimParts.push(galleryRail);
+
+      for (const [ox, statueScale] of [[-5.9, 0.95], [0, 1.12], [5.9, 0.95]] as const) {
+        const sx = cx + ox;
+        // Recessed pointed limestone niche back & twin flanking colonnettes
+        const nicheBack = new THREE.BoxGeometry(1.75, 4.1, 0.32);
+        nicheBack.translate(sx, 19.3, facadeZ + 3.52);
+        louverParts.push(nicheBack);
+
+        const nicheArch = makePointedArchivolt(2.25, 4.4, 0.26, 0.65);
+        nicheArch.translate(sx, 17.25, facadeZ + 3.45);
+        trimParts.push(nicheArch);
+
+        const nichePed = new THREE.BoxGeometry(1.45, 0.9, 0.95);
+        nichePed.translate(sx, 17.35, facadeZ + 3.85);
+        trimParts.push(nichePed);
+
+        // Tall pierced Gothic spirelet canopy hood (baldaquin) crowning each statue niche
+        const canopyBase = new THREE.BoxGeometry(1.9, 0.65, 1.15);
+        canopyBase.translate(sx, 21.85, facadeZ + 3.9);
+        const canopySpire = new THREE.ConeGeometry(0.92, 2.45, 4);
         canopySpire.rotateY(Math.PI / 4);
-        canopySpire.translate(sx, 20.1, facadeZ + 4.3);
-        stoneParts.push(nichePed, canopySpire);
-        const robe = new THREE.CylinderGeometry(0.32, 0.44, 2.3, 8);
-        robe.translate(sx, 17.6, facadeZ + 4.35);
-        const head = new THREE.SphereGeometry(0.26, 8, 6);
-        head.translate(sx, 18.95, facadeZ + 4.35);
-        goldParts.push(robe, head);
+        canopySpire.translate(sx, 23.35, facadeZ + 3.9);
+        trimParts.push(canopyBase, canopySpire);
+
+        // Sculpted gilded bronze statue silhouette inside the niche
+        const robe = new THREE.CylinderGeometry(0.28 * statueScale, 0.42 * statueScale, 2.35 * statueScale, 8);
+        robe.translate(sx, 17.85 + 1.18 * statueScale, facadeZ + 3.88);
+        const shoulders = new THREE.SphereGeometry(0.32 * statueScale, 8, 6);
+        shoulders.scale(1.15, 0.72, 0.85);
+        shoulders.translate(sx, 17.85 + 2.28 * statueScale, facadeZ + 3.88);
+        const head = new THREE.SphereGeometry(0.23 * statueScale, 8, 6);
+        head.translate(sx, 17.85 + 2.68 * statueScale, facadeZ + 3.88);
+        goldParts.push(robe, shoulders, head);
+      }
+
+      // 3c. Central Leaded Rose Window in Deeply Sculpted Carved Stone Frame & 3D Radial Tracery (y = 29.2 m)
+      const roseY = 29.2;
+      const roseZ = facadeZ + 3.55;
+      // Outer pointed Gothic enframement arch enclosing the rose window
+      const roseHood = makePointedArchivolt(10.8, 11.4, 0.56, 0.72);
+      roseHood.translate(cx, 23.6, facadeZ + 3.38);
+      trimParts.push(roseHood);
+
+      // Sculpted concentric stone torus rings & closed cylindrical collar (no open cylinder shell!)
+      const roseOuterTorus = new THREE.TorusGeometry(4.42, 0.46, 12, 36);
+      roseOuterTorus.translate(cx, roseY, roseZ + 0.32);
+      const roseInnerTorus = new THREE.TorusGeometry(3.98, 0.22, 10, 32);
+      roseInnerTorus.translate(cx, roseY, roseZ + 0.2);
+      const roseHub = new THREE.CylinderGeometry(0.58, 0.58, 0.36, 12);
+      roseHub.rotateX(Math.PI / 2);
+      roseHub.translate(cx, roseY, roseZ + 0.16);
+      trimParts.push(roseOuterTorus, roseInnerTorus, roseHub);
+
+      // 12 real 3D carved limestone radial Gothic tracery spokes in front of the leaded rose glass!
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const spoke = new THREE.BoxGeometry(0.14, 3.88, 0.22);
+        spoke.translate(0, 1.94, 0);
+        spoke.rotateZ(a);
+        spoke.translate(cx, roseY, roseZ + 0.18);
+        trimParts.push(spoke);
+      }
+
+      // Glowing 512px leaded Rose Window recessed cleanly inside the sculpted stone tracery frame
+      const roseGeo = new THREE.CircleGeometry(4.02, 36);
+      roseGeo.translate(cx, roseY, roseZ + 0.08);
+      const roseMesh = new THREE.Mesh(roseGeo, roseMat);
+      grp.add(roseMesh);
+      this.disposables.push(roseGeo);
+
+      // Flanking blind Gothic lancet panels bridging the Rose Window bay smoothly into the twin towers
+      for (const sx of [-7.45, 7.45]) {
+        const blindArch = makePointedArchivolt(2.4, 9.4, 0.28, 0.42);
+        blindArch.translate(cx + sx, 24.5, facadeZ + 3.35);
+        trimParts.push(blindArch);
+      }
+
+      // 3d. Upper Central Balustrade, Pointed Gothic Gable, Twin Gable Pinnacles & Gilded Rooftop Cross
+      const upperCornice = new THREE.BoxGeometry(19.8, 1.0, 1.8);
+      upperCornice.translate(cx, 36.2, facadeZ + 3.55);
+      trimParts.push(upperCornice);
+
+      for (let bx = -7.8; bx <= 7.8; bx += 1.3) {
+        const merlon = new THREE.BoxGeometry(0.55, 1.15, 0.48);
+        merlon.translate(cx + bx, 37.25, facadeZ + 4.15);
+        trimParts.push(merlon);
       }
 
       const gableShape = new THREE.Shape();
-      gableShape.moveTo(-10.2, 0);
-      gableShape.lineTo(10.2, 0);
-      gableShape.lineTo(0, 8.2);
+      gableShape.moveTo(-9.6, 0);
+      gableShape.lineTo(9.6, 0);
+      gableShape.lineTo(0, 8.6);
       gableShape.closePath();
-      const gable = new THREE.ExtrudeGeometry(gableShape, { depth: 3.4, bevelEnabled: false });
-      gable.translate(0, 35.8, facadeZ - 1.2);
+      const gable = new THREE.ExtrudeGeometry(gableShape, { depth: 3.2, bevelEnabled: false });
+      gable.translate(cx, 36.4, facadeZ + 0.6);
       stoneParts.push(gable);
-      // Iconic rooftop golden cross crowning the central Gothic gable!
-      addCross(goldParts, 0, 43.8, facadeZ + 0.5, 3.8);
 
-      // Pitched slate Gothic nave roof rising above existing 24m Overture nave
-      const roofShape = new THREE.Shape();
-      roofShape.moveTo(-18.5, 0);
-      roofShape.lineTo(18.5, 0);
-      roofShape.lineTo(0, 11.5);
-      roofShape.closePath();
-      const naveRoof = new THREE.ExtrudeGeometry(roofShape, { depth: 66, bevelEnabled: false });
-      naveRoof.translate(0, 23.8, facadeZ - 67.5);
-      slateParts.push(naveRoof);
+      // Raking limestone gable coping beams & central pointed Gothic gable trefoil lancet
+      trimParts.push(
+        makeBeam(
+          new THREE.Vector3(cx - 9.75, 36.4, facadeZ + 3.85),
+          new THREE.Vector3(cx, 45.2, facadeZ + 3.85),
+          0.46,
+          0.62,
+        ),
+        makeBeam(
+          new THREE.Vector3(cx + 9.75, 36.4, facadeZ + 3.85),
+          new THREE.Vector3(cx, 45.2, facadeZ + 3.85),
+          0.46,
+          0.62,
+        ),
+      );
+      addTowerLancet(cx, 37.5, facadeZ + 3.85, 0, 2.3, 4.8, 'louver');
 
-      // Triple recessed Gothic portals: 3 stepped concentric stone archivolts projecting cleanly IN FRONT of
-      // centerWall (front face z = facadeZ + 4.0) so recessed dark-oak double doors & leaded tympanums are 100% visible!
-      for (const px of [-6.4, 0, 6.4]) {
-        const isCenter = px === 0;
-        const outerW = isCenter ? 6.4 : 5.2;
-        const outerH = isCenter ? 12.8 : 11.4;
+      // Twin slender octagonal pinnacles flanking the central gable
+      for (const side of [-1, 1]) {
+        const gp = new THREE.CylinderGeometry(0.58, 0.66, 3.8, 8);
+        gp.translate(cx + side * 8.95, 38.4, facadeZ + 3.65);
+        const gs = new THREE.ConeGeometry(0.62, 2.6, 8);
+        gs.translate(cx + side * 8.95, 41.6, facadeZ + 3.65);
+        trimParts.push(gp, gs);
+      }
+      // Iconic gilded rooftop cross crowning the central Gothic gable!
+      addCross(goldParts, cx, 45.1, facadeZ + 3.65, 3.8);
 
-        // 3 receding stepped stone Gothic archivolt orders stepping from z = facadeZ + 5.75 back to z = facadeZ + 4.05!
-        for (let step = 0; step < 3; step++) {
-          const w = outerW - step * 0.72;
-          const h = outerH - step * 0.52;
-          const arch = makePointedArchivolt(w, h, 0.44, 0.62);
-          arch.translate(px, 0.4, facadeZ + 5.15 - step * 0.52);
-          stoneParts.push(arch);
+      // 4. Full Buttressed Limestone Nave (Z = +32 .. -54 m) Completely Enveloping Overture Footprint
+      const naveLen = 86.0;
+      const naveCenterZ = -11.0; // Z = -54 .. +32 (seamlessly meets central facade wall & twin towers!)
+      const naveW = 39.6;
+      const naveH = 25.0 - deckY;
+      const naveBody = new THREE.BoxGeometry(naveW, naveH, naveLen);
+      naveBody.translate(cx, deckY + naveH * 0.5, naveCenterZ);
+      stoneParts.push(naveBody);
 
-          // Slim Gothic clustered stone jamb colonnettes inside each archivolt step
-          for (const side of [-1, 1]) {
-            const col = new THREE.CylinderGeometry(0.14, 0.16, h * 0.62, 6);
-            col.translate(px + side * (w * 0.5 - 0.24), 0.4 + h * 0.31, facadeZ + 5.45 - step * 0.52);
-            stoneParts.push(col);
-          }
+      // Molded eaves cornice & battlemented limestone parapet along both nave flanks
+      for (const side of [-1, 1]) {
+        const eaves = new THREE.BoxGeometry(1.15, 0.9, naveLen + 0.6);
+        eaves.translate(cx + side * (naveW * 0.5 + 0.15), 25.1, naveCenterZ);
+        const parapet = new THREE.BoxGeometry(0.55, 1.35, naveLen + 0.2);
+        parapet.translate(cx + side * (naveW * 0.5 + 0.1), 26.15, naveCenterZ);
+        trimParts.push(eaves, parapet);
+
+        // 7 rhythmic Gothic nave bays: stepped side buttresses w/ pinnacles & tall stained-glass lancets
+        for (let b = 0; b < 7; b++) {
+          const bz = 24.0 - b * 12.0;
+          // Buttress pier between windows
+          const buttZ = bz - 6.0;
+          const bLow = new THREE.BoxGeometry(1.45, 16.0 - deckY, 1.55);
+          bLow.translate(cx + side * (naveW * 0.5 + 0.62), deckY + (16.0 - deckY) * 0.5, buttZ);
+          const bHigh = new THREE.BoxGeometry(1.05, 10.6, 1.35);
+          bHigh.translate(cx + side * (naveW * 0.5 + 0.42), 21.3, buttZ);
+          const bPinn = new THREE.ConeGeometry(0.68, 2.4, 4);
+          bPinn.rotateY(Math.PI / 4);
+          bPinn.translate(cx + side * (naveW * 0.5 + 0.42), 27.8, buttZ);
+          stoneParts.push(bLow, bHigh);
+          trimParts.push(bPinn);
+
+          // Tall pointed Gothic stained-glass nave lancet window (y = 6.5 .. 22.0 m)
+          addTowerLancet(
+            cx + side * (naveW * 0.5 + 0.04),
+            6.8,
+            bz,
+            side * (Math.PI / 2),
+            3.6,
+            14.4,
+            'stained',
+          );
         }
-
-        // Pointed stone Gothic gablet hood (wimperg) + gilded finial crowning each archivolt
-        const gHalf = outerW * 0.52;
-        stoneParts.push(
-          makeBeam(
-            new THREE.Vector3(px - gHalf, outerH * 0.66, facadeZ + 5.65),
-            new THREE.Vector3(px, outerH + 1.45, facadeZ + 5.65),
-            0.38,
-            0.48,
-          ),
-          makeBeam(
-            new THREE.Vector3(px + gHalf, outerH * 0.66, facadeZ + 5.65),
-            new THREE.Vector3(px, outerH + 1.45, facadeZ + 5.65),
-            0.38,
-            0.48,
-          ),
-        );
-        const finial = new THREE.ConeGeometry(0.24, 0.85, 4);
-        finial.translate(px, outerH + 1.85, facadeZ + 5.65);
-        goldParts.push(finial);
-
-        // Recessed carved dark-oak Gothic double doors set cleanly in front of centerWall (z = 4.0) yet deeply recessed inside archivolts (z = 4.11..5.77)!
-        const doorW = outerW - 2.02;
-        const doorH = outerH * 0.62;
-        const doorBox = new THREE.BoxGeometry(doorW, doorH, 0.36);
-        doorBox.translate(px, 0.4 + doorH * 0.5, facadeZ + 4.16);
-        oakDoorParts.push(doorBox);
-
-        // Carved stone transom lintel bar separating dark-oak doors from leaded Gothic tympanum
-        const lintel = new THREE.BoxGeometry(doorW + 0.56, 0.38, 0.62);
-        lintel.translate(px, 0.4 + doorH + 0.16, facadeZ + 4.34);
-        stoneParts.push(lintel);
-
-        // Warm leaded stained-glass pointed tympanum deeply recessed above the oak double doors
-        const tympH = outerH - 1.5 - doorH;
-        const tympBox = new THREE.BoxGeometry(doorW * 0.88, Math.max(1.4, tympH), 0.28);
-        tympBox.translate(px, 0.4 + doorH + tympH * 0.46, facadeZ + 4.12);
-        tympanumParts.push(tympBox);
       }
 
-      // Sculpted stone torus Rose Window frame (deep outer molded torus + inner chamfered ring + surround!)
-      const roseOuterTorus = new THREE.TorusGeometry(4.78, 0.52, 12, 36);
-      roseOuterTorus.translate(0, 26.2, facadeZ + 4.35);
-      const roseInnerTorus = new THREE.TorusGeometry(4.32, 0.24, 10, 32);
-      roseInnerTorus.translate(0, 26.2, facadeZ + 4.22);
-      const roseBackingRing = new THREE.CylinderGeometry(5.15, 5.15, 0.6, 28, 1, true);
-      roseBackingRing.rotateX(Math.PI / 2);
-      roseBackingRing.translate(0, 26.2, facadeZ + 4.05);
-      stoneParts.push(roseOuterTorus, roseInnerTorus, roseBackingRing);
+      // 5. Steep Pitched Slate Nave Roof (y = 24.8 .. 38.4 m) with Copper Ridge Cresting & 6 Pairs of Dormer Vents
+      const roofShape = new THREE.Shape();
+      roofShape.moveTo(-18.8, 0);
+      roofShape.lineTo(18.8, 0);
+      roofShape.lineTo(0, 13.6);
+      roofShape.closePath();
+      const naveRoof = new THREE.ExtrudeGeometry(roofShape, { depth: naveLen, bevelEnabled: false });
+      naveRoof.translate(cx, 24.8, -54.0);
+      slateParts.push(naveRoof);
 
-      // Glowing 512px leaded Rose Window recessed cleanly inside the sculpted torus stone frame
-      const roseGeo = new THREE.CircleGeometry(4.28, 32);
-      roseGeo.translate(0, 26.2, facadeZ + 4.18);
-      const roseMesh = new THREE.Mesh(roseGeo, roseMat);
-      grp.add(roseMesh);
+      // Patinated verdigris-copper ridge crest beam crowning the steep slate roof
+      const ridgeBeam = new THREE.BoxGeometry(0.55, 0.85, naveLen + 0.4);
+      ridgeBeam.translate(cx, 38.55, naveCenterZ);
+      copperParts.push(ridgeBeam);
 
-      const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 6.5);
+      // 6 pairs of pitched Gothic slate roof dormer vents (lucarnes) along both slopes of the nave roof!
+      for (let d = 0; d < 6; d++) {
+        const dz = 18.0 - d * 12.0;
+        for (const side of [-1, 1]) {
+          const dx = cx + side * 11.4;
+          const dy = 29.8;
+          // Solid dormer housing embedded cleanly into roof slope
+          const dormBody = new THREE.BoxGeometry(3.8, 2.5, 2.3);
+          dormBody.translate(dx - side * 1.1, dy, dz);
+          slateParts.push(dormBody);
+          // Mini pitched triangular dormer gable hood
+          const dormRoof = new THREE.ConeGeometry(1.75, 1.55, 4);
+          dormRoof.rotateY(Math.PI / 4);
+          dormRoof.scale(1.5, 1.0, 0.95);
+          dormRoof.translate(dx - side * 0.9, dy + 2.0, dz);
+          slateParts.push(dormRoof);
+          // Recessed dark louvered dormer vent face
+          const dormVent = new THREE.BoxGeometry(0.24, 1.75, 1.45);
+          dormVent.translate(dx + side * 0.82, dy, dz);
+          louverParts.push(dormVent);
+          // Delicate copper dormer finial spire
+          const dormFin = new THREE.CylinderGeometry(0.05, 0.08, 1.1, 5);
+          dormFin.translate(dx + side * 0.4, dy + 3.1, dz);
+          copperParts.push(dormFin);
+        }
+      }
+
+      // 6. Rear Notre-Dame-du-Sacré-Cœur Apse Chapel (Z = -54 .. -73.5 m) & Verdigris-Copper Flèche Spirelet
+      const chapelW = 30.8;
+      const chapelH = 21.2 - deckY;
+      const chapelBody = new THREE.BoxGeometry(chapelW, chapelH, 16.5);
+      chapelBody.translate(cx, deckY + chapelH * 0.5, -62.0); // Z = -70.25 .. -53.75
+      stoneParts.push(chapelBody);
+
+      // Polygonal sanctuary apse projecting cleanly to Z = -73.6 m
+      const apseCyl = new THREE.CylinderGeometry(10.8, 11.2, chapelH, 8);
+      apseCyl.rotateY(Math.PI / 8);
+      apseCyl.translate(cx, deckY + chapelH * 0.5, -66.8);
+      stoneParts.push(apseCyl);
+
+      // Chapel eaves cornice & steep pitched slate chapel roof + polygonal apse cone roof
+      const chapCornice = new THREE.BoxGeometry(chapelW + 1.0, 0.85, 17.2);
+      chapCornice.translate(cx, 21.3, -62.0);
+      trimParts.push(chapCornice);
+
+      const chapRoofShape = new THREE.Shape();
+      chapRoofShape.moveTo(-15.0, 0);
+      chapRoofShape.lineTo(15.0, 0);
+      chapRoofShape.lineTo(0, 10.6);
+      chapRoofShape.closePath();
+      const chapRoof = new THREE.ExtrudeGeometry(chapRoofShape, { depth: 16.4, bevelEnabled: false });
+      chapRoof.translate(cx, 21.2, -70.2);
+      slateParts.push(chapRoof);
+
+      const apseRoof = new THREE.ConeGeometry(11.1, 10.8, 8);
+      apseRoof.rotateY(Math.PI / 8);
+      apseRoof.translate(cx, 21.2 + 5.4, -66.8);
+      slateParts.push(apseRoof);
+
+      // Tall stained-glass Gothic lancets on rear Sacré-Cœur Chapel flanks & polygonal sanctuary apse
+      for (const side of [-1, 1]) {
+        addTowerLancet(cx + side * (chapelW * 0.5 + 0.04), 5.6, -59.5, side * (Math.PI / 2), 3.1, 12.2, 'stained');
+        addTowerLancet(cx + side * (chapelW * 0.5 + 0.04), 5.6, -66.2, side * (Math.PI / 2), 3.1, 12.2, 'stained');
+      }
+      for (const apseAng of [Math.PI, Math.PI * 0.78, Math.PI * 1.22]) {
+        const ax = cx + Math.sin(apseAng) * 10.6;
+        const az = -66.8 + Math.cos(apseAng) * 10.6;
+        addTowerLancet(ax, 5.6, az, apseAng, 2.7, 11.8, 'stained');
+      }
+
+      // Slender verdigris-copper Gothic flèche spirelet crowning the Sacré-Cœur Chapel ridge (y = 31.6 .. 45.5 m!)
+      const flecheBase = new THREE.CylinderGeometry(1.45, 1.75, 4.2, 8);
+      flecheBase.translate(cx, 33.4, -62.5);
+      const flecheSpire = new THREE.ConeGeometry(1.45, 9.2, 8);
+      flecheSpire.translate(cx, 40.1, -62.5);
+      copperParts.push(flecheBase, flecheSpire);
+      addCross(goldParts, cx, 44.6, -62.5, 2.4);
+
+      // 7. Clean Terrain-Conforming Paved Parvis Forecourt & Place d'Armes Square Border
+      //    Strictly OFF Rue Notre-Dame Ouest (centerline Z = +54.6, halfW = 2.6..4.1 m)!
+      //    - Basilica Parvis:  X = [-25.4 .. +17.0], Z = [+35.8 .. +48.2] (>= 2.2 m clear of Rue Notre-Dame!)
+      //    - Place d'Armes:    X = [-13.6 .. +21.6], Z = [+68.4 .. +109.4] (>= 3.8 m clear of ALL roads!)
+      const buildTerrainPavedPad = (
+        xMin: number,
+        xMax: number,
+        zMin: number,
+        zMax: number,
+        topBiasM: number,
+        skirtDepthM: number,
+      ): THREE.BufferGeometry => {
+        const w = xMax - xMin;
+        const d = zMax - zMin;
+        const g = new THREE.BoxGeometry(w, 1.0, d, 4, 1, 4);
+        const p = g.attributes.position as THREE.BufferAttribute;
+        const midX = (xMin + xMax) * 0.5;
+        const midZ = (zMin + zMax) * 0.5;
+        for (let i = 0; i < p.count; i++) {
+          const vx = p.getX(i) + midX;
+          const vy = p.getY(i);
+          const vz = p.getZ(i) + midZ;
+          const surfY = sampleLocalRelY(vx, vz) + topBiasM;
+          p.setXYZ(i, vx, vy > 0 ? surfY : surfY - skirtDepthM, vz);
+        }
+        g.computeVertexNormals();
+        return g;
+      };
+
+      const paverParts: THREE.BufferGeometry[] = [
+        buildTerrainPavedPad(cx - 21.2, cx + 21.2, facadeZ + 1.4, 48.2, 0.14, 1.8),
+        buildTerrainPavedPad(-13.6, 21.6, 68.4, 109.4, 0.13, 1.8),
+      ];
+
+      // Clean low dressed-granite border curbing around Parvis front & Place d'Armes square perimeter
+      const addCurbSegment = (x1: number, z1: number, x2: number, z2: number, width = 0.52, height = 0.34): void => {
+        const len = Math.hypot(x2 - x1, z2 - z1);
+        const mx = (x1 + x2) * 0.5;
+        const mz = (z1 + z2) * 0.5;
+        const y1 = sampleLocalRelY(x1, z1) + 0.14;
+        const y2 = sampleLocalRelY(x2, z2) + 0.14;
+        const yaw = Math.atan2(x2 - x1, z2 - z1);
+        const curb = new THREE.BoxGeometry(width, height + 0.6, len);
+        curb.rotateX(-Math.atan2(y2 - y1, len));
+        curb.rotateY(yaw);
+        curb.translate(mx, (y1 + y2) * 0.5 + height * 0.5 - 0.3, mz);
+        trimParts.push(curb);
+      };
+      // Parvis front granite curb border (strictly at Z = 48.2, clear of Rue Notre-Dame!)
+      addCurbSegment(cx - 21.2, 48.2, cx + 21.2, 48.2, 0.55, 0.24);
+      // Place d'Armes square border curbing (strictly inside pedestrian square!)
+      addCurbSegment(-13.6, 68.4, 21.6, 68.4, 0.58, 0.28);
+      addCurbSegment(-13.6, 109.4, 21.6, 109.4, 0.58, 0.28);
+      addCurbSegment(-13.6, 68.4, -13.6, 109.4, 0.58, 0.28);
+      addCurbSegment(21.6, 68.4, 21.6, 109.4, 0.58, 0.28);
+
+      // Historic Place d'Armes central Maisonneuve Monument stepped granite plinth & bronze column (at 4.0, 88.9)
+      const monX = 4.0;
+      const monZ = 88.9;
+      const monBaseY = sampleLocalRelY(monX, monZ) + 0.14;
+      const monStep1 = new THREE.CylinderGeometry(4.2, 4.5, 1.4, 8);
+      monStep1.translate(monX, monBaseY + 0.2, monZ);
+      const monStep2 = new THREE.CylinderGeometry(2.9, 3.2, 1.1, 8);
+      monStep2.translate(monX, monBaseY + 1.35, monZ);
+      const monPed = new THREE.BoxGeometry(2.4, 4.2, 2.4);
+      monPed.translate(monX, monBaseY + 3.9, monZ);
+      const monCap = new THREE.BoxGeometry(2.85, 0.45, 2.85);
+      monCap.translate(monX, monBaseY + 6.15, monZ);
+      trimParts.push(monStep1, monStep2, monPed, monCap);
+
+      const monStatue = new THREE.CylinderGeometry(0.38, 0.54, 3.1, 8);
+      monStatue.translate(monX, monBaseY + 7.9, monZ);
+      const monHead = new THREE.SphereGeometry(0.28, 8, 6);
+      monHead.translate(monX, monBaseY + 9.65, monZ);
+      copperParts.push(monStatue, monHead);
+
+      // Flush merged geometries cleanly into minimal draw calls (~10 total, fine props distance-culled!)
+      const sGeo = assignBoxUVs(mergeGeometries(stoneParts), 5.8);
+      const trGeo = assignBoxUVs(mergeGeometries(trimParts), 4.6);
       const lGeo = mergeGeometries(louverParts);
-      const slGeo = assignBoxUVs(mergeGeometries(slateParts), 6.0);
+      const slGeo = assignBoxUVs(mergeGeometries(slateParts), 5.5);
+      const cuGeo = assignBoxUVs(mergeGeometries(copperParts), 4.0);
+      const lanGeo = mergeGeometries(lancetParts, true);
       const dGeo = mergeGeometries(oakDoorParts, true);
       const tGeo = mergeGeometries(tympanumParts, true);
       const gGeo = mergeGeometries(goldParts);
+      const pavGeo = assignBoxUVs(mergeGeometries(paverParts), 4.2);
+
+      const paverPbr = createLimestonePaverPbrMaps();
+      const ndPaverMat = new THREE.MeshStandardMaterial({
+        ...(paverPbr
+          ? { map: paverPbr.map, normalMap: paverPbr.normalMap, roughnessMap: paverPbr.roughnessMap }
+          : {}),
+        color: paverPbr ? 0xd8d3c9 : 0xc5bfb3,
+        roughness: 0.86,
+        metalness: 0.04,
+      });
+      if (paverPbr) {
+        this.disposables.push(paverPbr.map, paverPbr.normalMap, paverPbr.roughnessMap);
+      }
 
       const ndFineGroup = new THREE.Group();
       ndFineGroup.add(
         new THREE.Mesh(lGeo, darkLouverMat),
         new THREE.Mesh(dGeo, darkOakMat),
+        new THREE.Mesh(pavGeo, ndPaverMat),
       );
       grp.add(
-        new THREE.Mesh(sGeo, greystoneMat),
+        new THREE.Mesh(sGeo, ndLimestoneMat),
+        new THREE.Mesh(trGeo, ndCarvedTrimMat),
         new THREE.Mesh(slGeo, slateRoofMat),
+        new THREE.Mesh(cuGeo, verdigrisCopperMat),
+        new THREE.Mesh(lanGeo, ndLancetMat),
         new THREE.Mesh(tGeo, this.notreDamePortalMat),
         new THREE.Mesh(gGeo, goldMat),
         ndFineGroup,
       );
       this.registerFineDetail(ndFineGroup, nx, nz, 900);
       this.root.add(grp);
-      this.disposables.push(sGeo, lGeo, slGeo, dGeo, tGeo, gGeo, roseGeo);
+      this.disposables.push(
+        sGeo,
+        trGeo,
+        lGeo,
+        slGeo,
+        cuGeo,
+        lanGeo,
+        dGeo,
+        tGeo,
+        gGeo,
+        pavGeo,
+        ndPaverMat,
+      );
     }
 
     // 9b. Mary, Queen of the World Cathedral (-22.9, 644.5) — 77m standing-seam verdigris-copper dome,
@@ -7020,198 +7727,14 @@ export class MontrealLandmarks {
   }
 
   /**
-   * 11. Montreal Nightlife, Festivals & Party Hubs:
-   * - Quartier des Spectacles / Place des Festivals (109, -311): 6 sculptural illuminated festival
-   *   arches, outdoor concert stage with glowing "QUARTIER DES SPECTACLES · JAZZ · MURAL" backdrop,
-   *   and animated color-shifting party accent lights
+   * 11. Montreal Nightlife Corridors:
    * - Boulevard Saint-Laurent ("The Main" Nightlife) along (-468, -944) & Rue Crescent (-648, 789):
-   *   overhead warm amber terrasse festoon string lights (7m+ clearance above buses) + glowing
-   *   neon marquee signs ("ST-LAURENT · LIVE DJ · BAR", "SCHWARTZ'S · DELI", "CRESCENT · PUBS & NIGHTLIFE")
+   *   overhead warm amber terrasse festoon string lights (7m+ clearance above buses) + understated
+   *   street marquee signs ("BOUL. SAINT-LAURENT", "SCHWARTZ'S", "RUE CRESCENT").
+   *   (Place des Festivals / Sainte-Catherine stays open & uncluttered around Esplanade Tranquille!)
    */
   private buildNightlifeDistricts(): void {
-    // 11a. Quartier des Spectacles / Place des Festivals (109, -311)
-    {
-      // Open pedestrian festival plaza right beside Place des Arts — shifted ~7m NNW off Rue Sainte-Catherine Ouest
-      const qx = 148.3;
-      const qz = -313.9;
-      const qy = this.terrain.getHeight(qx, qz);
-      const grp = new THREE.Group();
-      grp.position.set(qx, qy, qz);
-      // Aligned cleanly with Place des Arts & Rue Sainte-Catherine Ouest grid (0.98 rad)
-      grp.rotation.y = 0.98;
-
-      const whiteArchParts: THREE.BufferGeometry[] = [];
-      const neonA: THREE.BufferGeometry[] = [];
-      const neonB: THREE.BufferGeometry[] = [];
-      const stageTrussParts: THREE.BufferGeometry[] = [];
-
-      // 6 sculptural illuminated white/neon-accented festival arches lining the open plaza
-      for (let i = 0; i < 6; i++) {
-        const az = -30.0 + i * 10.5;
-        const archHalfW = 7.4;
-        const archPeakY = 9.8;
-        const segs = 12;
-
-        for (let s = 0; s < segs; s++) {
-          const a0 = (s / segs) * Math.PI;
-          const a1 = ((s + 1) / segs) * Math.PI;
-          const p0 = new THREE.Vector3(
-            Math.cos(a0) * archHalfW,
-            2.2 + Math.sin(a0) * (archPeakY - 2.2),
-            az,
-          );
-          const p1 = new THREE.Vector3(
-            Math.cos(a1) * archHalfW,
-            2.2 + Math.sin(a1) * (archPeakY - 2.2),
-            az,
-          );
-          whiteArchParts.push(makeBeam(p0, p1, 0.72, 0.92));
-
-          // Glowing animated neon inner & outer light ribbons along every arch
-          const in0 = new THREE.Vector3(
-            Math.cos(a0) * (archHalfW - 0.48),
-            2.2 + Math.sin(a0) * (archPeakY - 2.68),
-            az,
-          );
-          const in1 = new THREE.Vector3(
-            Math.cos(a1) * (archHalfW - 0.48),
-            2.2 + Math.sin(a1) * (archPeakY - 2.68),
-            az,
-          );
-          (i % 2 === 0 ? neonA : neonB).push(makeBeam(in0, in1, 0.24, 0.34));
-        }
-
-        // Sleek illuminated plinth legs
-        for (const side of [-1, 1]) {
-          const leg = new THREE.BoxGeometry(0.95, 2.6, 1.1);
-          leg.translate(side * archHalfW, 1.3, az);
-          whiteArchParts.push(leg);
-        }
-      }
-
-      // Outdoor Festival Stage anchoring the south end of the arch promenade
-      // Deep foundation skirt drops to y = -3.8 m so the downhill stage NEVER floats above the plaza!
-      const stageZ = 33.5;
-      const stageSkirt = new THREE.BoxGeometry(19.0, 5.3, 11.0);
-      stageSkirt.translate(0, -1.15, stageZ);
-      stageTrussParts.push(stageSkirt);
-
-      const stageCanopy = new THREE.BoxGeometry(19.6, 1.1, 11.6);
-      stageCanopy.translate(0, 10.6, stageZ);
-      stageTrussParts.push(stageCanopy);
-
-      // Stage rigging towers & speaker line arrays
-      for (const sx of [-9.2, 9.2]) {
-        for (const sz of [-5.0, 5.0]) {
-          const col = new THREE.BoxGeometry(0.65, 10.0, 0.65);
-          col.translate(sx, 5.5, stageZ + sz);
-          stageTrussParts.push(col);
-        }
-        // Hanging festival PA speaker array
-        const spk = new THREE.BoxGeometry(1.4, 3.6, 1.3);
-        spk.translate(sx * 0.88, 7.6, stageZ - 4.4);
-        stageTrussParts.push(spk);
-      }
-
-      // Animated party light bars across the stage canopy & Place des Arts focal rooftop beacon at (109, -311)
-      neonA.push(
-        makeBeam(
-          new THREE.Vector3(-9.4, 10.0, stageZ - 5.9),
-          new THREE.Vector3(9.4, 10.0, stageZ - 5.9),
-          0.32,
-          0.32,
-        ),
-      );
-      neonB.push(
-        makeBeam(
-          new THREE.Vector3(-9.4, 11.2, stageZ - 5.9),
-          new THREE.Vector3(9.4, 11.2, stageZ - 5.9),
-          0.32,
-          0.32,
-        ),
-      );
-
-      const whiteArchMat = new THREE.MeshStandardMaterial({
-        color: 0xf4f7fb,
-        emissive: 0xdbeafe,
-        emissiveIntensity: 0.25,
-        roughness: 0.3,
-        metalness: 0.15,
-      });
-      const stageMat = new THREE.MeshStandardMaterial({
-        color: 0x1d232c,
-        roughness: 0.56,
-        metalness: 0.68,
-      });
-
-      const waGeo = mergeGeometries(whiteArchParts);
-      const naGeo = mergeGeometries(neonA);
-      const nbGeo = mergeGeometries(neonB);
-      const stGeo = mergeGeometries(stageTrussParts);
-      grp.add(
-        new THREE.Mesh(waGeo, whiteArchMat),
-        new THREE.Mesh(naGeo, this.festivalAccentMatA),
-        new THREE.Mesh(nbGeo, this.festivalAccentMatB),
-        new THREE.Mesh(stGeo, stageMat),
-      );
-
-      // Single clean subtle stage backdrop sign: QUARTIER DES SPECTACLES
-      const qdsTex = createBannerTexture(
-        [
-          {
-            text: 'QUARTIER DES SPECTACLES',
-            font: '700 32px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
-            color: '#f8fafc',
-            y: 62,
-          },
-          {
-            text: 'PLACE DES FESTIVALS',
-            font: '500 20px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
-            color: '#cbd5e1',
-            y: 108,
-          },
-        ],
-        {
-          width: 512,
-          height: 160,
-          bgTop: '#161b24',
-          bgBottom: '#1f2633',
-          borderColor: '#d9468f',
-        },
-      );
-      const qdsMat = new THREE.MeshBasicMaterial({ map: qdsTex, toneMapped: false });
-      this.marqueeMats.push(qdsMat);
-      const qdsGeo = new THREE.PlaneGeometry(16.0, 5.2);
-      const qdsFront = new THREE.Mesh(qdsGeo, qdsMat);
-      qdsFront.position.set(0, 5.6, stageZ - 4.8);
-      qdsFront.rotation.y = Math.PI;
-      grp.add(qdsFront);
-
-      // Luminous rooftop beacon crown directly at Place des Arts anchor (109, -311)
-      const pdaCrownGeo = new THREE.BoxGeometry(24, 0.7, 0.7);
-      const pdaCrown = new THREE.Mesh(pdaCrownGeo, this.festivalAccentMatA);
-      pdaCrown.position.set(109, this.terrain.getHeight(109, -311) + 15.6, -311);
-      pdaCrown.rotation.y = 0.98;
-      this.root.add(pdaCrown);
-
-      this.root.add(grp);
-      this.registerFineDetail(grp, qx, qz, 900);
-      this.registerFineDetail(pdaCrown, 109, -311, 900);
-      this.disposables.push(
-        waGeo,
-        naGeo,
-        nbGeo,
-        stGeo,
-        whiteArchMat,
-        stageMat,
-        qdsTex,
-        qdsMat,
-        qdsGeo,
-        pdaCrownGeo,
-      );
-    }
-
-    // 11b. Shared overhead street festoon + glowing neon marquee builder (7.2m+ bus clearance!)
+    // Shared overhead street festoon + understated marquee builder (7.2m+ bus clearance!)
     const poleMat = new THREE.MeshStandardMaterial({
       color: 0x1f242c,
       roughness: 0.48,
@@ -7665,28 +8188,13 @@ export class MontrealLandmarks {
     // Warm lanterns, bistro strings, street festoons, leaded Gothic stained glass, clocks & Palais rainbow glow
     this.warmLanternMat.emissiveIntensity = 0.35 + twilightFactor * 1.85;
     this.stainedGlassMat.emissiveIntensity = 0.18 + twilightFactor * 1.85;
-    this.notreDamePortalMat.emissiveIntensity = 0.12 + twilightFactor * 1.25;
+    this.notreDamePortalMat.emissiveIntensity = 0.05 + twilightFactor * 1.35;
     this.clockGlowMat.emissiveIntensity = 0.28 + twilightFactor * 1.35;
     this.palaisGlassMat.emissiveIntensity = 0.24 + twilightFactor * 1.5;
     for (let i = 0; i < this.twilightGlowMats.length; i++) {
       const g = this.twilightGlowMats[i];
       g.mat.emissiveIntensity = g.base + twilightFactor * g.boost;
     }
-
-    // Quartier des Spectacles & Startupfest animated color-shifting party lights
-    const hueA = (this.elapsed * 0.085) % 1;
-    const hueB = (hueA + 0.34) % 1;
-    MontrealLandmarks.TMP_COLOR.setHSL(hueA, 0.92, 0.56);
-    this.festivalAccentMatA.color.copy(MontrealLandmarks.TMP_COLOR);
-    this.festivalAccentMatA.emissive.copy(MontrealLandmarks.TMP_COLOR);
-    this.festivalAccentMatA.emissiveIntensity =
-      0.55 + twilightFactor * 2.1 + Math.sin(this.elapsed * 2.2) * 0.14;
-
-    MontrealLandmarks.TMP_COLOR.setHSL(hueB, 0.92, 0.58);
-    this.festivalAccentMatB.color.copy(MontrealLandmarks.TMP_COLOR);
-    this.festivalAccentMatB.emissive.copy(MontrealLandmarks.TMP_COLOR);
-    this.festivalAccentMatB.emissiveIntensity =
-      0.55 + twilightFactor * 2.1 + Math.cos(this.elapsed * 2.2) * 0.14;
 
     // Conference & nightlife neon marquee daytime readability -> dramatic twilight/night pop
     const marqueeGain = 0.9 + twilightFactor * 0.62;
@@ -7711,8 +8219,6 @@ export class MontrealLandmarks {
     this.notreDamePortalMat.dispose();
     this.clockGlowMat.dispose();
     this.palaisGlassMat.dispose();
-    this.festivalAccentMatA.dispose();
-    this.festivalAccentMatB.dispose();
     this.potholeGroup.clear();
     this.pvmBeamHolder.clear();
     for (const d of this.disposables) d.dispose();
